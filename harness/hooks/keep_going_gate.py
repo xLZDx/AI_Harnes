@@ -93,7 +93,7 @@ def main() -> int:
     if os.environ.get("CLAUDE_KEEP_GOING_GATE", "").lower() in {"off", "0", "false"}:
         return 0
     data = json.loads(sys.stdin.read() or "{}")
-    if data.get("agent_type"):
+    if data.get("agent_type") or _agentio.operator_paused(data):
         return 0
     try:
         sys.path.insert(0, str(Path(__file__).parent))

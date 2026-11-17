@@ -669,6 +669,9 @@ def agents_running(data: dict) -> list[str]:
 
 
 def on_stop(data: dict) -> None:
+    if _agentio.operator_paused(data):
+        log({"event": "stop", "verdict": "operator-paused"})
+        return
     aged = pending_agents_aged(data.get("transcript_path") or "")
     running = [a for a, _ in aged]
     if running:  # waiting for an own fresh background agent is not a stall: a short status line is a valid end of turn

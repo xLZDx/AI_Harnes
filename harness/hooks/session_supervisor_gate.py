@@ -247,6 +247,9 @@ def decide(payload: dict, run_mode: str, progress_key=git_progress_key) -> dict 
     if run_mode == "off" or project is None:
         return None
     base = {"project": project, "session_id": session_id, "cwd": cwd, "mode": run_mode}
+    if _agentio.operator_paused(payload):
+        log_event({**base, "action": "allow", "reason": "operator-paused"})
+        return None
     if payload.get("stop_hook_active"):
         log_event({**base, "action": "allow", "reason": "stop_hook_active"})
         return None

@@ -547,3 +547,10 @@ Rule: risky concurrency/crash tasks (CLAUDE.md) must test two concurrent, retry,
 2026-11-16 | Same selection rule in two places | SHORTCOMING | Facts: S27 made the ledger choose the sprint by branch but the push gate kept choosing the first unclosed sprint, so a pushed branch was refused for another sprint task; root cause: the rule was changed where the bug showed, not everywhere it is used; layer: author and tests; rule: after changing a selection rule grep for every other implementation of it and add a test per place.
 2026-11-17 | Uncommitted edits that undo an unpushed commit | SHORTCOMING | Facts: a shared checkout held an unpushed feature commit and a dirty tree that reverted it; nobody recorded why. Root cause: work of two sessions mixed in one checkout and no note of intent. Layer that missed it: the sessions (no handoff note). Rule: before committing a dirty tree in a shared checkout, read the diff against HEAD, say what it undoes, and ask the operator when it reverts an unpushed commit.
 2026-11-17 | One push needs a sprint | SHORTCOMING | Facts: publishing two already-made commits needed a new sprint, a task, a tester run, a reviewer run and one GPT-PM round because the push gate requires an approval bound to the exact HEAD. Root cause: the gate has no path for a branch that only needs to be backed up. Layer that missed it: the gate design. Rule: keep work on a branch that is pushed with its sprint; do not leave unpushed commits in a shared checkout.
+
+## 2026-11-18 — A Stop hook must honor an explicit operator pause
+
+- Kind: FAILURE
+- Facts: The ERP continuation hook repeatedly requested more work after the operator entered stop and pause.
+- Root cause: Stop hooks consulted task or assistant state without reading the operator's latest session control command. Layer: hook.
+- Rule: Resolve explicit pause and resume commands from genuine operator transcript records before applying Stop continuation rules.

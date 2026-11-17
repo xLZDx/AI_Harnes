@@ -249,6 +249,27 @@ def last_user_text(transcript_path) -> str:
     return ""
 
 
+
+_PAUSE_COMMANDS = {"стоп", "пауза", "стоп хук", "stop", "pause"}
+_RESUME_COMMANDS = {"продолжай", "возобнови", "возобновить", "сними паузу", "го", "go", "resume", "continue"}
+
+
+def operator_paused(data: dict) -> bool:
+    """Honor the last explicit session-control command from a genuine user message."""
+    for record in reversed(records(data.get("transcript_path") or "")):
+        if record["kind"] != "user":
+            continue
+        text = record.get("text", "")
+        if CODEX_INJECTED_RE.search(text):
+            continue
+        command = " ".join(text.strip().rstrip(".!…").casefold().split())
+        if command in _PAUSE_COMMANDS:
+            return True
+        if command in _RESUME_COMMANDS:
+            return False
+    return False
+
+
 def last_assistant_text(data: dict) -> str:
     msg = data.get("last_assistant_message")
     if isinstance(msg, str) and msg:
