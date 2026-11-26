@@ -554,3 +554,15 @@ Rule: risky concurrency/crash tasks (CLAUDE.md) must test two concurrent, retry,
 - Facts: The ERP continuation hook repeatedly requested more work after the operator entered stop and pause.
 - Root cause: Stop hooks consulted task or assistant state without reading the operator's latest session control command. Layer: hook.
 - Rule: Resolve explicit pause and resume commands from genuine operator transcript records before applying Stop continuation rules.
+
+## 2026-11-26 — Keep global agent evidence after active-list eviction
+
+Kind: FAILURE. Facts: the shared active.json had reached 400 records; it archived only stale unfinished entries, while the ledger queried only the live list. Finished runs from other projects could be evicted before verification or review recording. Root cause: no retention contract between the global hook and project ledger copies. Layer missed: hook writer, ledger readers and cross-project acceptance. Rule: persist every evicted registry entry before trimming, retain entries live if archive I/O fails, and update the canonical ledger plus existing copies to merge both sources with deduplication. Never backfill old missing proof without original hook evidence.
+
+## 2026-11-26 — Do not report unreadable agent evidence as missing
+
+Kind: SHORTCOMING. Facts: the global hook returned an empty registry on malformed state, and the ledger swallowed archive read/parse errors. This could overwrite active evidence or trigger unnecessary reviewer reruns. Layer missed: hook load and ledger failure handling. Rule: treat a missing initial state file as empty, but surface malformed or unreadable evidence as an explicit storage error and preserve existing state.
+
+## 2026-11-26 - Keep ledger next aligned with blocked-task policy
+
+Kind: FAILURE. Facts: the Stop gate ignored blocked tasks but ledger next selected the first task whose state was not done, including blocked tasks. Root cause: task selection and continuation used different eligibility rules. Layer missed: ledger CLI. Rule: every task selector must exclude blocked tasks and explicitly report when no runnable task remains.

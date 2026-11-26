@@ -784,3 +784,11 @@ Decisions:
 ### Honor operator pause in Stop hooks
 
 The three continuation hooks use the latest explicit operator stop, pause or resume command from the session transcript. Injected hook prompts, assistant messages and command mentions do not control the session. The pause affects automatic continuation at Stop only. Ledger state and hook registration are independent. Replayed five transcript cases in both installed clients.
+
+- 2026-11-26 global agent-evidence retention: agent_visibility.save now writes evicted records to agents/history.jsonl before capping active.json; on archive I/O failure it keeps the oversized live list. Canonical tools/ledger.py and all discovered D:/Repo/* ledger copies now read active plus archive and deduplicate retry duplicates. The installed Codex and Claude copies were refreshed from harness/hooks/agent_visibility.py. No historical reviewer result was reconstructed from status text or inferred from incomplete logs.
+
+- 2026-11-26 evidence-store errors: the writer now distinguishes a missing first-run active file from malformed/unreadable state and never resets corruption to an empty registry. Ledger readers report unreadable or malformed active/history data explicitly instead of treating it as no reviewer run.
+
+## 2026-11-26 - Skip blocked tasks in ledger next
+
+Decision: c_next must use the same blocked-task filter as the Stop task-left gate, and report the blocked count when no runnable task remains. This prevents the CLI from repeatedly selecting tasks the harness already marked blocked. The canonical source and installed agent-evidence ledger copies are updated together.

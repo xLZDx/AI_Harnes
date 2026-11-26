@@ -7,10 +7,10 @@ Contract (GPT-PM plan rounds 4-5):
     not even truncated, in the UI, the state file or the metrics.
   * States by proof level: START_OBSERVED (start seen, younger than UNKNOWN_AFTER_S), STATUS_UNKNOWN (no STOP for longer),
     FINISHED_CONFIRMED (STOP seen), ACTIVE_CONFIRMED (a later event of that agent was recorded in `activity`, younger than
-    UNKNOWN_AFTER_S). Entries are never deleted by age; only a STOP finishes one. The list is capped to the newest 60 entries.
+    UNKNOWN_AFTER_S). Entries are never deleted by age; only a STOP finishes one. The live list is capped at CAP; evicted records are kept in history.jsonl.
   * Claude shows hook output with {"systemMessage": ...}. Codex has no such field: the line goes to stderr, which is NOT
     claimed to be visible to the user.
-  * Any error prints nothing and exits 0: this hook only prints.
+  * The hook never blocks agent execution; persistence errors are reported in its START/STOP output.
 Used two ways: imported by agent_model_gate.py (announce_start after an allowed spawn) and run as a SubagentStop hook.
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 UNKNOWN_AFTER_S = 600
 STALE_AFTER_S = 24 * 3600  # S28: an unfinished entry silent for a day is a dead run; archived by the next START
-CAP = 400  # shared by every project on the machine; ledger.py looks runs up here, so keep enough history
+CAP = 400  # active list stays bounded; finished evidence is preserved in history.jsonl
 
 
 def _state_file() -> Path:
@@ -36,16 +36,52 @@ def _state_file() -> Path:
 
 def load() -> dict:
     try:
-        d = json.loads(_state_file().read_text(encoding="utf-8"))
-        return d if isinstance(d, dict) and isinstance(d.get("agents"), list) else {"agents": []}
-    except Exception:
+        raw = _state_file().read_text(encoding="utf-8")
+    except FileNotFoundError:
         return {"agents": []}
-
+    data = json.loads(raw)
+    if not isinstance(data, dict) or not isinstance(data.get("agents"), list):
+        raise ValueError("active agent state has an invalid shape")
+    return data
 
 def save(d: dict) -> None:
     import _agentio
-    d["agents"] = d["agents"][-CAP:]
-    _agentio.atomic_write_text(_state_file(), json.dumps(d))
+
+    agents = d.get("agents")
+    if not isinstance(agents, list):
+        raise ValueError("agent state has no agents list")
+    evicted = agents[:-CAP]
+    if evicted:
+        # Archive before shrinking the live file. If the archive is unavailable, keep
+        # the oversized live list so a later retry cannot lose review evidence.
+        archive = _state_file().with_name("history.jsonl")
+        payload = "".join(
+            json.dumps({**entry, "archived": time.time()}, ensure_ascii=False) + "\n"
+            for entry in evicted if isinstance(entry, dict)
+        ).encode("utf-8")
+        archived = False
+        if payload:
+            try:
+                with archive.open("a+b") as fh:
+                    fh.seek(0, 2)
+                    end = fh.tell()
+                    if end:
+                        fh.seek(-1, 2)
+                        if fh.read(1) != b"\n":
+                            fh.seek(0)
+                            data = fh.read()
+                            fh.seek(data.rfind(b"\n") + 1)
+                            fh.truncate()
+                    fh.seek(0, 2)
+                    fh.write(payload)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                archived = True
+            except OSError:
+                pass
+        if archived:
+            d["agents"] = agents[-CAP:]
+    _agentio.atomic_write_text(_state_file(), json.dumps(d, ensure_ascii=False))
 
 
 def mutate(fn) -> bool:
