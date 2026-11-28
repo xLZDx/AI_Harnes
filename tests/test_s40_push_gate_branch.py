@@ -106,18 +106,19 @@ def test_symbolic_ref_error_refuses_instead_of_falling_back():
     led.write_text(json.dumps({"sprints": sprints, "approval": approval, "events": []}),
                    encoding="utf-8", newline="\n")
     rg = load("rules_gate_mod", HOOKS / "rules_gate.py")
-    run_git = rg._agentio.run_git
+    agentio = importlib.import_module("_agentio")
+    run_git = agentio.run_git
 
     def fail_symbolic_ref(args, *pos, **kwargs):
         if args == ["symbolic-ref", "--short", "-q", "HEAD"]:
             return subprocess.CompletedProcess(args, 128, "", "fatal: simulated Git failure")
         return run_git(args, *pos, **kwargs)
 
-    rg._agentio.run_git = fail_symbolic_ref
+    agentio.run_git = fail_symbolic_ref
     try:
         problems = rg._ledger_problems(str(repo), led)
     finally:
-        rg._agentio.run_git = run_git
+        agentio.run_git = run_git
 
     assert any("branch" in problem.lower() for problem in problems), problems
 
