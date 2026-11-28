@@ -823,12 +823,36 @@ def _outgoing_ledger_problems(cwd: str, led: Path, args: tuple[str, ...]) -> lis
         return []
     if destination in ("main", "master") and branch not in ("main", "master"):
         return ["an active sprint branch cannot target protected main/master"]
-    tasks = active.get("tasks", [])
-    if not isinstance(tasks, list) or any(not isinstance(t, dict) for t in tasks):
-        return ["ledger unreadable or malformed"]
-    open_ = [f"{t.get('id')} ({t.get('state')})" for t in tasks if isinstance(t, dict) and t.get("state") not in ("verified", "done") and not t.get("blocked")]
+    return _sprint_task_problems(active)
+
+
+def _sprint_task_problems(sprint: dict) -> list[str]:
+    """Fail closed on malformed task or blocked-marker data for either push path."""
+    sprint_id = sprint.get("id")
+    tasks = sprint.get("tasks")
+    if not isinstance(tasks, list):
+        return [f"sprint {sprint_id} has invalid tasks: expected a list"]
+    if any(not isinstance(task, dict) for task in tasks):
+        return [f"sprint {sprint_id} has invalid tasks: expected each task to be an object"]
+
+    open_ = []
+    for task in tasks:
+        blocked = task.get("blocked")
+        if blocked is not None and blocked is not False:
+            cause = blocked.get("cause") if isinstance(blocked, dict) else None
+            blocked_at = blocked.get("at") if isinstance(blocked, dict) else None
+            if (not isinstance(blocked, dict)
+                    or blocked.get("class") not in ("OPERATOR", "EXTERNAL", "PROHIBITED")
+                    or not isinstance(cause, str) or len(cause.strip()) < 10
+                    or not isinstance(blocked_at, str) or not blocked_at.strip()):
+                return [f"sprint {sprint_id} has invalid blocked marker for task {task.get('id')}"]
+        if task.get("state") in ("verified", "done") or isinstance(blocked, dict):
+            continue
+        open_.append(f"{task.get('id')} ({task.get('state')})")
+
     if open_:
-        return [f"sprint {active.get('id')} has tasks that are neither verified/done nor explicitly blocked: " + ", ".join(open_[:12])]
+        return [f"sprint {sprint_id} has tasks that are neither verified/done nor explicitly blocked: "
+                + ", ".join(open_[:12]) + (" ..." if len(open_) > 12 else "")]
     return []
 
 
@@ -898,21 +922,7 @@ def _ledger_problems(cwd: str, led: Path) -> list[str]:
         return problems
     sprint = next((s for s in unclosed if branch and s.get("branch") == branch), None) or (unclosed[0] if unclosed else None)
     if sprint:
-        tasks = sprint.get("tasks")
-        if not isinstance(tasks, list):
-            problems.append(f"sprint {sprint.get('id')} has invalid tasks: expected a list")
-            return problems
-        if any(not isinstance(task, dict) for task in tasks):
-            problems.append(f"sprint {sprint.get('id')} has invalid tasks: expected each task to be an object")
-            return problems
-        open_ = []
-        for t in tasks:
-            if t.get("state") in ("verified", "done") or t.get("blocked"):
-                continue
-            open_.append(f"{t.get('id')} ({t.get('state')})")
-        if open_:
-            problems.append(f"sprint {sprint.get('id')} has tasks that are neither verified/done nor explicitly blocked: "
-                            + ", ".join(open_[:12]) + (" ..." if len(open_) > 12 else ""))
+        problems.extend(_sprint_task_problems(sprint))
     return problems
 
 
