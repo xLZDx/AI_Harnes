@@ -823,12 +823,36 @@ def _outgoing_ledger_problems(cwd: str, led: Path, args: tuple[str, ...]) -> lis
         return []
     if destination in ("main", "master") and branch not in ("main", "master"):
         return ["an active sprint branch cannot target protected main/master"]
-    tasks = active.get("tasks", [])
-    if not isinstance(tasks, list) or any(not isinstance(t, dict) for t in tasks):
-        return ["ledger unreadable or malformed"]
-    open_ = [f"{t.get('id')} ({t.get('state')})" for t in tasks if isinstance(t, dict) and t.get("state") not in ("verified", "done") and not t.get("blocked")]
+    return _sprint_task_problems(active)
+
+
+def _sprint_task_problems(sprint: dict) -> list[str]:
+    """Fail closed on malformed task or blocked-marker data for either push path."""
+    sprint_id = sprint.get("id")
+    tasks = sprint.get("tasks")
+    if not isinstance(tasks, list):
+        return [f"sprint {sprint_id} has invalid tasks: expected a list"]
+    if any(not isinstance(task, dict) for task in tasks):
+        return [f"sprint {sprint_id} has invalid tasks: expected each task to be an object"]
+
+    open_ = []
+    for task in tasks:
+        blocked = task.get("blocked")
+        if blocked is not None and blocked is not False:
+            cause = blocked.get("cause") if isinstance(blocked, dict) else None
+            blocked_at = blocked.get("at") if isinstance(blocked, dict) else None
+            if (not isinstance(blocked, dict)
+                    or blocked.get("class") not in ("OPERATOR", "EXTERNAL", "PROHIBITED")
+                    or not isinstance(cause, str) or len(cause.strip()) < 10
+                    or not isinstance(blocked_at, str) or not blocked_at.strip()):
+                return [f"sprint {sprint_id} has invalid blocked marker for task {task.get('id')}"]
+        if task.get("state") in ("verified", "done") or isinstance(blocked, dict):
+            continue
+        open_.append(f"{task.get('id')} ({task.get('state')})")
+
     if open_:
-        return [f"sprint {active.get('id')} has tasks that are neither verified/done nor explicitly blocked: " + ", ".join(open_[:12])]
+        return [f"sprint {sprint_id} has tasks that are neither verified/done nor explicitly blocked: "
+                + ", ".join(open_[:12]) + (" ..." if len(open_) > 12 else "")]
     return []
 
 
@@ -860,16 +884,45 @@ def _ledger_problems(cwd: str, led: Path) -> list[str]:
     elif ap != head:
         problems.append(f"the GPT-PM approval is bound to {ap[:12]}, not to the current HEAD {head[:12]} "
                         "(a new commit removes the approval; run gpt-pm-gate again)")
-    sprint = next((s for s in data.get("sprints", []) if s.get("state") != "closed"), None)
+    # S40 (operator 2026-11-19, first made as S30 on 2026-11-16): the sprint of the pushed work is the unclosed sprint
+    # whose `branch` equals the branch checked out where the push runs (same rule as tools/ledger.py active_sprint, S27);
+    # when no sprint names that branch, or the branch cannot be told (detached HEAD), the first unclosed sprint decides
+    # as before.
+    unclosed = [s for s in data.get("sprints", []) if isinstance(s, dict) and s.get("state") != "closed"]
+    b = _agentio.run_git(["symbolic-ref", "-q", "HEAD"], cwd=cwd)
+    if b.returncode == 0:
+        ref_lines = b.stdout.splitlines()
+        if (len(ref_lines) != 1 or not ref_lines[0]
+                or ref_lines[0] != ref_lines[0].strip()):
+            problems.append("cannot determine checked-out branch for sprint selection: "
+                            "git symbolic-ref returned invalid output (expected one full branch ref line)")
+            return problems
+        full_ref = ref_lines[0]
+        heads_prefix = "refs/heads/"
+        if not full_ref.startswith(heads_prefix) or full_ref == heads_prefix:
+            problems.append("cannot determine checked-out branch for sprint selection: "
+                            "git symbolic-ref did not return a refs/heads/ branch")
+            return problems
+        valid_ref = _agentio.run_git(["check-ref-format", full_ref], cwd=cwd)
+        if valid_ref.returncode != 0:
+            detail = valid_ref.stderr.strip()[:160]
+            suffix = f": {detail}" if detail else ""
+            problems.append("cannot determine checked-out branch for sprint selection: "
+                            f"invalid branch ref{suffix}")
+            return problems
+        branch = full_ref[len(heads_prefix):]
+    elif b.returncode == 1 and b.stdout == "" and b.stderr == "":
+        # `symbolic-ref -q HEAD` returns 1 with empty output for a normal detached HEAD.
+        branch = ""
+    else:
+        detail = b.stderr.strip()[:160]
+        suffix = f": {detail}" if detail else ""
+        problems.append(f"cannot determine checked-out branch for sprint selection: "
+                        f"git symbolic-ref exited {b.returncode}{suffix}")
+        return problems
+    sprint = next((s for s in unclosed if branch and s.get("branch") == branch), None) or (unclosed[0] if unclosed else None)
     if sprint:
-        open_ = []
-        for t in sprint.get("tasks", []):
-            if t.get("state") in ("verified", "done") or t.get("blocked"):
-                continue
-            open_.append(f"{t.get('id')} ({t.get('state')})")
-        if open_:
-            problems.append(f"sprint {sprint.get('id')} has tasks that are neither verified/done nor explicitly blocked: "
-                            + ", ".join(open_[:12]) + (" ..." if len(open_) > 12 else ""))
+        problems.extend(_sprint_task_problems(sprint))
     return problems
 
 
