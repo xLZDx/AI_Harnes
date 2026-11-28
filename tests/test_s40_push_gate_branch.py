@@ -123,6 +123,37 @@ def test_symbolic_ref_error_refuses_instead_of_falling_back():
     assert any("branch" in problem.lower() for problem in problems), problems
 
 
+def test_symbolic_ref_malformed_result_refuses_instead_of_falling_back():
+    malformed_results = [(0, "", ""), (1, "feat/mine", ""), (0, "bad branch", "")]
+    for index, (returncode, stdout, stderr) in enumerate(malformed_results):
+        repo = mk_repo(f"s40m{index}")
+        g(repo, "checkout", "-q", "-b", "feat/mine")
+        sprints = [sprint("M2", "sprint/m2", [task("M2.03", "verified")]),
+                   sprint("MINE", "feat/mine", [task("MINE.1", "implemented")])]
+        approval = {"head": g(repo, "rev-parse", "HEAD"), "request_id": "r1"}
+        led = repo / "ledger.json"
+        led.write_text(json.dumps({"sprints": sprints, "approval": approval, "events": []}),
+                       encoding="utf-8", newline="\n")
+        rg = load("rules_gate_mod", HOOKS / "rules_gate.py")
+        agentio = importlib.import_module("_agentio")
+        run_git = agentio.run_git
+        result = subprocess.CompletedProcess(
+            ["symbolic-ref", "--short", "-q", "HEAD"], returncode, stdout, stderr)
+
+        def fail_symbolic_ref(args, *pos, **kwargs):
+            if args == ["symbolic-ref", "--short", "-q", "HEAD"]:
+                return result
+            return run_git(args, *pos, **kwargs)
+
+        agentio.run_git = fail_symbolic_ref
+        try:
+            problems = rg._ledger_problems(str(repo), led)
+        finally:
+            agentio.run_git = run_git
+
+        assert any("cannot determine checked-out branch" in problem.lower() for problem in problems), problems
+
+
 def test_closed_branch_sprint_is_ignored():
     repo = mk_repo("s40e")
     g(repo, "checkout", "-q", "-b", "feat/mine")

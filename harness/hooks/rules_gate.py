@@ -867,9 +867,21 @@ def _ledger_problems(cwd: str, led: Path) -> list[str]:
     unclosed = [s for s in data.get("sprints", []) if isinstance(s, dict) and s.get("state") != "closed"]
     b = _agentio.run_git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=cwd)
     if b.returncode == 0:
-        branch = b.stdout.strip()
-    elif b.returncode == 1 and not b.stderr.strip():
-        # `symbolic-ref -q HEAD` returns 1 without stderr for a normal detached HEAD.
+        branch_lines = [line.strip() for line in b.stdout.splitlines() if line.strip()]
+        if len(branch_lines) != 1:
+            problems.append("cannot determine checked-out branch for sprint selection: "
+                            "git symbolic-ref returned invalid output (expected one nonempty branch line)")
+            return problems
+        branch = branch_lines[0]
+        valid_branch = _agentio.run_git(["check-ref-format", "--branch", branch], cwd=cwd)
+        if valid_branch.returncode != 0:
+            detail = valid_branch.stderr.strip()[:160]
+            suffix = f": {detail}" if detail else ""
+            problems.append("cannot determine checked-out branch for sprint selection: "
+                            f"invalid branch name{suffix}")
+            return problems
+    elif b.returncode == 1 and b.stdout == "" and b.stderr == "":
+        # `symbolic-ref --short -q HEAD` returns 1 with empty output for a normal detached HEAD.
         branch = ""
     else:
         detail = b.stderr.strip()[:160]
