@@ -3,7 +3,7 @@
 The page is rendered from scratch on every run (nothing is merged with an older file).
 Default output: <git top-level>/reports/<PROJECT>_PROGRAM_STATUS_LIVE.ru.html.
 A file whose first 400 bytes lack the marker comment is treated as hand-made and never overwritten.
-Usage: python tools/report.py [--out PATH] [--stage]   (--stage: pre-commit mode, adds the report to the commit, never fails)
+Usage: python tools/report.py [--out PATH] [--stage]   (--stage: pre-commit mode, adds the report and document copies to the commit)
 """
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ import re
 import subprocess
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ledger  # noqa: E402
@@ -266,6 +267,144 @@ def gather(d: dict, g: Git) -> dict:
             "checked": checked, "gpt": gpt, "remote": remote, "groups": group_counts([t for _, t in pairs])}
 
 
+DOC_LABELS = {
+    "master_plan": "Мастер-план", "tdd": "Технический дизайн (TDD)", "architecture": "Архитектура",
+    "retrospective": "Ретроспективы", "decision_log": "Журнал решений", "lessons_log": "Журнал уроков",
+    "project_overview": "Обзор проекта", "backlog": "Бэклог", "supporting": "Сопроводительные документы",
+    "historical_handoff": "Историческая передача проекта",
+}
+DOC_MAX_BYTES = 2_000_000
+
+
+def _document_source(root: Path, raw: object) -> tuple[Path | None, str | None, str | None]:
+    """Resolve one canonical repo-relative Markdown/text source without following it outside the repository."""
+    if not isinstance(raw, str) or not raw:
+        return None, None, "источник не указан"
+    if "\\" in raw:
+        return None, None, "путь должен использовать прямые косые черты"
+    rel = PurePosixPath(raw)
+    if (rel.is_absolute() or rel.as_posix() != raw or not rel.parts
+            or any(part in ("", ".", "..") or re.match(r"^[A-Za-z]:", part) for part in rel.parts)):
+        return None, None, "нужен канонический относительный путь от корня репозитория"
+    try:
+        base = root.resolve()
+        source = base.joinpath(*rel.parts).resolve()
+        if base not in source.parents:
+            return None, None, "источник выходит за пределы репозитория"
+        if not source.is_file():
+            return None, rel.as_posix(), "файл не найден"
+        if source.suffix.lower() not in (".md", ".txt"):
+            return None, rel.as_posix(), "поддерживаются только Markdown и текстовые файлы"
+        if source.stat().st_size > DOC_MAX_BYTES:
+            return None, rel.as_posix(), "файл больше допустимого размера"
+    except (OSError, RuntimeError) as e:
+        return None, rel.as_posix(), f"источник недоступен ({type(e).__name__})"
+    return source, rel.as_posix(), None
+
+
+def document_catalog(root: Path) -> dict | None:
+    """Read the optional repository document catalog and resolve each listed source safely."""
+    cfg = root / ".harness" / "report-documents.json"
+    if not cfg.is_file():
+        return None
+    try:
+        if cfg.stat().st_size > 128_000:
+            raise ValueError("файл каталога больше 128 КБ")
+        data = json.loads(cfg.read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict):
+            raise ValueError("корень каталога должен быть объектом")
+        rows = {}
+        for key, required in (("required_documents", True), ("available_documents", False)):
+            if key not in data:
+                raise ValueError(f"{key} отсутствует")
+            source_rows = data.get(key, [])
+            if not isinstance(source_rows, list):
+                raise ValueError(f"{key} должен быть списком")
+            rows[key] = []
+            for item in source_rows:
+                if not isinstance(item, dict):
+                    rows[key].append({"kind": "unknown", "error": "запись каталога должна быть объектом"})
+                    continue
+                kind = item.get("kind") if isinstance(item.get("kind"), str) else "unknown"
+                path, canonical, error = _document_source(root, item.get("source"))
+                if required and item.get("status") == "missing":
+                    error = "обязательный документ отмечен как отсутствующий"
+                    path = None
+                rows[key].append({"kind": kind, "label": DOC_LABELS.get(kind, kind), "source": canonical,
+                                  "path": path, "error": error})
+        return {"required": rows["required_documents"], "available": rows["available_documents"], "error": None}
+    except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as e:
+        return {"required": [], "available": [], "error": f"каталог не прочитан ({type(e).__name__}: {e})"}
+
+
+def _url_path(raw: str) -> str:
+    return "/".join(quote(part, safe="-._~") for part in PurePosixPath(raw.replace("\\", "/")).parts)
+
+
+def _relative_url(target: Path, base: Path) -> str:
+    try:
+        rel = Path(os.path.relpath(target, base)).as_posix()
+    except ValueError:
+        return target.as_uri()
+    return _url_path(rel)
+
+
+def _document_row(item: dict, out: Path) -> str:
+    label = E(item.get("label") or item.get("kind") or "unknown")
+    if item.get("error"):
+        return f'<li><strong>{label}</strong> — {E(item["error"])}'
+    source = item["path"]
+    copy = out.with_name(out.name + ".docs") / Path(*PurePosixPath(item["source"]).parts[:-1],
+                                                     PurePosixPath(item["source"]).name + ".html")
+    copy_href = _relative_url(copy, out.parent)
+    source_href = _relative_url(source, out.parent)
+    return (f'<li><strong>{label}</strong> — <a href="{E(copy_href)}">копия в отчёте</a> · '
+            f'<a href="{E(source_href)}">исходник</a> <code>{E(item["source"])}</code>')
+
+
+def sec_documents(catalog: dict | None, out: Path) -> str:
+    if catalog is None:
+        return ""
+    if catalog["error"]:
+        return ('<section class="panel" id="project-documents"><h2>Документация проекта</h2>'
+                f'<p role="status">{E(catalog["error"])}</p></section>')
+    required = "".join(_document_row(x, out) + "</li>" for x in catalog["required"])
+    available = "".join(_document_row(x, out) + "</li>" for x in catalog["available"])
+    return ('<section class="panel" id="project-documents"><h2>Документация проекта</h2>'
+            '<h3>Обязательные документы</h3><ul>' + (required or "<li>Не перечислены.</li>") + "</ul>"
+            '<h3>Доступные документы</h3><ul>' + (available or "<li>Не перечислены.</li>") + "</ul></section>")
+
+
+def write_document_copies(catalog: dict | None, out: Path) -> list[Path]:
+    """Write safe, self-contained HTML copies for every readable document listed in the catalog."""
+    if catalog is None or catalog["error"]:
+        return []
+    docs_dir = out.with_name(out.name + ".docs")
+    seen = set()
+    written = []
+    for item in catalog["required"] + catalog["available"]:
+        source = item.get("path")
+        source_rel = item.get("source")
+        if source is None or source_rel in seen:
+            continue
+        seen.add(source_rel)
+        rel = PurePosixPath(source_rel)
+        dest = docs_dir.joinpath(*rel.parts[:-1], rel.name + ".html")
+        text = source.read_text(encoding="utf-8-sig", errors="replace")
+        report_href = _relative_url(out, dest.parent)
+        source_href = _relative_url(source, dest.parent)
+        page = ("<!doctype html>\n<!-- harness-report document v1 -->\n<html lang=\"ru\"><head>"
+                '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+                '<style>body{font:1rem/1.55 system-ui;margin:2rem auto;padding:0 1rem;max-width:76rem}pre{overflow:auto;white-space:pre-wrap}</style>'
+                f"<title>{E(source_rel)}</title></head><body><nav aria-label=\"Документация проекта\">"
+                f'<p><a href="{E(report_href)}">Программный отчёт</a> · '
+                f'<a href="{E(source_href)}">Открыть исходник: {E(source_rel)}</a></p></nav>'
+                f"<main><pre>{E(text)}</pre></main></body></html>\n")
+        atomic_write_text(dest, page)
+        written.append(dest)
+    return written
+
+
 # ---------------------------------------------------------------- sections
 
 def sec_hero(d: dict, f: dict, root: Path) -> str:
@@ -417,8 +556,10 @@ def sprint_row(g: Git, s: dict, active_id: str | None) -> str:
     else:
         dur, dur_tip = fmt_dur(max(stamps) - min(stamps)), f"от {fmt_ts(min(stamps))} до {fmt_ts(max(stamps))}"
     shown, tip = shares_text(counts)
-    summary = f'{gr["done"]}/{m} принято · {gr["review"]} на ревью · {gr["wip"] + gr["red"]} в работе' + (f' · {gr["superseded"]} заменено' if gr["superseded"] else "")
-    return (f'<div class="sprint-chart-row" id="sp-{E(s["id"])}"><span class="sprint-chart-name"><b>Спринт {E(s["id"])} — {m} задач</b> '
+    state = s.get("state") if s.get("state") in ("open", "closed") else "open"
+    state_label = "закрыт" if state == "closed" else "открыт"
+    summary = f'{state_label} · {gr["done"]}/{m} принято · {gr["review"]} на ревью · {gr["wip"] + gr["red"]} в работе' + (f' · {gr["superseded"]} заменено' if gr["superseded"] else "")
+    return (f'<div class="sprint-chart-row" data-state="{state}" id="sp-{E(s["id"])}"><span class="sprint-chart-name"><b>Спринт {E(s["id"])} — {m} задач</b> '
             f'{E(s.get("title", ""))}</span>'
             f'<div class="sprint-chart-bar" role="img" aria-label="{E(aria)}">'
             + "".join(f'<span class="{k}" style="width:{pct(n, m):.4f}%" title="{E(tp)}"></span>' for k, n, tp in parts if n)
@@ -669,13 +810,16 @@ def read_asset(name: str) -> str:
         return ""  # page still renders, just unstyled
 
 
-def render(d: dict, root) -> str:
-    """The whole page as text. Pure: reads git and assets, writes nothing."""
+def render(d: dict, root, out: Path | None = None, catalog: dict | None = None) -> str:
+    """Render the program report and the configured document index; writing is handled by run()."""
     root = Path(root)
+    out = Path(out) if out is not None else default_out(d, root)
+    catalog = document_catalog(root) if catalog is None else catalog
     g = Git(root)
     f = gather(d, g)
     title = f'{d.get("project", NR)} — программа и все спринты'
-    body = (sec_hero(d, f, root) + sec_provenance(d, f, root) + sec_program(f) + sec_scope_split(d, root) + sec_sprints(d, g) + sec_active(d, g) + sec_agents(root)
+    body = (sec_hero(d, f, root) + sec_provenance(d, f, root) + sec_documents(catalog, out) + sec_program(f)
+            + sec_scope_split(d, root) + sec_sprints(d, g) + sec_active(d, g) + sec_agents(root)
             + sec_stories(d) + sec_freshness(d, f, root) + sec_updates(d, g, f))
     return ("<!doctype html>\n" + MARKER + '\n<html lang="ru"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -743,7 +887,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out")
     ap.add_argument("--stage", action="store_true",
-                    help="pre-commit mode: after writing, `git add` the report into the commit being made; "
+                    help="pre-commit mode: after writing, `git add` the report and generated document copies; "
                          "skipped during rebase/merge/cherry-pick")
     a = ap.parse_args(argv)
     try:
@@ -824,15 +968,20 @@ def run(a) -> int:
         return 1
     if ledger_error:
         print(f"report: ledger not readable ({ledger_error}); rendering an empty ledger", file=sys.stderr)
+    catalog = document_catalog(root)
+    if catalog and catalog["error"]:
+        print(f"report: {catalog['error']}", file=sys.stderr)
     try:
-        atomic_write_text(out, render(d, root))
+        document_copies = write_document_copies(catalog, out)
+        atomic_write_text(out, render(d, root, out, catalog))
     except OSError as e:
-        print(f"report: cannot write {out}: {e}", file=sys.stderr)
+        print(f"report: cannot write report or document copies for {out}: {e}", file=sys.stderr)
         return 1
     print(f"report: {out}")
     if a.stage:
         try:
-            r = subprocess.run(["git", "-C", str(root), "add", "--", str(out)], capture_output=True, text=True,
+            staged_paths = [out, *document_copies]
+            r = subprocess.run(["git", "-C", str(root), "add", "--", *(str(p) for p in staged_paths)], capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=30)
         except (OSError, subprocess.SubprocessError) as e:
             print(f"report: git add failed: {e}", file=sys.stderr)
@@ -840,7 +989,7 @@ def run(a) -> int:
         if r.returncode != 0:
             print(f"report: git add failed: {r.stderr.strip()}", file=sys.stderr)
             return 1
-        print("report: staged into the commit")
+        print(f"report: staged into the commit ({len(staged_paths)} report/document files)")
     return 1 if ledger_error else 0
 
 

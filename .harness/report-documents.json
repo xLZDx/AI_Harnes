@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "project": "Harness_v2",
+  "required_documents": [
+    {
+      "kind": "master_plan",
+      "status": "missing",
+      "source": null
+    },
+    {
+      "kind": "tdd",
+      "status": "missing",
+      "source": null
+    },
+    {
+      "kind": "architecture",
+      "status": "missing",
+      "source": null
+    },
+    {
+      "kind": "retrospective",
+      "status": "missing",
+      "source": null
+    }
+  ],
+  "available_documents": [
+    {
+      "kind": "decision_log",
+      "source": "core/DECISION_LOG.md"
+    },
+    {
+      "kind": "lessons_log",
+      "source": "core/LESSONS_LOG.md"
+    },
+    {
+      "kind": "project_overview",
+      "source": "README.md"
+    },
+    {
+      "kind": "backlog",
+      "source": "docs/BACKLOG.md"
+    },
+    {
+      "kind": "supporting",
+      "source": "docs/S7_HOOK_FIXES_PLAN.md"
+    },
+    {
+      "kind": "supporting",
+      "source": "docs/S20_GLOBAL_LESSONS_DESIGN.md"
+    },
+    {
+      "kind": "historical_handoff",
+      "source": "docs/CODEX_HANDOFF.md"
+    }
+  ]
+}

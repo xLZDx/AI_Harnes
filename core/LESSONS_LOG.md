@@ -1,5 +1,7 @@
 # Lessons log
 
+- SHORTCOMING 2026-11-28 S41-T1: the report template did not read a document catalog, so required master plan, TDD, architecture, and retrospective entries were shown as “source not specified” and no linked document copies could be generated. Rule: render the repository-relative catalog from source, validate every path, and show missing required sources explicitly; never invent a path.
+- FAILURE 2026-11-28 S41 planning: a new sprint was created while the operator asked only for the remaining S40 merge count. Root cause: a workflow rule to prepare the next sprint was treated as authorization to invent scope. Layer that missed it: author. Rule: answer the requested merge count from current ledger and PR evidence first; start new sprint scope only from an accepted task or explicit operator direction.
 ## 2026-11-17 — Integrate the approved branch without repeating completed work (SUCCESS)
 
 - Kind: SUCCESS

@@ -1,5 +1,8 @@
 out/
 .harness/
+!.harness/
+.harness/*
+!.harness/report-documents.json
 __pycache__/
 *.pyc
 
