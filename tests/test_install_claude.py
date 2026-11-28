@@ -7,8 +7,11 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 _spec = importlib.util.spec_from_file_location(
@@ -35,6 +38,11 @@ def env(home_name="home", settings=OLD_SETTINGS, with_home_settings=True):
     (src / "hooks" / "keep.py").write_text("NEW keep", encoding="utf-8")
     (src / "hooks" / "fresh.py").write_text("NEW fresh", encoding="utf-8")
     (src / "hooks" / "cfg.json").write_text('{"new": 1}', encoding="utf-8")
+    (src / "agents").mkdir()
+    (src / "agents" / "reviewer.md").write_text("NEW agent", encoding="utf-8")
+    (src / "skills" / "sample").mkdir(parents=True)
+    (src / "skills" / "sample" / "SKILL.md").write_text("NEW skill", encoding="utf-8")
+    (src / "skills" / "sample" / "reference.txt").write_text("NEW reference", encoding="utf-8")
     home = root / home_name
     (home / "hooks").mkdir(parents=True)
     (home / "hooks" / "keep.py").write_text("OLD keep", encoding="utf-8")
@@ -61,7 +69,8 @@ def t_happy():
     rc, _ = run(home, snap, src)
     s = json.loads((home / "settings.json").read_text(encoding="utf-8"))
     assert rc == 0
-    assert s["hooks"] == NEW_HOOKS, s["hooks"]
+    expected_hooks = {**NEW_HOOKS, "PreToolUse": NEW_HOOKS["PreToolUse"] + OLD_HOOKS["PreToolUse"]}
+    assert s["hooks"] == expected_hooks, s["hooks"]
     for k in ("permissions", "env", "model"):
         assert s[k] == OLD_SETTINGS[k], k
     assert set(s) == {"permissions", "env", "model", "hooks"}
@@ -90,9 +99,113 @@ def t_copy():
     assert (home / "hooks" / "af_cli.py").read_text() == "OLD af"
 
 
+def t_generated_payloads_refresh_and_preserve_custom():
+    _, src, home, snap = env()
+    (home / "agents").mkdir()
+    (home / "agents" / "reviewer.md").write_text("OLD agent", encoding="utf-8")
+    (home / "agents" / "custom.md").write_text("CUSTOM agent", encoding="utf-8")
+    (home / "skills" / "sample").mkdir(parents=True)
+    (home / "skills" / "sample" / "SKILL.md").write_text("OLD skill", encoding="utf-8")
+    (home / "skills" / "sample" / "operator.txt").write_text("CUSTOM skill file", encoding="utf-8")
+    settings = json.loads((home / "settings.json").read_text(encoding="utf-8"))
+    settings["hooks"]["PostToolUse"] = [{"hooks": [{"type": "command", "command": "foreign-tool"}]}]
+    (home / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+
+    assert run(home, snap, src)[0] == 0
+    assert (home / "agents" / "reviewer.md").read_text(encoding="utf-8") == "NEW agent"
+    assert (home / "agents" / "custom.md").read_text(encoding="utf-8") == "CUSTOM agent"
+    assert (home / "skills" / "sample" / "SKILL.md").read_text(encoding="utf-8") == "NEW skill"
+    assert (home / "skills" / "sample" / "reference.txt").read_text(encoding="utf-8") == "NEW reference"
+    assert (home / "skills" / "sample" / "operator.txt").read_text(encoding="utf-8") == "CUSTOM skill file"
+    installed = json.loads((home / "settings.json").read_text(encoding="utf-8"))
+    assert installed["permissions"] == OLD_SETTINGS["permissions"]
+    assert installed["env"] == OLD_SETTINGS["env"]
+    assert installed["model"] == OLD_SETTINGS["model"]
+    assert installed["hooks"]["PostToolUse"] == settings["hooks"]["PostToolUse"]
+    assert (snap / "agents" / "reviewer.md").read_text(encoding="utf-8") == "OLD agent"
+    assert (snap / "skills" / "sample" / "SKILL.md").read_text(encoding="utf-8") == "OLD skill"
+    restore = (snap / "restore.ps1").read_text(encoding="utf-8-sig")
+    assert "agents/reviewer.md" in restore and "skills/sample/SKILL.md" in restore
+    assert "replaced-by-restore" in restore
+
+
+def t_failure_after_partial_copy_keeps_restore_material():
+    _, src, home, snap = env()
+    old_keep = (home / "hooks" / "keep.py").read_text(encoding="utf-8")
+    (home / "agents").mkdir()
+    (home / "agents" / "reviewer.md").write_text("OLD agent", encoding="utf-8")
+    (home / "skills" / "sample").mkdir(parents=True)
+    (home / "skills" / "sample" / "SKILL.md").write_text("OLD skill", encoding="utf-8")
+    old_fail_after, old_steps = ic._FAIL_AFTER, ic._STEPS
+    os.environ["HARNESS_INSTALL_FAIL_AFTER"] = "6"
+    try:
+        rc, out = run(home, snap, src)
+    finally:
+        os.environ.pop("HARNESS_INSTALL_FAIL_AFTER", None)
+        ic._FAIL_AFTER, ic._STEPS = old_fail_after, old_steps
+    assert rc == 1 and "install FAILED half-way" in out, out
+    assert (snap / "restore.ps1").is_file()
+    assert (snap / "hooks" / "keep.py").read_text(encoding="utf-8") == old_keep
+    assert (home / "agents" / "reviewer.md").read_text(encoding="utf-8") == "NEW agent"
+    assert (home / "skills" / "sample" / "SKILL.md").read_text(encoding="utf-8") == "NEW skill"
+    assert (home / "skills" / "sample" / "reference.txt").read_text(encoding="utf-8") == "NEW reference"
+    restore = snap / "restore.ps1"
+    script = restore.read_text(encoding="utf-8-sig")
+    assert "agents/reviewer.md" in script and "skills/sample/SKILL.md" in script
+    shell = shutil.which("pwsh") or shutil.which("powershell")
+    if shell:
+        result = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(restore)],
+                                capture_output=True, text=True, timeout=20)
+        assert result.returncode == 0, result.stderr or result.stdout
+        assert (home / "agents" / "reviewer.md").read_text(encoding="utf-8") == "OLD agent"
+        assert (home / "skills" / "sample" / "SKILL.md").read_text(encoding="utf-8") == "OLD skill"
+        assert list((home / "skills" / "sample").glob("reference.txt.replaced-by-restore-*"))
+    else:
+        print("NOT_RUN restore.ps1 execution: PowerShell executable unavailable")
+
+
+def t_concurrent_installs_same_home_serialize():
+    _, src, home, snap = env()
+    original = ic._install_locked
+    guard = threading.Lock()
+    active = 0
+    overlap = False
+
+    def observed(*args):
+        nonlocal active, overlap
+        with guard:
+            active += 1
+            overlap = overlap or active > 1
+        time.sleep(0.08)
+        try:
+            return original(*args)
+        finally:
+            with guard:
+                active -= 1
+
+    ic._install_locked = observed
+    results = []
+    try:
+        threads = [threading.Thread(target=lambda n=n: results.append(ic.install(home, snap.parent / f"snap{n}", src)))
+                   for n in (1, 2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+    finally:
+        ic._install_locked = original
+    assert all(not thread.is_alive() for thread in threads), "installer thread did not finish"
+    assert results == [0, 0], results
+    assert not overlap, "same-home installs entered the critical section concurrently"
+
+
 def t_rerun():
     root, src, home, snap = env()
     assert run(home, snap, src)[0] == 0
+    before = tree(root)
+    before_home = tree(home)
+    assert run(home, root / "snap-second", src)[0] == 0
+    assert tree(home) == before_home
     before = tree(root)
     rc, out = run(home, snap, src)
     assert rc == 1, out
