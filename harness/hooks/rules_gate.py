@@ -865,23 +865,30 @@ def _ledger_problems(cwd: str, led: Path) -> list[str]:
     # when no sprint names that branch, or the branch cannot be told (detached HEAD), the first unclosed sprint decides
     # as before.
     unclosed = [s for s in data.get("sprints", []) if isinstance(s, dict) and s.get("state") != "closed"]
-    b = _agentio.run_git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=cwd)
+    b = _agentio.run_git(["symbolic-ref", "-q", "HEAD"], cwd=cwd)
     if b.returncode == 0:
-        branch_lines = [line.strip() for line in b.stdout.splitlines() if line.strip()]
-        if len(branch_lines) != 1:
+        ref_lines = b.stdout.splitlines()
+        if (len(ref_lines) != 1 or not ref_lines[0]
+                or ref_lines[0] != ref_lines[0].strip()):
             problems.append("cannot determine checked-out branch for sprint selection: "
-                            "git symbolic-ref returned invalid output (expected one nonempty branch line)")
+                            "git symbolic-ref returned invalid output (expected one full branch ref line)")
             return problems
-        branch = branch_lines[0]
-        valid_branch = _agentio.run_git(["check-ref-format", "--branch", branch], cwd=cwd)
-        if valid_branch.returncode != 0:
-            detail = valid_branch.stderr.strip()[:160]
+        full_ref = ref_lines[0]
+        heads_prefix = "refs/heads/"
+        if not full_ref.startswith(heads_prefix) or full_ref == heads_prefix:
+            problems.append("cannot determine checked-out branch for sprint selection: "
+                            "git symbolic-ref did not return a refs/heads/ branch")
+            return problems
+        valid_ref = _agentio.run_git(["check-ref-format", full_ref], cwd=cwd)
+        if valid_ref.returncode != 0:
+            detail = valid_ref.stderr.strip()[:160]
             suffix = f": {detail}" if detail else ""
             problems.append("cannot determine checked-out branch for sprint selection: "
-                            f"invalid branch name{suffix}")
+                            f"invalid branch ref{suffix}")
             return problems
+        branch = full_ref[len(heads_prefix):]
     elif b.returncode == 1 and b.stdout == "" and b.stderr == "":
-        # `symbolic-ref --short -q HEAD` returns 1 with empty output for a normal detached HEAD.
+        # `symbolic-ref -q HEAD` returns 1 with empty output for a normal detached HEAD.
         branch = ""
     else:
         detail = b.stderr.strip()[:160]
@@ -891,8 +898,15 @@ def _ledger_problems(cwd: str, led: Path) -> list[str]:
         return problems
     sprint = next((s for s in unclosed if branch and s.get("branch") == branch), None) or (unclosed[0] if unclosed else None)
     if sprint:
+        tasks = sprint.get("tasks")
+        if not isinstance(tasks, list):
+            problems.append(f"sprint {sprint.get('id')} has invalid tasks: expected a list")
+            return problems
+        if any(not isinstance(task, dict) for task in tasks):
+            problems.append(f"sprint {sprint.get('id')} has invalid tasks: expected each task to be an object")
+            return problems
         open_ = []
-        for t in sprint.get("tasks", []):
+        for t in tasks:
             if t.get("state") in ("verified", "done") or t.get("blocked"):
                 continue
             open_.append(f"{t.get('id')} ({t.get('state')})")

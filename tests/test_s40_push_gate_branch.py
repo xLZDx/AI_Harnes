@@ -79,6 +79,20 @@ def test_branch_sprint_with_open_task_blocks():
     assert "sprint MINE" in t and "MINE.1" in t and "M2" not in t.replace("MINE", "")
 
 
+def test_same_named_tag_does_not_make_branch_sprint_fall_back():
+    repo = mk_repo("s40n")
+    g(repo, "checkout", "-q", "-b", "feat/mine")
+    g(repo, "tag", "feat/mine")
+    head = g(repo, "rev-parse", "HEAD")
+    sprints = [sprint("M2", "sprint/m2", [task("M2.03", "verified")]),
+               sprint("MINE", "feat/mine", [task("MINE.1", "implemented")])]
+    approval = {"head": head, "request_id": "r-tag"}
+
+    problems = ledger_problems(repo, sprints, approval)
+
+    assert "sprint MINE" in sprint_text(problems) and "MINE.1" in sprint_text(problems), problems
+
+
 def test_unknown_branch_falls_back_to_first_unclosed():
     repo = mk_repo("s40c")
     g(repo, "checkout", "-q", "-b", "feat/other")
@@ -110,7 +124,7 @@ def test_symbolic_ref_error_refuses_instead_of_falling_back():
     run_git = agentio.run_git
 
     def fail_symbolic_ref(args, *pos, **kwargs):
-        if args == ["symbolic-ref", "--short", "-q", "HEAD"]:
+        if args == ["symbolic-ref", "-q", "HEAD"]:
             return subprocess.CompletedProcess(args, 128, "", "fatal: simulated Git failure")
         return run_git(args, *pos, **kwargs)
 
@@ -124,7 +138,13 @@ def test_symbolic_ref_error_refuses_instead_of_falling_back():
 
 
 def test_symbolic_ref_malformed_result_refuses_instead_of_falling_back():
-    malformed_results = [(0, "", ""), (1, "feat/mine", ""), (0, "bad branch", "")]
+    malformed_results = [
+        (0, "", ""),
+        (1, "feat/mine", ""),
+        (0, "bad branch", ""),
+        (0, " feat/mine ", ""),
+        (0, "feat/mine\nother/branch\n", ""),
+    ]
     for index, (returncode, stdout, stderr) in enumerate(malformed_results):
         repo = mk_repo(f"s40m{index}")
         g(repo, "checkout", "-q", "-b", "feat/mine")
@@ -138,10 +158,10 @@ def test_symbolic_ref_malformed_result_refuses_instead_of_falling_back():
         agentio = importlib.import_module("_agentio")
         run_git = agentio.run_git
         result = subprocess.CompletedProcess(
-            ["symbolic-ref", "--short", "-q", "HEAD"], returncode, stdout, stderr)
+            ["symbolic-ref", "-q", "HEAD"], returncode, stdout, stderr)
 
         def fail_symbolic_ref(args, *pos, **kwargs):
-            if args == ["symbolic-ref", "--short", "-q", "HEAD"]:
+            if args == ["symbolic-ref", "-q", "HEAD"]:
                 return result
             return run_git(args, *pos, **kwargs)
 
@@ -152,6 +172,34 @@ def test_symbolic_ref_malformed_result_refuses_instead_of_falling_back():
             agentio.run_git = run_git
 
         assert any("cannot determine checked-out branch" in problem.lower() for problem in problems), problems
+
+
+def test_checkout_shorthand_symbolic_ref_is_rejected_before_fallback():
+    repo = mk_repo("s40o")
+    g(repo, "checkout", "-q", "-b", "feat/mine")
+    g(repo, "checkout", "-q", "main")
+    sprints = [sprint("M2", "sprint/m2", [task("M2.03", "verified")]),
+               sprint("MINE", "feat/mine", [task("MINE.1", "implemented")])]
+    approval = {"head": g(repo, "rev-parse", "HEAD"), "request_id": "r-shorthand"}
+    led = repo / "ledger.json"
+    led.write_text(json.dumps({"sprints": sprints, "approval": approval, "events": []}),
+                   encoding="utf-8", newline="\n")
+    rg = load("rules_gate_mod", HOOKS / "rules_gate.py")
+    agentio = importlib.import_module("_agentio")
+    run_git = agentio.run_git
+
+    def symbolic_ref_returns_checkout_shorthand(args, *pos, **kwargs):
+        if args == ["symbolic-ref", "-q", "HEAD"]:
+            return subprocess.CompletedProcess(args, 0, "@{-1}\n", "")
+        return run_git(args, *pos, **kwargs)
+
+    agentio.run_git = symbolic_ref_returns_checkout_shorthand
+    try:
+        problems = rg._ledger_problems(str(repo), led)
+    finally:
+        agentio.run_git = run_git
+
+    assert any("cannot determine checked-out branch" in problem.lower() for problem in problems), problems
 
 
 def test_closed_branch_sprint_is_ignored():
@@ -170,6 +218,40 @@ def test_non_dict_sprint_entries_do_not_crash():
     assert sprint_text(ledger_problems(repo, sprints)) == ""
     sprints = ["junk", None]
     assert sprint_text(ledger_problems(repo, sprints)) == ""
+
+
+def test_selected_sprint_with_non_list_tasks_fails_closed():
+    repo = mk_repo("s40p")
+    g(repo, "checkout", "-q", "-b", "feat/mine")
+    sprints = [sprint("MINE", "feat/mine", None)]
+    approval = {"head": g(repo, "rev-parse", "HEAD"), "request_id": "r-tasks-none"}
+
+    problems = ledger_problems(repo, sprints, approval)
+
+    assert any("task" in problem.lower() for problem in problems), problems
+
+
+def test_selected_sprint_without_tasks_key_fails_closed():
+    repo = mk_repo("s40r")
+    g(repo, "checkout", "-q", "-b", "feat/mine")
+    selected = sprint("MINE", "feat/mine", [])
+    selected.pop("tasks")
+    approval = {"head": g(repo, "rev-parse", "HEAD"), "request_id": "r-tasks-missing"}
+
+    problems = ledger_problems(repo, [selected], approval)
+
+    assert any("task" in problem.lower() for problem in problems), problems
+
+
+def test_selected_sprint_with_scalar_task_fails_closed():
+    repo = mk_repo("s40q")
+    g(repo, "checkout", "-q", "-b", "feat/mine")
+    sprints = [sprint("MINE", "feat/mine", ["not-a-task-object"])]
+    approval = {"head": g(repo, "rev-parse", "HEAD"), "request_id": "r-task-scalar"}
+
+    problems = ledger_problems(repo, sprints, approval)
+
+    assert any("task" in problem.lower() for problem in problems), problems
 
 
 def test_empty_branch_never_matches_empty_branch_name():
