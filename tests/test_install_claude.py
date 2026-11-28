@@ -260,6 +260,51 @@ def t_missing_hook_file():
     assert run(home, snap, src)[0] == 0
 
 
+def t_rejects_destination_junction_without_writing_outside_home():
+    if os.name != "nt":
+        print("NOT_RUN Windows junction regression: host is not Windows")
+        return
+    powershell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
+    if not powershell:
+        print("NOT_RUN Windows junction regression: PowerShell executable unavailable")
+        return
+
+    root, src, home, snap = env()
+    outside = root / "outside"
+    outside.mkdir()
+    home_files_before = tree(home)
+    outside_files_before = tree(outside)
+
+    junction_parent = home / "skills"
+    junction_parent.mkdir()
+    junction = junction_parent / "sample"
+    junction_env = os.environ.copy()
+    junction_env["HARNESS_TEST_JUNCTION"] = str(junction)
+    junction_env["HARNESS_TEST_OUTSIDE"] = str(outside)
+    result = subprocess.run(
+        [powershell, "-NoProfile", "-Command",
+         "New-Item -ItemType Junction -Path $env:HARNESS_TEST_JUNCTION "
+         "-Target $env:HARNESS_TEST_OUTSIDE | Out-Null"],
+        env=junction_env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    if hasattr(junction, "is_junction"):
+        assert junction.is_junction(), "fixture did not create a directory junction"
+    else:
+        attributes = getattr(junction.lstat(), "st_file_attributes", 0)
+        reparse_point = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        assert attributes & reparse_point, "fixture did not create a Windows reparse point"
+
+    rc, out = run(home, snap, src)
+    assert rc == 1 and "junction" in out, out
+    assert not snap.exists(), "snapshot was created before the unsafe destination was rejected"
+    assert tree(home) == home_files_before, "home changed before the unsafe destination was rejected"
+    assert tree(outside) == outside_files_before, "installer wrote payloads outside the configured home"
+
+
 def t_no_home_settings():
     _, src, home, snap = env(with_home_settings=False)
     rc, out = run(home, snap, src)

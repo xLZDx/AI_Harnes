@@ -160,18 +160,35 @@ def _payload_destination_errors(home: Path, payloads: list[tuple[Path, Path]]) -
         dst = home / rel
         parent = dst.parent
         while parent != home and home in parent.parents:
-            if parent.is_symlink():
-                errors.append(f"{parent.relative_to(home)} is a symlink")
+            link_kind = _destination_link_kind(parent)
+            if link_kind:
+                errors.append(f"{parent.relative_to(home)} is a {link_kind}")
                 break
             if parent.exists() and not parent.is_dir():
                 errors.append(f"{parent.relative_to(home)} is not a directory")
                 break
             parent = parent.parent
-        if dst.is_symlink():
-            errors.append(f"{rel.as_posix()} is a symlink")
+        link_kind = _destination_link_kind(dst)
+        if link_kind:
+            errors.append(f"{rel.as_posix()} is a {link_kind}")
         if dst.exists() and not dst.is_file():
             errors.append(f"{rel.as_posix()} is not a file")
     return sorted(set(errors))
+
+
+def _destination_link_kind(path: Path) -> str | None:
+    if path.is_symlink():
+        return "symlink"
+    is_junction = getattr(path, "is_junction", None)
+    if is_junction is not None:
+        return "junction" if is_junction() else None
+    try:
+        attributes = getattr(path.lstat(), "st_file_attributes", 0)
+    except FileNotFoundError:
+        return None
+    if attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+        return "reparse point (junction detection unavailable)"
+    return None
 
 
 def _commands(hooks: dict) -> list[str]:
