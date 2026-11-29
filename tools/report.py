@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import uuid
+from enum import Enum, auto
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
@@ -863,10 +864,12 @@ def atomic_write_text(path: Path, text: str, retries: int = 5) -> None:
             fh.write(text)
         for attempt in range(retries):
             try:
-                exists = path.exists()
-                if _is_link_or_reparse(path) or not is_ours(path, marker):
+                if _is_link_or_reparse(path):
+                    raise OSError(f"refusing linked report path: {path}")
+                ownership = _output_ownership(path, marker)
+                if ownership is _OutputOwnership.UNOWNED:
                     raise OSError(f"refusing to replace an unowned report file: {path}")
-                if exists:
+                if ownership is _OutputOwnership.OWNED:
                     os.replace(tmp, path)
                 else:
                     # An output created after the ownership check wins. Linking the
@@ -892,15 +895,26 @@ def atomic_write_text(path: Path, text: str, retries: int = 5) -> None:
         raise
 
 
-def is_ours(path: Path, marker: str = MARKER) -> bool:
-    """True when the file is absent, or carries the report marker in its first 400 bytes."""
-    if not path.exists():
-        return True
+class _OutputOwnership(Enum):
+    ABSENT = auto()
+    OWNED = auto()
+    UNOWNED = auto()
+
+
+def _output_ownership(path: Path, marker: str) -> _OutputOwnership:
+    """Observe absence and ownership together, so missing output never authorizes replacement."""
     try:
-        with open(path, "rb") as fh:
-            return marker.encode() in fh.read(400)
+        with path.open("rb") as fh:
+            return _OutputOwnership.OWNED if marker.encode() in fh.read(400) else _OutputOwnership.UNOWNED
+    except FileNotFoundError:
+        return _OutputOwnership.ABSENT
     except OSError:
-        return False
+        return _OutputOwnership.UNOWNED
+
+
+def is_ours(path: Path, marker: str = MARKER) -> bool:
+    """Whether the path may be used as a report output during preflight."""
+    return _output_ownership(path, marker) is not _OutputOwnership.UNOWNED
 
 
 def stage_generated(root: Path, outputs: dict[Path, str], expected_tree: str | None = None) -> None:

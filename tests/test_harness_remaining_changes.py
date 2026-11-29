@@ -1478,18 +1478,18 @@ def test_report_atomic_writer_does_not_replace_file_created_after_final_ownershi
     target = _tmp("report_atomic_race") / "status.html"
     target.parent.mkdir(parents=True, exist_ok=True)
     sentinel = b"concurrently created user-owned report\n"
-    real_is_ours = report.is_ours
+    real_output_ownership = report._output_ownership
     injected = False
 
     def create_file_after_ownership_check(path, marker=report.MARKER):
         nonlocal injected
-        result = real_is_ours(path, marker)
+        result = real_output_ownership(path, marker)
         if Path(path).resolve() == target.resolve() and not injected:
             injected = True
             target.write_bytes(sentinel)
         return result
 
-    report.is_ours = create_file_after_ownership_check
+    report._output_ownership = create_file_after_ownership_check
     try:
         try:
             report.atomic_write_text(target, "generated report")
@@ -1498,9 +1498,44 @@ def test_report_atomic_writer_does_not_replace_file_created_after_final_ownershi
         else:
             raise AssertionError("atomic writer replaced a file created after its final ownership check")
     finally:
-        report.is_ours = real_is_ours
+        report._output_ownership = real_output_ownership
 
     assert injected, "test did not create the target after the final ownership check"
+    assert target.read_bytes() == sentinel, "atomic writer replaced the concurrent user's bytes"
+    assert list(target.parent.glob(f".{target.name}.*.tmp")) == [], "atomic writer left its temporary file"
+
+
+def test_report_atomic_writer_does_not_replace_file_after_owned_target_disappears():
+    target = _tmp("report_atomic_owned_race") / "status.html"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    owned = f"<!doctype html>\n{report.MARKER}\nprevious generated report\n".encode("utf-8")
+    target.write_bytes(owned)
+    sentinel = b"concurrently created user-owned report\n"
+    real_output_ownership = report._output_ownership
+    injected = False
+
+    def replace_owned_target_during_ownership_check(path, marker=report.MARKER):
+        nonlocal injected
+        if Path(path).resolve() == target.resolve() and not injected:
+            injected = True
+            target.unlink()
+            result = real_output_ownership(path, marker)
+            target.write_bytes(sentinel)
+            return result
+        return real_output_ownership(path, marker)
+
+    report._output_ownership = replace_owned_target_during_ownership_check
+    try:
+        try:
+            report.atomic_write_text(target, "new generated report")
+        except OSError:
+            pass
+        else:
+            raise AssertionError("atomic writer replaced a file created after an owned target disappeared")
+    finally:
+        report._output_ownership = real_output_ownership
+
+    assert injected, "test did not remove the owned target during its final ownership check"
     assert target.read_bytes() == sentinel, "atomic writer replaced the concurrent user's bytes"
     assert list(target.parent.glob(f".{target.name}.*.tmp")) == [], "atomic writer left its temporary file"
 
