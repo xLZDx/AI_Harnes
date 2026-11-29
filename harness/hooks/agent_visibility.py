@@ -17,6 +17,7 @@ Used two ways: imported by agent_model_gate.py (announce_start after an allowed 
 from __future__ import annotations
 
 import json
+import math
 import stat
 import re
 import os
@@ -58,12 +59,10 @@ def _reject_link_or_nonfile(path: Path) -> None:
         raise OSError(f"unsafe agent archive destination: {path}")
 
 
-def _history_contains(agent_id: str, tool_use_id: str = "") -> tuple[bool, bool]:
-    """Search archived agent/tool IDs safely while the mutation lock is held.
-
-    Any malformed or unsafe history disables ID attribution for this mutation.
-    """
+def _history_find(agent_id: str = "", tool_use_id: str = "") -> tuple[dict | None, bool]:
+    """Find a matching archived identity, validating the archive while the lock is held."""
     path = _state_file().with_name("history.jsonl")
+    found = None
     try:
         _reject_link_or_nonfile(path)
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
@@ -78,21 +77,42 @@ def _history_contains(agent_id: str, tool_use_id: str = "") -> tuple[bool, bool]
                 try:
                     row = json.loads(line.decode("utf-8"))
                 except (ValueError, UnicodeError):
-                    return False, False
-                if (not isinstance(row, dict) or not isinstance(row.get("type"), str)
-                        or not isinstance(row.get("start"), (int, float))):
-                    return False, False
+                    return None, False
+                start = row.get("start") if isinstance(row, dict) else None
+                stop = row.get("stop") if isinstance(row, dict) else None
+                try:
+                    valid_times = (type(start) in (int, float) and math.isfinite(start)
+                                   and (stop is None or (type(stop) in (int, float)
+                                                        and math.isfinite(stop) and stop >= start)))
+                except OverflowError:
+                    valid_times = False
+                if not isinstance(row, dict) or not isinstance(row.get("type"), str) or not valid_times:
+                    return None, False
                 for key, incoming_id in (("agent_id", agent_id), ("tool_use_id", tool_use_id)):
                     archived_id = row.get(key)
                     if archived_id is not None and not isinstance(archived_id, str):
                         return False, False
                     if incoming_id and archived_id == incoming_id:
-                        return True, True
-            return False, True
+                        if found is not None:
+                            if any(found.get(k) != row.get(k) for k in ("type", "start", "project", "session")):
+                                return None, False
+                            if (found.get("stop") is not None and row.get("stop") is not None
+                                    and found["stop"] != row["stop"]):
+                                return None, False
+                            if row.get("stop") is not None:
+                                found = row
+                        else:
+                            found = row
+            return found, True
     except FileNotFoundError:
-        return False, True
+        return None, True
     except (OSError, UnicodeError):
-        return False, False
+        return None, False
+
+
+def _history_contains(agent_id: str, tool_use_id: str = "") -> tuple[bool, bool]:
+    found, valid = _history_find(agent_id, tool_use_id)
+    return found is not None, valid
 
 
 def _state_file() -> Path:
@@ -527,6 +547,34 @@ def announce_stop(data: dict, client: str) -> None:
         def apply(d: dict):
             res["ran"] = True  # the state lock was taken (mutate also returns False when apply changed nothing)
             if aid:
+                archived_run, history_ok = _history_find(aid)
+                if not history_ok:
+                    res["history_bad"] = True
+                    return False
+                if archived_run is not None and archived_run.get("stop") is not None:
+                    same = [e for e in d["agents"] if e.get("agent_id") == aid]
+                    if same:
+                        archived_identity = (archived_run.get("type"), archived_run.get("start"),
+                                             archived_run.get("project") or "", archived_run.get("session") or "")
+                        # A completed archive copy plus its unfinished active copy is
+                        # the expected half-written state; preserve the archived stop.
+                        if any((e.get("type"), e.get("start"), e.get("project") or "", e.get("session") or "")
+                               != archived_identity
+                               or (e.get("tool_use_id") and archived_run.get("tool_use_id")
+                                   and e["tool_use_id"] != archived_run["tool_use_id"])
+                               or (e.get("stop") is not None and e.get("stop") != archived_run.get("stop"))
+                               for e in same):
+                            res["history_bad"] = True
+                            return False
+                        d["agents"] = [e for e in d["agents"] if e.get("agent_id") != aid]
+                        res["dup"] = True
+                        return True
+                    res["dup"] = True
+                    return False
+                if archived_run is not None and not any(e.get("agent_id") == aid for e in d["agents"]):
+                    # A known archived ID cannot borrow another unclaimed start.
+                    res["dup"] = True
+                    return False
                 # a stop that names its agent finishes that agent's entry; a duplicate stop finishes nothing. It never
                 # falls back to an entry a SubagentStart already reported (a run killed by an app restart would
                 # otherwise take a later run's stop and the ledger would credit a run that never finished).
@@ -536,13 +584,6 @@ def announce_stop(data: dict, client: str) -> None:
                             res["dup"] = True
                             return False
                         return finish(e)
-                archived, history_ok = _history_contains(aid)
-                if not history_ok:
-                    res["history_bad"] = True
-                    return False
-                if archived:
-                    res["dup"] = True
-                    return False
                 # the id was never recorded (SubagentStart not delivered): only an entry that came from PreToolUse
                 # alone, carries no id and has the same type and session can be this run; newest first
                 # B37a: only when exactly one such entry exists; with two or more nothing is finished

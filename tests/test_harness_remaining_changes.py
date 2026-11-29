@@ -28,6 +28,10 @@ def _tmp(name):
     return Path(tempfile.mkdtemp(prefix="harness_" + name + "_"))
 
 
+class _SkipTest(Exception):
+    pass
+
+
 def _transcript(path, messages):
     rows = []
     for role, text in messages:
@@ -318,6 +322,36 @@ def test_stop_repairs_active_history_duplicate_and_retry_is_idempotent():
         ledger._hook_state_base = old_ledger_base
 
 
+def test_stop_retry_after_archive_flush_crash_preserves_original_timestamp_and_archive():
+    root = _tmp("archive_flush_crash")
+    folder = _install_agent_state(root)
+    old_state_file = agent_visibility._state_file
+    old_ledger_base = ledger._hook_state_base
+    agent_visibility._state_file = lambda: folder / "active.json"
+    target = {key: value for key, value in _agent_entry(30).items() if key != "stop"}
+    target.update({"agent_id": "agent-flushed", "session": "session-flushed", "start": 900.0})
+    original_stop = 1001.25
+    archived = {**target, "stop": original_stop, "archived": original_stop}
+    active = {**target}  # Equivalent to archive fsync succeeding before active-state replacement.
+    (folder / "active.json").write_text(json.dumps({"agents": [active]}), encoding="utf-8")
+    archive = folder / "history.jsonl"
+    archive.write_text(json.dumps(archived) + "\n", encoding="utf-8")
+    archived_bytes = archive.read_bytes()
+    stop_payload = {"agent_type": target["type"], "agent_id": target["agent_id"]}
+    try:
+        ledger._hook_state_base = lambda: root
+        for _ in range(2):
+            agent_visibility.announce_stop(stop_payload, "codex")
+            rows = [entry for entry in ledger._agents_state()
+                    if entry.get("agent_id") == target["agent_id"]]
+            assert len(rows) == 1, rows
+            assert rows[0].get("stop") == original_stop, rows
+            assert archive.read_bytes() == archived_bytes, "retry modified already-flushed archive bytes"
+    finally:
+        agent_visibility._state_file = old_state_file
+        ledger._hook_state_base = old_ledger_base
+
+
 def test_partial_history_tail_is_truncated_before_completed_eviction_append():
     root = _tmp("partial_archive_append")
     folder = _install_agent_state(root)
@@ -564,12 +598,23 @@ def test_ledger_rejects_symlinked_archive_parent_without_changing_sentinel():
     sentinel = outside / "history.jsonl"
     sentinel.write_text(json.dumps(_agent_entry(99)) + "\n", encoding="utf-8")
     agents = root / "agents"
-    try:
-        agents.symlink_to(outside, target_is_directory=True)
-    except OSError:
-        return
+    linked = False
+    if os.name == "nt":
+        junction = subprocess.run(["cmd", "/c", "mklink", "/J", str(agents), str(outside)],
+                                  capture_output=True, text=True)
+        linked = junction.returncode == 0 and agents.is_dir()
+    else:
+        try:
+            agents.symlink_to(outside, target_is_directory=True)
+            linked = True
+        except OSError:
+            pass
+    if not linked:
+        raise _SkipTest("could not create a directory junction/symlink")
     old_base = ledger._hook_state_base
+    old_state_file = agent_visibility._state_file
     ledger._hook_state_base = lambda: root
+    agent_visibility._state_file = lambda: agents / "active.json"
     before = sentinel.read_bytes()
     try:
         try:
@@ -579,8 +624,17 @@ def test_ledger_rejects_symlinked_archive_parent_without_changing_sentinel():
         else:
             raise AssertionError("ledger accepted an archive through a linked parent directory")
         assert sentinel.read_bytes() == before, "linked archive parent access changed the outside sentinel"
+        try:
+            agent_visibility.mutate(lambda data: data.update({"probe": True}) or True)
+        except (OSError, ValueError):
+            pass
+        else:
+            raise AssertionError("agent writer accepted a linked state parent directory")
+        assert sentinel.read_bytes() == before, "agent writer changed the outside archive sentinel"
+        assert not (outside / "active.json").exists(), "agent writer created active state through the junction"
     finally:
         ledger._hook_state_base = old_base
+        agent_visibility._state_file = old_state_file
 
 
 def test_shared_lock_does_not_steal_a_live_owner_lock_after_stale_age():
@@ -1365,16 +1419,21 @@ def test_malformed_block_marker_does_not_hide_a_runnable_task():
 
 def run_all():
     failures = 0
+    skipped = 0
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
             try:
                 fn()
                 print("PASS", name)
+            except _SkipTest as exc:
+                skipped += 1
+                print("SKIP", name, "-", exc)
             except Exception:
                 failures += 1
                 print("FAIL", name)
                 traceback.print_exc()
-    print(f"OK: {failures} failing" if not failures else f"FAILED: {failures} failing")
+    print(f"OK: {failures} failing, {skipped} skipped" if not failures
+          else f"FAILED: {failures} failing, {skipped} skipped")
     return failures
 
 

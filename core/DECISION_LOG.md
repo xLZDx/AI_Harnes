@@ -824,3 +824,9 @@ The internal reviewer flagged a persistent empty lock file from the first local 
 The functional run caught a Git compatibility error in the ignore check: the installed Git rejects literal pathspec syntax for check-ignore. The check now passes the concrete repository-relative path with a ./ prefix and retains the staging boundary.
 
 The functional-test reviewer ran C:\Python314\python.exe -I tests/test_harness_remaining_changes.py on the completed patch. The command exited 0, with 48 PASS lines and "OK: 0 failing".
+
+### Recover archived completions and fence evidence reads (2026-11-29)
+
+ChatGPT request ce4fcc6a-5c83-4b9f-a096-557235e6d6bc closed the mixed-lock, ownership and Git index findings for 4b7b57d. Two archive cases remained. A retry must keep a completed archive record's original STOP timestamp when the prior active-state replacement did not finish. The ledger must reject a linked agents directory before reading either evidence source. The targeted regressions cover both paths. No migration, index or backfill is part of this patch.
+
+The functional-test reviewer reran C:\Python314\python.exe -I tests/test_harness_remaining_changes.py: exit 0, 49 passes, "OK: 0 failing, 0 skipped". The Windows junction was created and exercised, and the interrupted archive regression preserved the original completion and history bytes. An independent code reviewer found no blocking defects in these two fixes.

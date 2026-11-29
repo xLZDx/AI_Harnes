@@ -438,7 +438,17 @@ def _hook_state_base() -> Path:
 
 def _agents_state() -> list:
     """Read the active registry and its append-only eviction archive without hiding errors."""
-    folder = _hook_state_base() / "agents"
+    trusted_root = _hook_state_base()
+    folder = trusted_root / "agents"
+    if folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
+        raise ValueError(f"{folder} is linked")
+    try:
+        root_resolved = trusted_root.resolve(strict=True)
+        folder_resolved = folder.resolve(strict=True)
+        if not folder_resolved.is_relative_to(root_resolved):
+            raise ValueError(f"{folder} resolves outside the configured hook state root")
+    except FileNotFoundError:
+        pass
     entries = []
     seen = {}
 
