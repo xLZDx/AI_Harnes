@@ -3,7 +3,7 @@
 The page is rendered from scratch on every run (nothing is merged with an older file).
 Default output: <git top-level>/reports/<PROJECT>_PROGRAM_STATUS_LIVE.ru.html.
 A file whose first 400 bytes lack the marker comment is treated as hand-made and never overwritten.
-Usage: python tools/report.py [--out PATH] [--stage]   (--stage: pre-commit mode, adds the report to the commit, never fails)
+Usage: python tools/report.py [--out PATH] [--stage]   (--stage: pre-commit mode, adds the report and document copies to the commit)
 """
 from __future__ import annotations
 
@@ -18,11 +18,13 @@ import subprocess
 import sys
 import tempfile
 import time
-from pathlib import Path
+import uuid
+from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ledger  # noqa: E402
-from report_documents import (MARKER as DOCUMENT_MARKER, git_environment, prepare as prepare_documents)  # noqa: E402
+from report_documents import git_environment  # noqa: E402
 
 MARKER = "<!-- harness-report v1 -->"
 E = lambda x: html.escape(str(x), quote=True)  # noqa: E731
@@ -52,6 +54,7 @@ NEXT_CMD = {"todo": "/next", "in_progress": "/next", "implemented": "/verify", "
             "failed": "исправить, затем /verify", "done": "—", "superseded": "—"}
 RISK_RU = {"trivial": "тривиально", "local": "локально", "multi-module": "несколько модулей", "risky": "опасно"}
 BUCKETS = ("code", "docs", "tests", "other")
+_AUTO_DOCUMENT_CATALOG = object()
 
 
 def view(state: str) -> tuple:
@@ -170,6 +173,15 @@ def fmt_pct(v: float) -> str:
     return f"{v:.1f}".replace(".", ",") + "%"
 
 
+def ru_task_word(n: int) -> str:
+    n100, n10 = n % 100, n % 10
+    if n100 not in range(11, 15) and n10 == 1:
+        return "задача"
+    if n100 not in range(11, 15) and n10 in (2, 3, 4):
+        return "задачи"
+    return "задач"
+
+
 def fmt_ts(ts: int | None) -> str:
     return dt.datetime.fromtimestamp(ts).astimezone().strftime("%Y-%m-%d %H:%M") if ts else NR
 
@@ -260,6 +272,147 @@ def gather(d: dict, g: Git) -> dict:
             "checked": checked, "gpt": gpt, "remote": remote, "groups": group_counts([t for _, t in pairs])}
 
 
+DOC_LABELS = {
+    "master_plan": "Мастер-план", "tdd": "Технический дизайн (TDD)", "architecture": "Архитектура",
+    "retrospective": "Ретроспективы", "decision_log": "Журнал решений", "lessons_log": "Журнал уроков",
+    "project_overview": "Обзор проекта", "backlog": "Бэклог", "supporting": "Сопроводительные документы",
+    "historical_handoff": "Историческая передача проекта",
+}
+DOC_MAX_BYTES = 2_000_000
+DOC_MARKER = "<!-- harness-report document v1 -->"
+
+
+def _document_source(root: Path, raw: object) -> tuple[Path | None, str | None, str | None]:
+    """Resolve one canonical repo-relative Markdown/text source without following it outside the repository."""
+    if not isinstance(raw, str) or not raw:
+        return None, None, "источник не указан"
+    if "\\" in raw:
+        return None, None, "путь должен использовать прямые косые черты"
+    rel = PurePosixPath(raw)
+    if (rel.is_absolute() or rel.as_posix() != raw or not rel.parts
+            or any(part in ("", ".", "..") or re.match(r"^[A-Za-z]:", part) for part in rel.parts)):
+        return None, None, "нужен канонический относительный путь от корня репозитория"
+    try:
+        base = root.resolve()
+        source = base.joinpath(*rel.parts).resolve()
+        if base not in source.parents:
+            return None, None, "источник выходит за пределы репозитория"
+        if not source.is_file():
+            return None, rel.as_posix(), "файл не найден"
+        if source.suffix.lower() not in (".md", ".txt"):
+            return None, rel.as_posix(), "поддерживаются только Markdown и текстовые файлы"
+        if source.stat().st_size > DOC_MAX_BYTES:
+            return None, rel.as_posix(), "файл больше допустимого размера"
+    except (OSError, RuntimeError) as e:
+        return None, rel.as_posix(), f"источник недоступен ({type(e).__name__})"
+    return source, rel.as_posix(), None
+
+
+def document_catalog(root: Path) -> dict | None:
+    """Read the optional repository document catalog and resolve each listed source safely."""
+    cfg = root / ".harness" / "report-documents.json"
+    if not cfg.is_file():
+        return None
+    try:
+        if cfg.stat().st_size > 128_000:
+            raise ValueError("файл каталога больше 128 КБ")
+        data = json.loads(cfg.read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict):
+            raise ValueError("корень каталога должен быть объектом")
+        rows = {}
+        for key, required in (("required_documents", True), ("available_documents", False)):
+            if key not in data:
+                raise ValueError(f"{key} отсутствует")
+            source_rows = data.get(key, [])
+            if not isinstance(source_rows, list):
+                raise ValueError(f"{key} должен быть списком")
+            rows[key] = []
+            for item in source_rows:
+                if not isinstance(item, dict):
+                    rows[key].append({"kind": "unknown", "error": "запись каталога должна быть объектом"})
+                    continue
+                kind = item.get("kind") if isinstance(item.get("kind"), str) else "unknown"
+                path, canonical, error = _document_source(root, item.get("source"))
+                if required and item.get("status") == "missing":
+                    error = "обязательный документ отмечен как отсутствующий"
+                    path = None
+                rows[key].append({"kind": kind, "label": DOC_LABELS.get(kind, kind), "source": canonical,
+                                  "path": path, "error": error})
+        return {"required": rows["required_documents"], "available": rows["available_documents"], "error": None}
+    except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as e:
+        return {"required": [], "available": [], "error": f"каталог не прочитан ({type(e).__name__}: {e})"}
+
+
+def _url_path(raw: str) -> str:
+    return "/".join(quote(part, safe="-._~") for part in PurePosixPath(raw.replace("\\", "/")).parts)
+
+
+def _relative_url(target: Path, base: Path) -> str:
+    try:
+        rel = Path(os.path.relpath(target, base)).as_posix()
+    except ValueError:
+        return target.as_uri()
+    return _url_path(rel)
+
+
+def _document_row(item: dict, out: Path) -> str:
+    label = E(item.get("label") or item.get("kind") or "unknown")
+    if item.get("error"):
+        return f'<li><strong>{label}</strong> — {E(item["error"])}'
+    source = item["path"]
+    copy = out.with_name(out.name + ".docs") / Path(*PurePosixPath(item["source"]).parts[:-1],
+                                                     PurePosixPath(item["source"]).name + ".html")
+    copy_href = _relative_url(copy, out.parent)
+    source_href = _relative_url(source, out.parent)
+    return (f'<li><strong>{label}</strong> — <a href="{E(copy_href)}">копия в отчёте</a> · '
+            f'<a href="{E(source_href)}">исходник</a> <code>{E(item["source"])}</code>')
+
+
+def sec_documents(catalog: dict | None, out: Path) -> str:
+    if catalog is None:
+        return ""
+    if catalog["error"]:
+        return ('<section class="panel" id="project-documents"><h2>Документация проекта</h2>'
+                f'<p role="status">{E(catalog["error"])}</p></section>')
+    required = "".join(_document_row(x, out) + "</li>" for x in catalog["required"])
+    available = "".join(_document_row(x, out) + "</li>" for x in catalog["available"])
+    return ('<section class="panel" id="project-documents"><h2>Документация проекта</h2>'
+            '<h3>Обязательные документы</h3><ul>' + (required or "<li>Не перечислены.</li>") + "</ul>"
+            '<h3>Доступные документы</h3><ul>' + (available or "<li>Не перечислены.</li>") + "</ul></section>")
+
+
+def document_copy_plan(catalog: dict | None, out: Path) -> list[tuple[Path, str]]:
+    """Build every generated document copy without writing any output."""
+    if catalog is None or catalog["error"]:
+        return []
+    docs_dir = out.with_name(out.name + ".docs")
+    seen = set()
+    planned = []
+    for item in catalog["required"] + catalog["available"]:
+        source = item.get("path")
+        source_rel = item.get("source")
+        if source is None or source_rel in seen:
+            continue
+        seen.add(source_rel)
+        rel = PurePosixPath(source_rel)
+        dest = docs_dir.joinpath(*rel.parts[:-1], rel.name + ".html")
+        if "content" in item:
+            text = item["content"]
+        else:
+            text = source.read_text(encoding="utf-8-sig", errors="replace")
+        report_href = _relative_url(out, dest.parent)
+        source_href = _relative_url(source, dest.parent)
+        page = (f"<!doctype html>\n{DOC_MARKER}\n<html lang=\"ru\"><head>"
+                '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+                '<style>body{font:1rem/1.55 system-ui;margin:2rem auto;padding:0 1rem;max-width:76rem}pre{overflow:auto;white-space:pre-wrap}</style>'
+                f"<title>{E(source_rel)}</title></head><body><nav aria-label=\"Документация проекта\">"
+                f'<p><a href="{E(report_href)}">Программный отчёт</a> · '
+                f'<a href="{E(source_href)}">Открыть исходник: {E(source_rel)}</a></p></nav>'
+                f"<main><pre>{E(text)}</pre></main></body></html>\n")
+        planned.append((dest, page))
+    return planned
+
+
 # ---------------------------------------------------------------- sections
 
 def sec_hero(d: dict, f: dict, root: Path) -> str:
@@ -317,6 +470,81 @@ def sec_program(f: dict) -> str:
             '<div class="gate-chart-list">' + "".join(rows) + "</div></section>")
 
 
+SCOPE_CLASSES = [("PERSONAL", "Личный объём", "нужно одному человеку: свои подключения, решения, поиск, уведомления, права на свои данные"),
+                 ("FOUNDATION", "Общая основа", "нужно обоим объёмам: изоляция данных, выпуск, безопасность, тесты, управление"),
+                 ("ORGANIZATION", "Организационный объём", "имеет смысл только при нескольких участниках; заморожен решением оператора"),
+                 ("UNCLEAR", "Не размечено", "правило разметки не сработало или задачи нет в файле разметки")]
+
+
+def sec_scope_split(d: dict, root: Path) -> str:
+    """Optional section: program progress split by product scope.
+
+    A project opts in with `.harness/scope-split.json`: {"classification": "<repo-relative JSON>", "basis": "<text>"}.
+    The classification file lists {"id": <task id>, "cls": PERSONAL|ORGANIZATION|FOUNDATION|UNCLEAR}. Task states are
+    always read from the ledger at render time, so the bars follow every commit; the file only assigns classes.
+    Without the config file, when it cannot be read, or when the classification path leaves the repository, the
+    section is not rendered. Counts use the stored ledger states, not the display groups, so the rows mean the same
+    in every project.
+    """
+    cfg_path = root / ".harness" / "scope-split.json"
+    if not cfg_path.is_file():
+        return ""
+
+    def skip(reason: str) -> str:
+        # The project opted in, so a failure is reported on stderr; the report itself still renders without the section.
+        print(f"report: scope-split section skipped: {reason}", file=sys.stderr)
+        return ""
+
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+        rel = str(cfg["classification"])
+        src = (root / rel).resolve()
+        if root.resolve() not in src.parents:
+            return skip("classification path leaves the repository")
+        if not src.is_file() or src.stat().st_size > 5_000_000:
+            return skip("classification is not a regular file of at most 5 MB")
+        data = json.loads(src.read_text(encoding="utf-8-sig"))
+        cls_of = {str(t["id"]): str(t.get("cls", "UNCLEAR")).strip().upper()
+                  for t in data.get("tasks", []) if isinstance(t, dict) and "id" in t}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError):
+        return skip("config or classification cannot be read")
+    known = {k for k, _, _ in SCOPE_CLASSES}
+    buckets: dict[str, list[dict]] = {k: [] for k, _, _ in SCOPE_CLASSES}
+    for _, t in all_tasks(d):
+        c = cls_of.get(str(t.get("id")), "UNCLEAR")
+        buckets[c if c in known else "UNCLEAR"].append(t)
+    total = sum(len(v) for v in buckets.values())
+    if not total:
+        return ""
+    rows = []
+    for key, label, hint in SCOPE_CLASSES:
+        tasks = buckets[key]
+        m = len(tasks)
+        st = {k: sum(1 for t in tasks if t.get("state", "todo") == k)
+              for k in ("done", "verified", "in_progress", "implemented", "not_run", "failed", "superseded")}
+        done = st["done"]
+        rest = m - sum(st.values())
+        bar = seg_bar([("accepted", done, f"принято по ledger: {done}"),
+                       ("registry-review", st["verified"], f"на ревью: {st['verified']}"),
+                       ("registry-progress", st["in_progress"], f"в работе: {st['in_progress']}"),
+                       (view("implemented")[0], st["implemented"], f"{view('implemented')[2]}: {st['implemented']}"),
+                       (view("not_run")[0], st["not_run"], f"{view('not_run')[2]}: {st['not_run']}"),
+                       ("registry-blocked", st["failed"], f"заблокировано: {st['failed']}"),
+                       ("registry-superseded", st["superseded"], f"заменено планом: {st['superseded']}"),
+                       ("remaining", rest, f"не начато: {rest}")], m or 1)
+        rows.append(f'<div class="gate-chart-row"><span class="gate-chart-name" title="{E(hint)}">{E(label)}</span>'
+                    f'<strong>{done} из {m}</strong>{bar}<span class="pill state-accepted">{fmt_pct(pct(done, m))}</span></div>'
+                    f'<p class="muted">{E(hint)}. Доля программы: {fmt_pct(pct(m, total))} ({m} {ru_task_word(m)}); '
+                    f'написано, но не принято: {st["implemented"] + st["verified"] + st["not_run"]}; не начато: {rest}.</p>')
+    basis = str(cfg.get("basis") or "")
+    return ('<section class="panel program-visual" id="scope-split"><h2>Прогресс по объёму продукта: личный и организационный</h2>'
+            f'<p class="chart-note">{E(basis)} Классы задач берутся из файла разметки <code>{E(rel)}</code> '
+            f'({E(str(data.get("generated_at") or NR))}); состояния задач — из ledger на момент сборки отчёта. '
+            'Разметка сделана по правилам над кодом блока и текстом задачи и не является продуктовым решением по каждой задаче. '
+            'Процент — доля задач класса в состоянии «принято по ledger».</p>'
+            '<div class="gate-chart-list">' + "".join(rows) + "</div></section>")
+
+
 def sprint_row(g: Git, s: dict, active_id: str | None) -> str:
     tasks = s.get("tasks", [])
     m = len(tasks)
@@ -336,8 +564,10 @@ def sprint_row(g: Git, s: dict, active_id: str | None) -> str:
     else:
         dur, dur_tip = fmt_dur(max(stamps) - min(stamps)), f"от {fmt_ts(min(stamps))} до {fmt_ts(max(stamps))}"
     shown, tip = shares_text(counts)
-    summary = f'{gr["done"]}/{m} принято · {gr["review"]} на ревью · {gr["wip"] + gr["red"]} в работе' + (f' · {gr["superseded"]} заменено' if gr["superseded"] else "")
-    return (f'<div class="sprint-chart-row" id="sp-{E(s["id"])}"><span class="sprint-chart-name"><b>Спринт {E(s["id"])} — {m} задач</b> '
+    state = s.get("state") if s.get("state") in ("open", "closed") else "open"
+    state_label = "закрыт" if state == "closed" else "открыт"
+    summary = f'{state_label} · {gr["done"]}/{m} принято · {gr["review"]} на ревью · {gr["wip"] + gr["red"]} в работе' + (f' · {gr["superseded"]} заменено' if gr["superseded"] else "")
+    return (f'<div class="sprint-chart-row" data-state="{state}" id="sp-{E(s["id"])}"><span class="sprint-chart-name"><b>Спринт {E(s["id"])} — {m} задач</b> '
             f'{E(s.get("title", ""))}</span>'
             f'<div class="sprint-chart-bar" role="img" aria-label="{E(aria)}">'
             + "".join(f'<span class="{k}" style="width:{pct(n, m):.4f}%" title="{E(tp)}"></span>' for k, n, tp in parts if n)
@@ -588,13 +818,17 @@ def read_asset(name: str) -> str:
         return ""  # page still renders, just unstyled
 
 
-def render(d: dict, root, documents: str = "") -> str:
-    """The whole page as text. Pure: reads git and assets, writes nothing."""
+def render(d: dict, root, out: Path | None = None, catalog=_AUTO_DOCUMENT_CATALOG) -> str:
+    """Render the program report and the configured document index; writing is handled by run()."""
     root = Path(root)
+    out = Path(out) if out is not None else default_out(d, root)
+    if catalog is _AUTO_DOCUMENT_CATALOG:
+        catalog = document_catalog(root)
     g = Git(root)
     f = gather(d, g)
     title = f'{d.get("project", NR)} — программа и все спринты'
-    body = (sec_hero(d, f, root) + sec_provenance(d, f, root) + documents + sec_program(f) + sec_sprints(d, g) + sec_active(d, g) + sec_agents(root)
+    body = (sec_hero(d, f, root) + sec_provenance(d, f, root) + sec_documents(catalog, out) + sec_program(f)
+            + sec_scope_split(d, root) + sec_sprints(d, g) + sec_active(d, g) + sec_agents(root)
             + sec_stories(d) + sec_freshness(d, f, root) + sec_updates(d, g, f))
     return ("<!doctype html>\n" + MARKER + '\n<html lang="ru"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -605,22 +839,31 @@ def render(d: dict, root, documents: str = "") -> str:
 
 
 def atomic_write_text(path: Path, text: str, retries: int = 5) -> None:
-    """Temp file next to the target, then os.replace (retried briefly on Windows PermissionError)."""
+    """Write through an exclusive temporary file and recheck ownership before replacing."""
     path = Path(path)
-    owner_marker = DOCUMENT_MARKER if text.startswith(f"<!doctype html>\n{DOCUMENT_MARKER}\n") else MARKER
     absolute = path.absolute()
-    if any(part.is_symlink() or getattr(part, "is_junction", lambda: False)()
-           for part in (absolute, *absolute.parents)):
+    if any(_is_link_or_reparse(part) for part in (absolute, *absolute.parents)):
         raise OSError(f"refusing linked report path: {path}")
+    marker = DOC_MARKER if text.startswith(f"<!doctype html>\n{DOC_MARKER}\n") else MARKER
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    tmp = Path(tmp_name)
+    fh = None
+    tmp = None
+    for _ in range(10):
+        candidate = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            fh = candidate.open("x", encoding="utf-8", newline="\n")
+            tmp = candidate
+            break
+        except FileExistsError:
+            continue
+    if fh is None or tmp is None:
+        raise FileExistsError(f"could not allocate an exclusive temporary file for {path}")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+        with fh:
             fh.write(text)
         for attempt in range(retries):
             try:
-                if not is_ours(path, owner_marker):
+                if _is_link_or_reparse(path) or not is_ours(path, marker):
                     raise OSError(f"refusing to replace an unowned report file: {path}")
                 os.replace(tmp, path)
                 return
@@ -638,10 +881,6 @@ def atomic_write_text(path: Path, text: str, retries: int = 5) -> None:
 
 def is_ours(path: Path, marker: str = MARKER) -> bool:
     """True when the file is absent, or carries the report marker in its first 400 bytes."""
-    absolute = path.absolute()
-    if any(part.is_symlink() or getattr(part, "is_junction", lambda: False)()
-           for part in (absolute, *absolute.parents)):
-        return False
     if not path.exists():
         return True
     try:
@@ -778,6 +1017,241 @@ def stage_generated(root: Path, outputs: dict[Path, str], expected_tree: str | N
             pass
 
 
+def _is_link_or_reparse(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        is_junction = getattr(path, "is_junction", None)
+        if is_junction is not None and is_junction():
+            return True
+        return bool(getattr(path.lstat(), "st_file_attributes", 0) & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+    except FileNotFoundError:
+        return False
+
+
+def _git_admin_directories(root: Path) -> tuple[Path, ...]:
+    """Return the worktree and shared Git administration directories."""
+    directories = []
+    for option in ("--git-dir", "--git-common-dir"):
+        try:
+            result = subprocess.run(["git", "-C", str(root), "rev-parse", option], capture_output=True,
+                                    text=True, encoding="utf-8", errors="replace", timeout=10,
+                                    env=_git_index_environment())
+        except (OSError, subprocess.SubprocessError) as error:
+            raise OSError(f"cannot identify Git administration directory ({option}): {error}") from error
+        if result.returncode != 0 or not result.stdout.strip():
+            raise OSError(f"cannot identify Git administration directory ({option}): {result.stderr.strip()}")
+        path = Path(result.stdout.strip())
+        if not path.is_absolute():
+            path = root / path
+        directories.append(Path(os.path.realpath(path)))
+    return tuple(dict.fromkeys(directories))
+
+
+def _is_inside(path: Path, parent: Path) -> bool:
+    try:
+        path.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def preflight_outputs(root: Path, outputs: list[tuple[Path, str, str]]) -> None:
+    """Validate all output ancestors, types and ownership before the first write."""
+    normalized = [(path.absolute(), text, marker) for path, text, marker in outputs]
+    targets = {p for p, _, _ in normalized}
+    if len(targets) != len(normalized):
+        raise OSError("несколько выходов указывают на один и тот же файл")
+    admin_directories = _git_admin_directories(root)
+    for path, _, marker in normalized:
+        resolved = Path(os.path.realpath(path))
+        if any(_is_inside(resolved, admin) for admin in admin_directories):
+            raise OSError(f"путь вывода находится внутри служебного каталога Git: {path}")
+        if any(other != path and path in other.parents for other in targets):
+            raise OSError(f"выходной файл является родителем другого выхода: {path}")
+        for parent in reversed(path.parents):
+            if _is_link_or_reparse(parent):
+                raise OSError(f"путь вывода содержит ссылку или reparse point: {parent}")
+            if parent.exists() and not parent.is_dir():
+                raise OSError(f"родитель вывода не является каталогом: {parent}")
+        if _is_link_or_reparse(path):
+            raise OSError(f"файл вывода является ссылкой или reparse point: {path}")
+        if path.exists():
+            if not path.is_file():
+                raise OSError(f"путь вывода не является обычным файлом: {path}")
+            try:
+                with path.open("rb") as fh:
+                    owned = marker.encode("utf-8") in fh.read(400)
+            except OSError as e:
+                raise OSError(f"невозможно проверить владельца {path}: {e}") from e
+            if not owned:
+                raise OSError(f"отказ перезаписывать файл без маркера Harness: {path}")
+
+
+def _git_index_environment() -> dict[str, str]:
+    """Use the caller's active index while anchoring Git to the requested worktree."""
+    env = os.environ.copy()
+    env.pop("GIT_DIR", None)
+    env.pop("GIT_WORK_TREE", None)
+    return env
+
+
+def _git_index_lock_path(root: Path) -> Path | None:
+    """Resolve the active Git index lock without removing or modifying it."""
+    try:
+        result = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-path", "index"],
+                                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                timeout=10, env=_git_index_environment())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    index_path = Path(result.stdout.strip())
+    if not index_path.is_absolute():
+        index_path = root / index_path
+    return index_path.with_name(index_path.name + ".lock")
+
+
+def index_blob(root: Path, rel: str) -> bytes | None:
+    """Return a regular file's exact staged blob, or None if its content is not staged."""
+    env = _git_index_environment()
+    try:
+        listing = subprocess.run(["git", "-C", str(root), "ls-files", "--stage", "-z", "--", f":(literal){rel}"],
+                                 capture_output=True, timeout=30, env=env)
+        if listing.returncode != 0:
+            raise OSError(listing.stderr.decode("utf-8", errors="replace").strip())
+        if not listing.stdout:
+            return None
+        records = listing.stdout.split(b"\0")
+        entries = []
+        for record in records:
+            if not record:
+                continue
+            meta, sep, listed_path = record.partition(b"\t")
+            fields = meta.split()
+            if sep and listed_path == os.fsencode(rel) and len(fields) == 3:
+                entries.append(fields)
+        if len(entries) != 1:
+            raise ValueError(f"путь отсутствует в индексе или имеет конфликт стадий: {rel}")
+        mode, oid, stage = entries[0]
+        if stage != b"0" or mode not in (b"100644", b"100755"):
+            raise ValueError(f"источник не является обычным файлом в Git index: {rel}")
+        debug = subprocess.run(["git", "-C", str(root), "ls-files", "--debug", "-z", "--", f":(literal){rel}"],
+                               capture_output=True, timeout=30, env=env)
+        if debug.returncode != 0:
+            raise OSError(debug.stderr.decode("utf-8", errors="replace").strip())
+        pathname, separator, details = debug.stdout.partition(b"\0")
+        if not separator or pathname != os.fsencode(rel):
+            raise ValueError(f"не удалось проверить флаги Git index для {rel}")
+        flag_values = re.findall(rb"flags:\s*([0-9a-fA-F]+)", details)
+        if len(flag_values) != 1:
+            raise ValueError(f"не удалось проверить флаги Git index для {rel}")
+        if int(flag_values[0], 16) & (1 << 29):  # CE_INTENT_TO_ADD
+            return None
+        blob = subprocess.run(["git", "-C", str(root), "cat-file", "blob", oid.decode("ascii")],
+                              capture_output=True, timeout=30, env=env)
+        if blob.returncode != 0:
+            raise OSError(f"не удалось прочитать blob из индекса: {rel}")
+        return blob.stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        raise OSError(f"ошибка чтения Git index для {rel}: {e}") from e
+
+
+def indexed_document_catalog(root: Path) -> tuple[dict | None, str]:
+    """Read configured sources from one immutable tree made from the selected index."""
+    git = ["git", "-C", str(root)]
+    env = _git_index_environment()
+    tree_result = subprocess.run([*git, "write-tree"], capture_output=True, timeout=30, env=env)
+    if tree_result.returncode:
+        raise OSError(tree_result.stderr.decode("utf-8", "replace").strip())
+    tree = tree_result.stdout.decode("ascii").strip()
+    listing = subprocess.run([*git, "ls-tree", "-rz", tree], capture_output=True, timeout=30, env=env)
+    if listing.returncode:
+        raise OSError(listing.stderr.decode("utf-8", "replace").strip())
+    blobs = {}
+    for record in listing.stdout.split(b"\0"):
+        if not record:
+            continue
+        header, path = record.split(b"\t", 1)
+        mode, kind, oid = header.split(b" ", 2)
+        blobs[path.decode("utf-8", "surrogateescape")] = mode, kind, oid
+
+    def read_blob(rel):
+        entry = blobs.get(rel)
+        if entry is None:
+            return None
+        mode, kind, oid = entry
+        if kind != b"blob" or mode not in (b"100644", b"100755"):
+            raise ValueError(f"источник не является обычным файлом в Git index: {rel}")
+        result = subprocess.run([*git, "cat-file", "blob", oid.decode("ascii")],
+                                capture_output=True, timeout=30, env=env)
+        if result.returncode:
+            raise OSError(result.stderr.decode("utf-8", "replace").strip())
+        return result.stdout
+
+    raw = read_blob(".harness/report-documents.json")
+    if raw is None:
+        return None, tree
+    if len(raw) > 128_000:
+        raise ValueError("файл каталога больше 128 КБ")
+    data = json.loads(raw.decode("utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError("корень каталога должен быть объектом")
+    rows = {}
+    for key, required in (("required_documents", True), ("available_documents", False)):
+        if key not in data or not isinstance(data[key], list):
+            raise ValueError(f"{key} отсутствует или должен быть списком")
+        rows[key] = []
+        for item in data[key]:
+            if not isinstance(item, dict):
+                rows[key].append({"kind": "unknown", "error": "запись каталога должна быть объектом"})
+                continue
+            kind = item.get("kind") if isinstance(item.get("kind"), str) else "unknown"
+            raw_source = item.get("source")
+            if not isinstance(raw_source, str) or not raw_source or "\\" in raw_source:
+                path, canonical, error = None, None, "источник не указан или путь должен использовать прямые косые черты"
+            else:
+                rel = PurePosixPath(raw_source)
+                if (rel.is_absolute() or rel.as_posix() != raw_source or not rel.parts
+                        or any(part in ("", ".", "..") or re.match(r"^[A-Za-z]:", part) for part in rel.parts)):
+                    path, canonical, error = None, None, "нужен канонический относительный путь от корня репозитория"
+                elif rel.suffix.lower() not in (".md", ".txt"):
+                    path, canonical, error = None, rel.as_posix(), "поддерживаются только Markdown и текстовые файлы"
+                else:
+                    path, canonical, error = root.joinpath(*rel.parts), rel.as_posix(), None
+            content = None
+            if required and item.get("status") == "missing":
+                error, path = "обязательный документ отмечен как отсутствующий", None
+            elif path is not None:
+                source_raw = read_blob(canonical)
+                if source_raw is None:
+                    raise ValueError(f"источник каталога отсутствует в Git index: {canonical}")
+                if len(source_raw) > DOC_MAX_BYTES:
+                    raise ValueError(f"файл больше допустимого размера: {canonical}")
+                content = source_raw.decode("utf-8-sig", errors="replace")
+            row = {"kind": kind, "label": DOC_LABELS.get(kind, kind), "source": canonical, "path": path, "error": error}
+            if content is not None:
+                row["content"] = content
+            rows[key].append(row)
+    return {"required": rows["required_documents"], "available": rows["available_documents"], "error": None}, tree
+
+
+def literal_output_pathspecs(root: Path, outputs: list[tuple[Path, str, str]]) -> list[str]:
+    """Return literal, repository-relative Git pathspecs for staged report outputs."""
+    root_abs = Path(os.path.abspath(root))
+    pathspecs = []
+    for path, _text, _marker in outputs:
+        target = Path(os.path.abspath(path))
+        try:
+            relative = target.relative_to(root_abs)
+        except ValueError as e:
+            raise OSError(f"выход staged отчёта вне корня репозитория: {target}") from e
+        if not relative.parts or any(part in ("", ".", "..") for part in relative.parts):
+            raise OSError(f"некорректный staged путь отчёта: {target}")
+        pathspecs.append(f":(literal){relative.as_posix()}")
+    return pathspecs
+
+
 def default_out(d: dict, root: Path) -> Path:
     return root / "reports" / f"{safe_name(d.get('project', 'project'))}_PROGRAM_STATUS_LIVE.ru.html"
 
@@ -802,7 +1276,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out")
     ap.add_argument("--stage", action="store_true",
-                    help="pre-commit mode: after writing, `git add` the report into the commit being made; "
+                    help="pre-commit mode: after writing, `git add` the report and generated document copies; "
                          "skipped during rebase/merge/cherry-pick")
     a = ap.parse_args(argv)
     try:
@@ -878,29 +1352,50 @@ def run(a) -> int:
     if not out.is_absolute():
         out = root / out
     out = Path(os.path.abspath(out))
-    if not is_ours(out):
-        print(f"report: refusing to overwrite a hand-made file {out}", file=sys.stderr)
-        return 1
     if ledger_error and out.exists():  # never replace a real report by an empty page
         print(f"report: ledger not readable ({ledger_error}); the existing report {out} was left as it is", file=sys.stderr)
         return 1
     if ledger_error:
         print(f"report: ledger not readable ({ledger_error}); rendering an empty ledger", file=sys.stderr)
     try:
-        documents, generated_documents, index_tree = prepare_documents(root, out, atomic_write_text, stage=a.stage)
-        report_text = render(d, root, documents)
-        atomic_write_text(out, report_text)
+        index_tree = None
+        if a.stage:
+            catalog, index_tree = indexed_document_catalog(root)
+        else:
+            catalog = document_catalog(root)
     except (OSError, ValueError, subprocess.SubprocessError) as e:
-        print(f"report: cannot write {out}: {e}", file=sys.stderr)
+        print(f"report: cannot build staged document catalog: {e}", file=sys.stderr)
+        return 1
+    if catalog and catalog["error"]:
+        print(f"report: {catalog['error']}", file=sys.stderr)
+    try:
+        copy_plan = document_copy_plan(catalog, out)
+        report_text = render(d, root, out, catalog)
+        outputs = [(out, report_text, MARKER), *[(path, text, DOC_MARKER) for path, text in copy_plan]]
+        if a.stage:
+            literal_output_pathspecs(root, outputs)
+        preflight_outputs(root, outputs)
+        for path, text, _marker in outputs:
+            atomic_write_text(path, text)
+    except OSError as e:
+        print(f"report: cannot write report or document copies for {out}: {e}", file=sys.stderr)
         return 1
     print(f"report: {out}")
     if a.stage:
         try:
-            stage_generated(root, {out: report_text, **generated_documents}, expected_tree=index_tree)
+            stage_generated(root, {path: text for path, text, _marker in outputs}, expected_tree=index_tree)
+        except subprocess.TimeoutExpired as e:
+            lock_path = _git_index_lock_path(root)
+            if lock_path is not None and lock_path.exists():
+                print(f"report: git add failed: timed out after {e.timeout} seconds; index lock remains at {lock_path}. "
+                      "Confirm no Git process is still using it before manual cleanup.", file=sys.stderr)
+            else:
+                print(f"report: git add failed: timed out after {e.timeout} seconds", file=sys.stderr)
+            return 1
         except (OSError, subprocess.SubprocessError) as e:
             print(f"report: git add failed: {e}", file=sys.stderr)
             return 1
-        print("report: staged into the commit")
+        print(f"report: staged into the commit ({len(outputs)} report/document files)")
     return 1 if ledger_error else 0
 
 

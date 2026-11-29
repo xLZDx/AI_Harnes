@@ -1,8 +1,13 @@
 # Harness v2
 
 One source for the Claude Code and Codex harness used across the operator's projects.
-Nothing here is installed automatically: `tools/build.py` writes `out/claude` and `out/codex`,
-and installing them into `~/.claude` / `~/.codex` is a separate operator decision.
+`tools/build.py` validates the source and writes `out/claude` and `out/codex`. The
+Claude home installer copies `CLAUDE.md`, generated agents, skills and hook files, and
+updates the harness hook groups in `settings.json`; unrelated settings and agent/skill
+files outside the generated set are kept, while generated paths are refreshed. The Codex home installer copies `AGENTS.md`, agents, skills,
+prompts, `hooks.json` and hook files, and leaves `config.toml` unchanged. Both installers
+snapshot files they replace and write a restore script before changing them. Codex hook
+trust still requires review in Codex settings.
 
 ## Layout
 
@@ -10,13 +15,14 @@ and installing them into `~/.claude` / `~/.codex` is a separate operator decisio
 |---|---|
 | `harness/rules/CORE.md` | The only global rules file (becomes `CLAUDE.md` and `AGENTS.md`) |
 | `harness/manifest.json` | Every agent and skill, where it came from, what changed, what was dropped |
-| `harness/agents/` | 21 agents, all Sonnet, effort medium |
-| `harness/skills/` | 24 skills, loaded by agents through `skills:` only |
+| `harness/agents/` | 21 agent definitions; Claude subagents use Sonnet (latest), Codex agents use `gpt-6-luna`; both use medium effort |
+| `harness/skills/` | 26 skills |
 | `harness/commands/` | `/plan`, `/next`, `/verify`, `/ship`, `/close` |
 | `harness/routing.json` | Rules for choosing 0-4 reviewers per task |
+| `.harness/report-documents.json` | Optional repository-relative sources for the report's documentation panel |
 | `tools/ledger.py` | Sprint and task ledger (`.harness/ledger.json` in each project) |
 | `tools/route.py` | Deterministic reviewer router; `--history N` dry-runs it over past commits |
-| `tools/report.py` | HTML report from the ledger and git; only changed sections are replaced |
+| `tools/report.py` | Rebuilds the Russian HTML program report from the ledger and Git; it does not merge with an older report. When the document catalog exists, it lists required/available sources and writes linked HTML copies beside the report |
 | `tools/build.py` | Validates the source and builds `out/claude` and `out/codex`; `--install-project` wires a project |
 | `tools/githooks/` | post-commit (ledger + report), pre-push (GPT-PM approval), post-merge (worktree cleanup) |
 | `tools/worktree_gc.py` | Removes merged, clean scratch worktrees |
@@ -28,6 +34,12 @@ and installing them into `~/.claude` / `~/.codex` is a separate operator decisio
 python tools/build.py --install-project D:\Repo\<project>
 python .harness-tools/ledger.py sprint-add --id S1 --title "..."
 ```
+
+To install a built client harness, run the corresponding installer with its home and a
+new snapshot directory, for example `python tools/install_claude.py --home ~/.claude
+--snapshot <new-folder>` or `python tools/install_codex.py --home ~/.codex
+--snapshot <new-folder>`. Each installer requires a new snapshot location and writes a
+restore script there. Codex may display a hook review prompt after installation.
 
 Project-specific reviewers and triggers go into `<project>/.harness/profile.json`
 (same keys as `harness/routing.json`, plus `domain_specialists`).

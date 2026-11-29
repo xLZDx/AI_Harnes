@@ -830,6 +830,62 @@ def test_report_keeps_missing_sources_visible_and_preserves_unmanaged_copy():
     assert destination.read_text(encoding="utf-8") == "user-owned content"
 
 
+def test_public_report_catalog_and_render_keep_missing_and_available_documents_visible():
+    root = _tmp("public_report_catalog")
+    (root / ".harness").mkdir()
+    (root / "docs").mkdir()
+    source = root / "docs" / "BACKLOG.md"
+    source.write_text("# Backlog\n", encoding="utf-8")
+    (root / ".harness" / "report-documents.json").write_text(json.dumps({
+        "required_documents": [
+            {"kind": "master_plan", "status": "missing", "source": None},
+            {"kind": "tdd", "source": "docs/DOES_NOT_EXIST.md"},
+        ],
+        "available_documents": [{"kind": "backlog", "source": "docs/BACKLOG.md"}],
+    }), encoding="utf-8")
+
+    catalog = report.document_catalog(root)
+    assert catalog is not None and catalog["error"] is None
+    assert catalog["required"][0]["path"] is None
+    assert catalog["required"][1]["path"] is None
+    assert "файл не найден" in catalog["required"][1]["error"]
+    assert catalog["available"][0]["path"] == source
+
+    out = root / "reports" / "status.html"
+    copies = report.document_copy_plan(catalog, out)
+    assert len(copies) == 1
+    rendered = report.render(
+        {"project": "temporary", "sprints": [{"id": "S40", "title": "closed sprint", "tasks": [], "state": "closed"}]},
+        root, out, catalog,
+    )
+    assert "Мастер-план" in rendered and "обязательный документ отмечен как отсутствующий" in rendered
+    assert "Технический дизайн (TDD)" in rendered and "файл не найден" in rendered
+    assert 'href="status.html.docs/docs/BACKLOG.md.html"' in rendered
+    assert 'href="../docs/BACKLOG.md"' in rendered
+    assert 'data-state="closed" id="sp-S40"' in rendered
+    assert copies[0][0].as_posix().endswith("status.html.docs/docs/BACKLOG.md.html")
+    assert "# Backlog" in copies[0][1]
+    assert "../../../docs/BACKLOG.md" in copies[0][1]
+
+
+def test_public_report_catalog_rejects_noncanonical_document_paths():
+    root = _tmp("public_report_catalog_paths")
+    (root / ".harness").mkdir()
+    (root / ".harness" / "report-documents.json").write_text(json.dumps({
+        "required_documents": [],
+        "available_documents": [
+            {"kind": "supporting", "source": "../outside.md"},
+            {"kind": "supporting", "source": "docs\\BACKLOG.md"},
+        ],
+    }), encoding="utf-8")
+    catalog = report.document_catalog(root)
+    assert catalog is not None and catalog["error"] is None
+    assert catalog["available"][0]["path"] is None
+    assert "канонический относительный путь" in catalog["available"][0]["error"]
+    assert catalog["available"][1]["path"] is None
+    assert "прямые косые черты" in catalog["available"][1]["error"]
+
+
 def test_staging_selects_only_clean_tracked_documents():
     root = _tmp("stage_docs")
     def git(*args):
@@ -1078,7 +1134,9 @@ def test_interactive_report_edit_during_stage_does_not_change_staged_snapshot():
         encoding="utf-8")
     (root / "guide.md").write_text("snapshot guide", encoding="utf-8")
     (root / ".harness" / "report-documents.json").write_text(
-        json.dumps({"support": ["guide.md"]}), encoding="utf-8")
+        json.dumps({"required_documents": [], "available_documents": [
+            {"kind": "supporting", "source": "guide.md"},
+        ]}), encoding="utf-8")
     git("add", ".harness/ledger.json", ".harness/report-documents.json", "guide.md")
     git("commit", "-qm", "fixture")
 
@@ -1172,7 +1230,9 @@ def test_document_copy_refuses_unowned_file_created_after_ownership_check():
         json.dumps({"version": 1, "project": "document-race", "sprints": [], "approval": None, "events": []}),
         encoding="utf-8")
     (root / ".harness" / "report-documents.json").write_text(
-        json.dumps({"support": ["guide.md"]}), encoding="utf-8")
+        json.dumps({"required_documents": [], "available_documents": [
+            {"kind": "supporting", "source": "guide.md"},
+        ]}), encoding="utf-8")
     (root / "guide.md").write_text("guide content", encoding="utf-8")
     git("add", ".harness/ledger.json", ".harness/report-documents.json", "guide.md")
     git("commit", "-qm", "fixture")
@@ -1216,7 +1276,9 @@ def test_index_change_during_document_render_aborts_report_staging():
         json.dumps({"version": 1, "project": "stage-index-race", "sprints": [], "approval": None, "events": []}),
         encoding="utf-8")
     (root / ".harness" / "report-documents.json").write_text(
-        json.dumps({"support": ["guide.md"]}), encoding="utf-8")
+        json.dumps({"required_documents": [], "available_documents": [
+            {"kind": "supporting", "source": "guide.md"},
+        ]}), encoding="utf-8")
     guide = root / "guide.md"
     guide.write_text("snapshot input", encoding="utf-8")
     git("add", ".harness/ledger.json", ".harness/report-documents.json", "guide.md")
@@ -1267,7 +1329,9 @@ def test_index_change_at_staging_boundary_is_blocked_or_refused_without_stale_re
         json.dumps({"version": 1, "project": "stage-commit-race", "sprints": [], "approval": None, "events": []}),
         encoding="utf-8")
     (root / ".harness" / "report-documents.json").write_text(
-        json.dumps({"support": ["guide.md"]}), encoding="utf-8")
+        json.dumps({"required_documents": [], "available_documents": [
+            {"kind": "supporting", "source": "guide.md"},
+        ]}), encoding="utf-8")
     guide = root / "guide.md"
     guide.write_text("captured index content", encoding="utf-8")
     git("add", ".harness/ledger.json", ".harness/report-documents.json", "guide.md")
