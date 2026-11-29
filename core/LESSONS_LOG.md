@@ -597,3 +597,7 @@ Kind: SHORTCOMING. Facts: a STOP retry could assign a second completion timestam
 ## 2026-11-29 - Cover every STOP pairing path in crash regressions
 
 Kind: SHORTCOMING. Facts: the initial crash fix only ran when the active record already had an agent ID. ID-less STOP and fallback ID assignment still bypassed complete recovery. Root cause: the fix followed the first failing example without tracing both alternate pairing paths. Layer missed: implementation and functional scenario selection. Rule: apply the repair before every completion write and exercise all supported ways to select a STOP candidate.
+
+## 2026-11-29 - Prefer STOP event identity to peer heuristics
+
+Kind: SHORTCOMING. Facts: the first ID-less STOP fix used the selected row's tool-use ID and ignored the tool-use ID carried by the event. A later peer could therefore take a replayed STOP. Root cause: matching inferred the identity before looking at the strongest input. Layer missed: implementation and initial test fixture. Rule: resolve explicit event identities first and exercise a new same-session peer between deliveries.

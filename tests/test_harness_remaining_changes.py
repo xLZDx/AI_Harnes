@@ -333,6 +333,9 @@ def test_stop_retry_after_archive_flush_crash_preserves_original_timestamp_and_a
             # An ID-less STOP still carries the persisted tool id and session.
             ("tool_id_stop", None, None, "tool-30", "tool-30",
              {"session_id": "session-flushed", "tool_use_id": "tool-30"}),
+            # Explicit tool id disambiguates two active peers with the same role/session.
+            ("tool_id_exact_match", None, None, "tool-30", "tool-30",
+             {"session_id": "session-flushed", "tool_use_id": "tool-30"}),
             # At the crash boundary the old active copy has only tool_use_id while
             # the flushed archive already has the id learned by STOP.
             ("fallback_id", None, "agent-arrived-at-stop", "tool-30", "tool-30",
@@ -363,14 +366,21 @@ def test_stop_retry_after_archive_flush_crash_preserves_original_timestamp_and_a
             peer = {"type": target["type"], "project": str(root), "session": "peer-session",
                     "tool_use_id": "tool-peer", "agent_id": "peer-agent", "start": 901.0,
                     "sources": ["pre"]}
-            (folder / "active.json").write_text(json.dumps({"agents": [active, peer]}), encoding="utf-8")
+            active_entries = [active, peer]
+            same_session_peer = None
+            if case_name == "tool_id_exact_match":
+                same_session_peer = {"type": target["type"], "project": str(root),
+                                     "session": target["session"], "tool_use_id": "tool-B",
+                                     "start": 902.0, "sources": ["pre"]}
+                active_entries.append(same_session_peer)
+            (folder / "active.json").write_text(json.dumps({"agents": active_entries}), encoding="utf-8")
             archive = folder / "history.jsonl"
             archive.write_text(json.dumps(archived) + "\n", encoding="utf-8")
             archived_bytes = archive.read_bytes()
             stop_payload = {"agent_type": target["type"], **payload_ids}
             ledger._hook_state_base = lambda root=root: root
 
-            for _ in range(2):
+            for retry_number in range(2):
                 agent_visibility.announce_stop(stop_payload, "codex")
                 rows = [entry for entry in ledger._agents_state()
                         if (entry.get("tool_use_id") == active_tool_id if active_tool_id else
@@ -382,6 +392,24 @@ def test_stop_retry_after_archive_flush_crash_preserves_original_timestamp_and_a
                              if entry.get("tool_use_id") == "tool-peer"]
                 assert len(peer_rows) == 1 and peer_rows[0].get("stop") is None, (case_name, peer_rows)
                 assert archive.read_bytes() == archived_bytes, (case_name, "retry modified flushed archive")
+                if same_session_peer is not None:
+                    exact_peer_rows = [entry for entry in ledger._agents_state()
+                                       if entry.get("tool_use_id") == "tool-B"]
+                    assert len(exact_peer_rows) == 1 and exact_peer_rows[0].get("stop") is None, \
+                        (case_name, exact_peer_rows)
+                if case_name == "tool_id_stop" and retry_number == 0:
+                    # The first replay repaired A and removed its stale active copy.
+                    # A new same-role/session B appears before replaying STOP(A).
+                    current = json.loads((folder / "active.json").read_text(encoding="utf-8"))["agents"]
+                    assert not any(entry.get("tool_use_id") == "tool-30" for entry in current), current
+                    current.append({"type": target["type"], "project": str(root),
+                                   "session": target["session"], "tool_use_id": "tool-B",
+                                   "start": 902.0, "sources": ["pre"]})
+                    (folder / "active.json").write_text(json.dumps({"agents": current}), encoding="utf-8")
+                if case_name == "tool_id_stop" and retry_number == 1:
+                    current = json.loads((folder / "active.json").read_text(encoding="utf-8"))["agents"]
+                    new_b = [entry for entry in current if entry.get("tool_use_id") == "tool-B"]
+                    assert len(new_b) == 1 and new_b[0].get("stop") is None, new_b
             if case_name == "fallback_id":
                 live = json.loads((folder / "active.json").read_text(encoding="utf-8"))["agents"]
                 assert not any(entry.get("tool_use_id") == active_tool_id for entry in live), live

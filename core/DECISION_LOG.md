@@ -836,3 +836,9 @@ The functional-test reviewer reran C:\Python314\python.exe -I tests/test_harness
 ChatGPT request 961d2dcf-6516-4f20-8363-e5f86d143c05 closed the linked-parent reader finding and identified two remaining STOP variants in 5a0a15e. The retry guard must also use an existing tool-use identity for an ID-less event and repair a stale active row from before a fallback assigned its agent ID. The same archived completion remains authoritative across all three pairing paths.
 
 Independent code review found no blockers. The authorized functional-test reviewer ran C:\Python314\python.exe -I tests/test_harness_remaining_changes.py: exit 0, 49 passes and "OK: 0 failing, 0 skipped". Four STOP crash variants preserved the original timestamp and archive bytes, each with exactly one ledger completion and an untouched peer.
+
+### Honor the tool-use identifier on STOP events (2026-11-29)
+
+ChatGPT request e24708dd-69ae-424f-96c6-5b515cc04eca confirmed the four crash recovery variants and identified one remaining replay case in 903e5d9. An explicit tool-use identifier must select the matching run before any heuristic. An event for an archived run cannot complete a different unfinished run that starts in the same role and session between retries. Conflicting explicit identities are refused.
+
+The internal reviewer found no blocking issue. The functional-test reviewer ran C:\Python314\python.exe -I tests/test_harness_remaining_changes.py: exit 0, 49 passes and "OK: 0 failing, 0 skipped". A repeated explicit STOP leaves a later same-session peer unfinished. With two active peers, the explicit tool identifier selects the intended run.

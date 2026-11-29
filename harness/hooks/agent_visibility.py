@@ -542,6 +542,7 @@ def announce_stop(data: dict, client: str) -> None:
         res = {"secs": 0, "hit": False, "ran": False, "dup": False}
 
         aid = str(data.get("agent_id") or "")[:64]
+        tuid = str(data.get("tool_use_id") or "")[:64]
 
         def finish(e: dict) -> bool:
             e["stop"] = time.time()
@@ -572,6 +573,37 @@ def announce_stop(data: dict, client: str) -> None:
                 d["agents"] = [entry for entry in d["agents"] if entry is not active]
                 res["dup"] = True
                 return True
+
+            if tuid:
+                # This event names its run. Never fall back to a role/session peer.
+                archived, history_ok = _history_find(aid, tuid)
+                if not history_ok or (archived is not None and (
+                        archived.get("tool_use_id") not in (None, "", tuid)
+                        or (aid and archived.get("agent_id") not in (None, "", aid)))):
+                    res["history_bad"] = True
+                    return False
+                matches = [e for e in d["agents"] if e.get("tool_use_id") == tuid
+                           or (aid and e.get("agent_id") == aid)]
+                if len(matches) != 1:
+                    res["dup"] = not matches and archived is not None
+                    res["ambiguous"] = len(matches) if len(matches) > 1 else 0
+                    return False
+                candidate = matches[0]
+                if (candidate.get("tool_use_id") not in (None, "", tuid)
+                        or (aid and candidate.get("agent_id") not in (None, "", aid))
+                        or (session and candidate.get("session") not in (None, "", session))
+                        or (data.get("agent_type") and candidate.get("type") != name)):
+                    res["history_bad"] = True
+                    return False
+                reconciled = reconcile(candidate, archived)
+                if reconciled is not None:
+                    return reconciled
+                if candidate.get("stop"):
+                    res["dup"] = True
+                    return False
+                if aid:
+                    candidate["agent_id"] = aid
+                return finish(candidate)
 
             if aid:
                 archived_run, history_ok = _history_find(aid)
