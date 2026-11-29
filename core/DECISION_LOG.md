@@ -830,3 +830,9 @@ The functional-test reviewer ran C:\Python314\python.exe -I tests/test_harness_r
 ChatGPT request ce4fcc6a-5c83-4b9f-a096-557235e6d6bc closed the mixed-lock, ownership and Git index findings for 4b7b57d. Two archive cases remained. A retry must keep a completed archive record's original STOP timestamp when the prior active-state replacement did not finish. The ledger must reject a linked agents directory before reading either evidence source. The targeted regressions cover both paths. No migration, index or backfill is part of this patch.
 
 The functional-test reviewer reran C:\Python314\python.exe -I tests/test_harness_remaining_changes.py: exit 0, 49 passes, "OK: 0 failing, 0 skipped". The Windows junction was created and exercised, and the interrupted archive regression preserved the original completion and history bytes. An independent code reviewer found no blocking defects in these two fixes.
+
+### Apply the STOP retry guard to every pairing path (2026-11-29)
+
+ChatGPT request 961d2dcf-6516-4f20-8363-e5f86d143c05 closed the linked-parent reader finding and identified two remaining STOP variants in 5a0a15e. The retry guard must also use an existing tool-use identity for an ID-less event and repair a stale active row from before a fallback assigned its agent ID. The same archived completion remains authoritative across all three pairing paths.
+
+Independent code review found no blockers. The authorized functional-test reviewer ran C:\Python314\python.exe -I tests/test_harness_remaining_changes.py: exit 0, 49 passes and "OK: 0 failing, 0 skipped". Four STOP crash variants preserved the original timestamp and archive bytes, each with exactly one ledger completion and an untouched peer.

@@ -59,7 +59,12 @@ def _reject_link_or_nonfile(path: Path) -> None:
         raise OSError(f"unsafe agent archive destination: {path}")
 
 
-def _history_find(agent_id: str = "", tool_use_id: str = "") -> tuple[dict | None, bool]:
+def _legacy_run_key(entry: dict) -> tuple:
+    return tuple(entry.get(key) for key in ("type", "project", "session", "start"))
+
+
+def _history_find(agent_id: str = "", tool_use_id: str = "", *,
+                  legacy_key: tuple | None = None) -> tuple[dict | None, bool]:
     """Find a matching archived identity, validating the archive while the lock is held."""
     path = _state_file().with_name("history.jsonl")
     found = None
@@ -68,7 +73,7 @@ def _history_find(agent_id: str = "", tool_use_id: str = "") -> tuple[dict | Non
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(fd, "rb") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                return False, False
+                return None, False
             for line in stream:
                 if not line.endswith(b"\n"):
                     # A process can die mid-append. An incomplete final record cannot
@@ -88,21 +93,20 @@ def _history_find(agent_id: str = "", tool_use_id: str = "") -> tuple[dict | Non
                     valid_times = False
                 if not isinstance(row, dict) or not isinstance(row.get("type"), str) or not valid_times:
                     return None, False
-                for key, incoming_id in (("agent_id", agent_id), ("tool_use_id", tool_use_id)):
-                    archived_id = row.get(key)
-                    if archived_id is not None and not isinstance(archived_id, str):
-                        return False, False
-                    if incoming_id and archived_id == incoming_id:
-                        if found is not None:
-                            if any(found.get(k) != row.get(k) for k in ("type", "start", "project", "session")):
-                                return None, False
-                            if (found.get("stop") is not None and row.get("stop") is not None
-                                    and found["stop"] != row["stop"]):
-                                return None, False
-                            if row.get("stop") is not None:
-                                found = row
-                        else:
-                            found = row
+                archived_aid, archived_tuid = row.get("agent_id"), row.get("tool_use_id")
+                if any(value is not None and not isinstance(value, str) for value in (archived_aid, archived_tuid)):
+                    return None, False
+                matches = ((agent_id and archived_aid == agent_id) or (tool_use_id and archived_tuid == tool_use_id)
+                           or (legacy_key is not None and not (archived_aid or archived_tuid)
+                               and _legacy_run_key(row) == legacy_key))
+                if matches:
+                    if found is not None and (_legacy_run_key(found) != _legacy_run_key(row)
+                            or any(found.get(key) and row.get(key) and found[key] != row[key]
+                                   for key in ("agent_id", "tool_use_id"))
+                            or (found.get("stop") is not None and stop is not None and found["stop"] != stop)):
+                        return None, False
+                    if found is None or stop is not None:
+                        found = row
             return found, True
     except FileNotFoundError:
         return None, True
@@ -546,29 +550,48 @@ def announce_stop(data: dict, client: str) -> None:
 
         def apply(d: dict):
             res["ran"] = True  # the state lock was taken (mutate also returns False when apply changed nothing)
+            session = str(data.get("session_id") or "")[:64]
+
+            def same_run(active: dict, archived: dict) -> bool:
+                if ((active.get("type"), active.get("start"), active.get("project") or "", active.get("session") or "")
+                        != (archived.get("type"), archived.get("start"), archived.get("project") or "", archived.get("session") or "")):
+                    return False
+                for key in ("agent_id", "tool_use_id"):
+                    if active.get(key) and archived.get(key) and active[key] != archived[key]:
+                        return False
+                return True
+
+            def reconcile(active: dict, archived: dict | None) -> bool | None:
+                """Return True when the archived completion replaces this active copy."""
+                if archived is None or archived.get("stop") is None:
+                    return None
+                if not same_run(active, archived) or (active.get("stop") is not None
+                                                       and active.get("stop") != archived.get("stop")):
+                    res["history_bad"] = True
+                    return False
+                d["agents"] = [entry for entry in d["agents"] if entry is not active]
+                res["dup"] = True
+                return True
+
             if aid:
                 archived_run, history_ok = _history_find(aid)
                 if not history_ok:
                     res["history_bad"] = True
                     return False
                 if archived_run is not None and archived_run.get("stop") is not None:
-                    same = [e for e in d["agents"] if e.get("agent_id") == aid]
+                    archived_tuid = archived_run.get("tool_use_id") or ""
+                    same = [e for e in d["agents"] if e.get("agent_id") == aid or
+                            (archived_tuid and e.get("tool_use_id") == archived_tuid)]
+                    # Legacy rows without either identity can be reconciled only by
+                    # the ledger's legacy key: type, project, session and start.
+                    if not same and not archived_tuid:
+                        same = [e for e in d["agents"] if not e.get("agent_id") and not e.get("tool_use_id")
+                                and _legacy_run_key(e) == _legacy_run_key(archived_run)]
+                    if len(same) == 1:
+                        return reconcile(same[0], archived_run)
                     if same:
-                        archived_identity = (archived_run.get("type"), archived_run.get("start"),
-                                             archived_run.get("project") or "", archived_run.get("session") or "")
-                        # A completed archive copy plus its unfinished active copy is
-                        # the expected half-written state; preserve the archived stop.
-                        if any((e.get("type"), e.get("start"), e.get("project") or "", e.get("session") or "")
-                               != archived_identity
-                               or (e.get("tool_use_id") and archived_run.get("tool_use_id")
-                                   and e["tool_use_id"] != archived_run["tool_use_id"])
-                               or (e.get("stop") is not None and e.get("stop") != archived_run.get("stop"))
-                               for e in same):
-                            res["history_bad"] = True
-                            return False
-                        d["agents"] = [e for e in d["agents"] if e.get("agent_id") != aid]
-                        res["dup"] = True
-                        return True
+                        res["history_bad"] = True
+                        return False
                     res["dup"] = True
                     return False
                 if archived_run is not None and not any(e.get("agent_id") == aid for e in d["agents"]):
@@ -583,6 +606,13 @@ def announce_stop(data: dict, client: str) -> None:
                         if e.get("stop"):
                             res["dup"] = True
                             return False
+                        archived, valid = _history_find(e.get("agent_id") or "", e.get("tool_use_id") or "")
+                        if not valid:
+                            res["history_bad"] = True
+                            return False
+                        reconciled = reconcile(e, archived)
+                        if reconciled is not None:
+                            return reconciled
                         return finish(e)
                 # the id was never recorded (SubagentStart not delivered): only an entry that came from PreToolUse
                 # alone, carries no id and has the same type and session can be this run; newest first
@@ -592,8 +622,18 @@ def announce_stop(data: dict, client: str) -> None:
                            and "start" not in e.get("sources", ["pre"])
                            and (not data.get("session_id") or e.get("session") in ("", str(data.get("session_id"))[:64])))]
                 if len(pre) == 1 and time.time() - pre[0].get("start", 0) < UNKNOWN_AFTER_S:  # old dead entry: nothing
-                    pre[0]["agent_id"] = aid
-                    return finish(pre[0])
+                    candidate = pre[0]
+                    tool_id = candidate.get("tool_use_id") or ""
+                    archived, valid = _history_find(aid, tool_id,
+                                                    legacy_key=None if tool_id else _legacy_run_key(candidate))
+                    if not valid:
+                        res["history_bad"] = True
+                        return False
+                    reconciled = reconcile(candidate, archived)
+                    if reconciled is not None:
+                        return reconciled
+                    candidate["agent_id"] = aid
+                    return finish(candidate)
                 if len(pre) > 1:
                     res["ambiguous"] = len(pre)
                     res["unrecorded"] = True
@@ -607,9 +647,19 @@ def announce_stop(data: dict, client: str) -> None:
             # dead id-less one must not let the dead one take this stop), and an id-bearing entry is never finished by
             # an id-less stop: only a single id-less candidate is finished
             cands = [e for e in d["agents"] if e.get("type") == name and not e.get("stop")
-                     and (not data.get("session_id") or e.get("session") in ("", str(data.get("session_id"))[:64]))]
+                     and (not session or e.get("session") in ("", session))]
             if len(cands) == 1 and not cands[0].get("agent_id"):
-                return finish(cands[0])
+                candidate = cands[0]
+                tool_id = candidate.get("tool_use_id") or ""
+                archived, valid = _history_find(tool_use_id=tool_id,
+                                                legacy_key=None if tool_id else _legacy_run_key(candidate))
+                if not valid:
+                    res["history_bad"] = True
+                    return False
+                reconciled = reconcile(candidate, archived)
+                if reconciled is not None:
+                    return reconciled
+                return finish(candidate)
             res["ambiguous"] = len(cands)
             return False
         try:

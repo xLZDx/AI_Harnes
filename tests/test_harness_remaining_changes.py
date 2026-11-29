@@ -323,30 +323,68 @@ def test_stop_repairs_active_history_duplicate_and_retry_is_idempotent():
 
 
 def test_stop_retry_after_archive_flush_crash_preserves_original_timestamp_and_archive():
-    root = _tmp("archive_flush_crash")
-    folder = _install_agent_state(root)
     old_state_file = agent_visibility._state_file
     old_ledger_base = ledger._hook_state_base
-    agent_visibility._state_file = lambda: folder / "active.json"
-    target = {key: value for key, value in _agent_entry(30).items() if key != "stop"}
-    target.update({"agent_id": "agent-flushed", "session": "session-flushed", "start": 900.0})
-    original_stop = 1001.25
-    archived = {**target, "stop": original_stop, "archived": original_stop}
-    active = {**target}  # Equivalent to archive fsync succeeding before active-state replacement.
-    (folder / "active.json").write_text(json.dumps({"agents": [active]}), encoding="utf-8")
-    archive = folder / "history.jsonl"
-    archive.write_text(json.dumps(archived) + "\n", encoding="utf-8")
-    archived_bytes = archive.read_bytes()
-    stop_payload = {"agent_type": target["type"], "agent_id": target["agent_id"]}
     try:
-        ledger._hook_state_base = lambda: root
-        for _ in range(2):
-            agent_visibility.announce_stop(stop_payload, "codex")
-            rows = [entry for entry in ledger._agents_state()
-                    if entry.get("agent_id") == target["agent_id"]]
-            assert len(rows) == 1, rows
-            assert rows[0].get("stop") == original_stop, rows
-            assert archive.read_bytes() == archived_bytes, "retry modified already-flushed archive bytes"
+        cases = (
+            # A START whose identity was already recorded in both locations.
+            ("recorded_id", "agent-flushed", "agent-flushed", "tool-30", "tool-30",
+             {"agent_id": "agent-flushed"}),
+            # An ID-less STOP still carries the persisted tool id and session.
+            ("tool_id_stop", None, None, "tool-30", "tool-30",
+             {"session_id": "session-flushed", "tool_use_id": "tool-30"}),
+            # At the crash boundary the old active copy has only tool_use_id while
+            # the flushed archive already has the id learned by STOP.
+            ("fallback_id", None, "agent-arrived-at-stop", "tool-30", "tool-30",
+             {"agent_id": "agent-arrived-at-stop", "session_id": "session-flushed"}),
+            # Legacy evidence has neither identifier; type/project/session/start
+            # is the only available identity.
+            ("legacy_no_ids", None, None, None, None,
+             {"session_id": "session-flushed"}),
+        )
+        original_stop = 1001.25
+        for case_name, active_agent_id, archive_agent_id, active_tool_id, archive_tool_id, payload_ids in cases:
+            root = _tmp("archive_flush_crash_" + case_name)
+            folder = _install_agent_state(root)
+            agent_visibility._state_file = lambda folder=folder: folder / "active.json"
+            target = {"type": "functional-test-reviewer", "project": str(root),
+                      "session": "session-flushed", "start": 900.0,
+                      "sources": ["pre"]}
+            active = {**target}
+            if active_agent_id:
+                active["agent_id"] = active_agent_id
+            if active_tool_id:
+                active["tool_use_id"] = active_tool_id
+            archived = {**target, "stop": original_stop, "archived": original_stop}
+            if archive_agent_id:
+                archived["agent_id"] = archive_agent_id
+            if archive_tool_id:
+                archived["tool_use_id"] = archive_tool_id
+            peer = {"type": target["type"], "project": str(root), "session": "peer-session",
+                    "tool_use_id": "tool-peer", "agent_id": "peer-agent", "start": 901.0,
+                    "sources": ["pre"]}
+            (folder / "active.json").write_text(json.dumps({"agents": [active, peer]}), encoding="utf-8")
+            archive = folder / "history.jsonl"
+            archive.write_text(json.dumps(archived) + "\n", encoding="utf-8")
+            archived_bytes = archive.read_bytes()
+            stop_payload = {"agent_type": target["type"], **payload_ids}
+            ledger._hook_state_base = lambda root=root: root
+
+            for _ in range(2):
+                agent_visibility.announce_stop(stop_payload, "codex")
+                rows = [entry for entry in ledger._agents_state()
+                        if (entry.get("tool_use_id") == active_tool_id if active_tool_id else
+                            entry.get("type") == target["type"] and entry.get("session") == target["session"]
+                            and entry.get("start") == target["start"])]
+                assert len(rows) == 1, (case_name, rows)
+                assert rows[0].get("stop") == original_stop, (case_name, rows)
+                peer_rows = [entry for entry in ledger._agents_state()
+                             if entry.get("tool_use_id") == "tool-peer"]
+                assert len(peer_rows) == 1 and peer_rows[0].get("stop") is None, (case_name, peer_rows)
+                assert archive.read_bytes() == archived_bytes, (case_name, "retry modified flushed archive")
+            if case_name == "fallback_id":
+                live = json.loads((folder / "active.json").read_text(encoding="utf-8"))["agents"]
+                assert not any(entry.get("tool_use_id") == active_tool_id for entry in live), live
     finally:
         agent_visibility._state_file = old_state_file
         ledger._hook_state_base = old_ledger_base

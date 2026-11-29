@@ -593,3 +593,7 @@ Kind: SHORTCOMING. Facts: the first batch failed two report regressions because 
 ## 2026-11-29 - Exercise the exact archive crash and link cases
 
 Kind: SHORTCOMING. Facts: a STOP retry could assign a second completion timestamp after an archive append survived an interrupted active-state write, and the ledger reader did not share the writer's parent-directory check. The previous linked-parent fixture could return without creating a link. Root cause: the earlier fix covered replay against a fully evicted record and checked the write path only. Layer missed: implementation and fixture reporting. Rule: simulate the completed append before state replacement, protect all readers and writers, and report an unavailable filesystem fixture as skipped.
+
+## 2026-11-29 - Cover every STOP pairing path in crash regressions
+
+Kind: SHORTCOMING. Facts: the initial crash fix only ran when the active record already had an agent ID. ID-less STOP and fallback ID assignment still bypassed complete recovery. Root cause: the fix followed the first failing example without tracing both alternate pairing paths. Layer missed: implementation and functional scenario selection. Rule: apply the repair before every completion write and exercise all supported ways to select a STOP candidate.
