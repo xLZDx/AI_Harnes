@@ -863,9 +863,22 @@ def atomic_write_text(path: Path, text: str, retries: int = 5) -> None:
             fh.write(text)
         for attempt in range(retries):
             try:
+                exists = path.exists()
                 if _is_link_or_reparse(path) or not is_ours(path, marker):
                     raise OSError(f"refusing to replace an unowned report file: {path}")
-                os.replace(tmp, path)
+                if exists:
+                    os.replace(tmp, path)
+                else:
+                    # An output created after the ownership check wins. Linking the
+                    # complete temporary file publishes atomically without replacing it.
+                    try:
+                        os.link(tmp, path)
+                    except FileExistsError as exc:
+                        raise OSError(f"refusing to replace a concurrently created report file: {path}") from exc
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass  # the full report is already published
                 return
             except PermissionError:
                 if attempt == retries - 1:
