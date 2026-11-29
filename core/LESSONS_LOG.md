@@ -686,3 +686,5 @@ Kind: SHORTCOMING. Facts: the first ID-less STOP fix used the selected row's too
 ## 2026-11-29 - Reconcile report behavior when merging a stale branch
 
 Kind: SHORTCOMING. Facts: the approved branch predated 50 commits on main, and a direct merge conflicted in both logs, the generated reports, and tools/report.py. Root cause: the branch and main changed the report pipeline independently. Layer caught it: Git merge simulation. Rule: compare both parents, keep both log histories, retain the current report layout, and recheck the integrated staging behavior before approval.
+
+Kind: SHORTCOMING. Facts: the first merge candidate failed the report ownership race regression. Root cause: the conflict resolution retained two different ownership checks, with the preflight bypassing the common predicate. Layer caught it: the named functional run. Rule: keep shared ownership validation in both preflight and immediately before replacement, and retain the actual concurrent-creation fixture.

@@ -1076,16 +1076,10 @@ def preflight_outputs(root: Path, outputs: list[tuple[Path, str, str]]) -> None:
                 raise OSError(f"родитель вывода не является каталогом: {parent}")
         if _is_link_or_reparse(path):
             raise OSError(f"файл вывода является ссылкой или reparse point: {path}")
-        if path.exists():
-            if not path.is_file():
-                raise OSError(f"путь вывода не является обычным файлом: {path}")
-            try:
-                with path.open("rb") as fh:
-                    owned = marker.encode("utf-8") in fh.read(400)
-            except OSError as e:
-                raise OSError(f"невозможно проверить владельца {path}: {e}") from e
-            if not owned:
-                raise OSError(f"отказ перезаписывать файл без маркера Harness: {path}")
+        if path.exists() and not path.is_file():
+            raise OSError(f"путь вывода не является обычным файлом: {path}")
+        if not is_ours(path, marker):
+            raise OSError(f"отказ перезаписывать файл без маркера Harness: {path}")
 
 
 def _git_index_environment() -> dict[str, str]:

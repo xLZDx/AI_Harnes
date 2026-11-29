@@ -969,3 +969,5 @@ The internal reviewer found no blocking issue. The functional-test reviewer ran 
 ### Integrate the published Harness_v2 branch with main (2026-11-29)
 
 The operator requested merging the published s30-push-gate-branch into main without creating a sprint. S35-T3 records this integration in the existing S35. The approved branch tip 7316560 and the current main tip 74729e2 had five conflicting files. Preserve both decision and lessons histories, retain main's generated report snapshots, and combine main's document catalog and report layout with the branch's index snapshot and staging safeguards. The merge result requires a new approval for the exact integrated tip because the previous approval covered 7316560.
+
+The first named functional run on 0125180 found one failure: the merged preflight used a separate inline ownership reader, so the approved regression's concurrent creation at the initial check reached the write-time check instead. Route both checks through the same ownership predicate and retain the second check before replacement. The user-owned sentinel must remain intact.
