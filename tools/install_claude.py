@@ -1303,12 +1303,139 @@ def restore_script(home: Path, snap: Path, hook_files: list[str], payload_files:
     lock_path = Path.home() / ".harness-v2-claude-install" / f"{home_key}.lock"
     lines = ["# Restore files written by the matching Claude installer.", "$ErrorActionPreference = 'Stop'",
              f"$home_ = {_ps(home)}", f"$snap = {_ps(snap)}", f"$lockPath = {_ps(lock_path)}",
+             "$homeIdentityHandle = $null",
              "$lockDir = Split-Path -Parent $lockPath; [System.IO.Directory]::CreateDirectory($lockDir) | Out-Null",
              "$deadline = [DateTime]::UtcNow.AddSeconds(30); $lock = [System.IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'ReadWrite'); $lockHeld = $false",
              "try {",
              "while (-not $lockHeld) { try { $lock.Lock(0, 1); $lockHeld = $true } catch [System.IO.IOException] { if ([DateTime]::UtcNow -ge $deadline) { throw 'Timed out waiting for Claude install lock' }; Start-Sleep -Milliseconds 100 } }",
+             "if (-not ('HarnessRestoreHomeIdentity' -as [type])) {",
+             """Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+public static class HarnessRestoreHomeIdentity {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ByHandleFileInformation {
+        public uint FileAttributes;
+        public uint CreationTimeLow;
+        public uint CreationTimeHigh;
+        public uint LastAccessTimeLow;
+        public uint LastAccessTimeHigh;
+        public uint LastWriteTimeLow;
+        public uint LastWriteTimeHigh;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileIdInformation {
+        public ulong VolumeSerialNumber;
+        public long FileIdLow;
+        public long FileIdHigh;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint="CreateFileW", CharSet=CharSet.Unicode, SetLastError=true)]
+    private static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security,
+        uint creation, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError=true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out ByHandleFileInformation info);
+
+    [DllImport("kernel32.dll", SetLastError=true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int infoClass,
+        out FileIdInformation info, uint size);
+
+    private static string UInt128ToDecimal(ulong low, ulong high) {
+        char[] digits = new char[39];
+        int position = digits.Length;
+        do {
+            uint[] words = new uint[] {
+                (uint)low, (uint)(low >> 32), (uint)high, (uint)(high >> 32)
+            };
+            ulong remainder = 0;
+            for (int index = words.Length - 1; index >= 0; index--) {
+                ulong value = (remainder << 32) | words[index];
+                words[index] = (uint)(value / 10);
+                remainder = value % 10;
+            }
+            digits[--position] = (char)('0' + remainder);
+            low = ((ulong)words[1] << 32) | words[0];
+            high = ((ulong)words[3] << 32) | words[2];
+        } while (low != 0 || high != 0);
+        return new string(digits, position, digits.Length - position);
+    }
+
+    public static SafeFileHandle OpenHome(string path, out string key) {
+        SafeFileHandle handle = CreateFile(path, 0x00000081, 0x00000001, IntPtr.Zero, 3,
+            0x00200000 | 0x02000000, IntPtr.Zero);
+        if (handle.IsInvalid) {
+            int error = Marshal.GetLastWin32Error();
+            handle.Dispose();
+            throw new Win32Exception(error);
+        }
+        try {
+            ByHandleFileInformation info;
+            if (!GetFileInformationByHandle(handle, out info))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            if ((info.FileAttributes & 0x00000400) != 0)
+                throw new IOException("Claude home is a reparse point");
+            if ((info.FileAttributes & 0x00000010) == 0)
+                throw new IOException("Claude home is not a directory");
+            ulong volumeSerial;
+            ulong fileIdLow;
+            ulong fileIdHigh;
+            FileIdInformation idInfo;
+            if (GetFileInformationByHandleEx(handle, 18, out idInfo,
+                    (uint)Marshal.SizeOf(typeof(FileIdInformation)))) {
+                volumeSerial = idInfo.VolumeSerialNumber;
+                fileIdLow = unchecked((ulong)idInfo.FileIdLow);
+                fileIdHigh = unchecked((ulong)idInfo.FileIdHigh);
+                if (fileIdLow == 0 && fileIdHigh == 0) {
+                    fileIdLow = ((ulong)info.FileIndexHigh << 32) | info.FileIndexLow;
+                    fileIdHigh = 0;
+                }
+            } else {
+                volumeSerial = info.VolumeSerialNumber;
+                fileIdLow = ((ulong)info.FileIndexHigh << 32) | info.FileIndexLow;
+                fileIdHigh = 0;
+            }
+            if (fileIdLow == 0 && fileIdHigh == 0)
+                throw new IOException("Claude home has no stable file index");
+            string identity = volumeSerial.ToString(CultureInfo.InvariantCulture) + ":" +
+                UInt128ToDecimal(fileIdLow, fileIdHigh);
+            using (SHA256 sha = SHA256.Create()) {
+                byte[] digest = sha.ComputeHash(Encoding.UTF8.GetBytes(identity));
+                StringBuilder hex = new StringBuilder(digest.Length * 2);
+                foreach (byte value in digest)
+                    hex.Append(value.ToString("x2", CultureInfo.InvariantCulture));
+                key = hex.ToString();
+            }
+            return handle;
+        } catch {
+            handle.Dispose();
+            throw;
+        }
+    }
+}
+'@""",
+             "}",
+             "$actualHomeKey = ''",
+             "try { $homeIdentityHandle = [HarnessRestoreHomeIdentity]::OpenHome($home_, [ref]$actualHomeKey) } catch { throw \"Restore refused: cannot verify Claude home identity: $($_.Exception.Message)\" }",
              "$homeFull = [System.IO.Path]::GetFullPath($home_).TrimEnd('\\') + '\\'; $snapFull = [System.IO.Path]::GetFullPath($snap).TrimEnd('\\') + '\\'",
              "foreach ($root in @($home_, $snap)) { if (-not (Test-Path -LiteralPath $root)) { throw \"Restore root is missing: $root\" }; $ri = Get-Item -LiteralPath $root -Force; if (-not $ri.PSIsContainer) { throw \"Restore root is unsafe: $root\" }; $q = [System.IO.Path]::GetFullPath($root); while ($q) { $ancestor = Get-Item -LiteralPath $q -Force -ErrorAction Stop; if (($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw \"Restore root ancestor is a reparse point: $q\" }; $parent = Split-Path -Parent $q; if (-not $parent -or $parent -eq $q) { break }; $q = $parent } }",
+             f"if ($actualHomeKey -cne {_ps(home_key)}) {{ throw 'Restore refused: Claude home identity changed since snapshot creation' }}",
              "$plan = @()"]
     for rel in relatives:
         lines += [f"$rel = {_ps(rel)}", "$cur = [System.IO.Path]::GetFullPath((Join-Path $home_ $rel)); $old = [System.IO.Path]::GetFullPath((Join-Path $snap $rel))",
@@ -1322,7 +1449,7 @@ def restore_script(home: Path, snap: Path, hook_files: list[str], payload_files:
     lines += ["$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'",
               "foreach ($x in $plan | Where-Object { $_.Rel -ne 'settings.json' }) { if (-not (Test-Path -LiteralPath $x.Parent)) { [System.IO.Directory]::CreateDirectory($x.Parent) | Out-Null }; if (Test-Path -LiteralPath $x.Old -PathType Leaf) { Copy-Item -LiteralPath $x.Old -Destination $x.Cur -Force } elseif (Test-Path -LiteralPath $x.Cur -PathType Leaf) { Move-Item -LiteralPath $x.Cur -Destination \"$($x.Cur).replaced-by-restore-$stamp\" } }",
               "$x = $plan | Where-Object { $_.Rel -eq 'settings.json' }; if (Test-Path -LiteralPath $x.Old -PathType Leaf) { Copy-Item -LiteralPath $x.Old -Destination $x.Cur -Force } elseif (Test-Path -LiteralPath $x.Cur -PathType Leaf) { Move-Item -LiteralPath $x.Cur -Destination \"$($x.Cur).replaced-by-restore-$stamp\" }",
-              "Write-Output 'restored'", "} finally { if ($lock) { try { if ($lockHeld) { $lock.Unlock(0, 1) } } finally { $lock.Dispose() } } }"]
+              "Write-Output 'restored'", "} finally { if ($homeIdentityHandle) { $homeIdentityHandle.Dispose() }; if ($lock) { try { if ($lockHeld) { $lock.Unlock(0, 1) } } finally { $lock.Dispose() } } }"]
     return "\n".join(lines) + "\n"
 
 

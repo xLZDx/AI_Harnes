@@ -646,6 +646,111 @@ def t_restore_rejects_link_added_after_install_before_any_restore_write():
     assert sentinel.read_text(encoding="utf-8") == "OUTSIDE SENTINEL"
 
 
+def t_restore_refuses_replaced_home_without_waiting_on_replacement_lock():
+    powershell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
+    if os.name != "nt" or not powershell:
+        raise unittest.SkipTest("Windows PowerShell unavailable for replaced-home restore regression")
+    root, src, home, snap = env()
+    profile = Path(tempfile.mkdtemp(prefix="h", dir=Path.home()))
+    _TMPS.append(profile)
+    home_descriptor = ic.Path.__dict__["home"]
+    ic.Path.home = classmethod(lambda cls: profile)
+    try:
+        rc, output = run(home, snap, src)
+        assert rc == 0 and (snap / "restore.ps1").is_file(), output
+
+        original_home = root / "original-home"
+        home.rename(original_home)
+        home.mkdir()
+        (home / "sentinel.txt").write_bytes(b"replacement home sentinel")
+        replacement_before = tree(home)
+        replacement_key = ic._install_home_key(home)
+
+        with ic._install_lock(home, replacement_key):
+            started = time.monotonic()
+            restore = subprocess.run(
+                [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(snap / "restore.ps1")],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
+            elapsed = time.monotonic() - started
+
+        restore_output = restore.stdout + restore.stderr
+        assert restore.returncode != 0, restore_output
+        assert tree(home) == replacement_before, "restore wrote into the replacement Claude home"
+        assert elapsed < 5, f"restore waited on the replacement-home lock for {elapsed:.2f}s"
+    finally:
+        ic.Path.home = home_descriptor
+
+
+def t_restore_holds_claude_home_directory_until_restore_finishes():
+    powershell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
+    if os.name != "nt" or not powershell:
+        raise unittest.SkipTest("Windows PowerShell unavailable for restore directory-handle regression")
+    root, src, home, snap = env()
+    profile = Path(tempfile.mkdtemp(prefix="h", dir=Path.home()))
+    _TMPS.append(profile)
+    home_descriptor = ic.Path.__dict__["home"]
+    ic.Path.home = classmethod(lambda cls: profile)
+    proceed = root / "restore-proceed.txt"
+    restore = None
+    try:
+        rc, output = run(home, snap, src)
+        assert rc == 0, output
+
+        ready = root / "restore-ready.txt"
+        restore_path = snap / "restore.ps1"
+        restore_text = restore_path.read_text(encoding="utf-8-sig")
+        plan_start = "$plan = @()"
+        assert restore_text.count(plan_start) == 1, "expected one restore plan boundary"
+
+        def ps_literal(value):
+            return "'" + str(value).replace("'", "''") + "'"
+
+        pause = ("[System.IO.File]::WriteAllText(" + ps_literal(ready) + ", 'ready'); "
+                 "while (-not (Test-Path -LiteralPath " + ps_literal(proceed) + ")) "
+                 "{ Start-Sleep -Milliseconds 20 }\n" + plan_start)
+        restore_path.write_text(restore_text.replace(plan_start, pause, 1), encoding="utf-8-sig")
+
+        restore = subprocess.Popen(
+            [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(restore_path)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+            errors="replace")
+        deadline = time.monotonic() + 10
+        while not ready.is_file() and restore.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert ready.is_file(), "restore did not reach the paused post-identity/pre-plan boundary"
+
+        moved_home = root / "home-after-restore"
+        try:
+            home.rename(moved_home)
+        except OSError:
+            rename_blocked = True
+        else:
+            moved_home.rename(home)
+            rename_blocked = False
+        assert rename_blocked, "Claude home was renamed while restore held its verified directory handle"
+
+        proceed.write_text("continue", encoding="ascii")
+        stdout, stderr = restore.communicate(timeout=20)
+        output = stdout + stderr
+        assert restore.returncode == 0, output
+        assert "restored" in output.lower(), output
+        assert json.loads((home / "settings.json").read_text(encoding="utf-8")) == OLD_SETTINGS
+        assert (home / "hooks" / "keep.py").read_text(encoding="utf-8") == "OLD keep"
+
+        # Once the restore process exits, its directory handle must be released.
+        home.rename(moved_home)
+        moved_home.rename(home)
+    finally:
+        proceed.write_text("continue", encoding="ascii")
+        if restore is not None and restore.poll() is None:
+            try:
+                restore.communicate(timeout=20)
+            except subprocess.TimeoutExpired:
+                restore.kill()
+                restore.communicate()
+        ic.Path.home = home_descriptor
+
+
 def t_restore_rejects_reparse_point_above_home_and_snapshot_roots():
     powershell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
     if os.name != "nt" or not powershell:
