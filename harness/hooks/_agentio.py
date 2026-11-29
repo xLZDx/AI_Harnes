@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 from pathlib import Path
 
 def load_machine_config() -> None:
@@ -157,9 +158,17 @@ def _claude_records(obj: dict):
     if t not in ("user", "assistant"):
         return
     msg = obj.get("message") or {}
+    if not isinstance(msg, dict):
+        return
     content = msg.get("content")
     if isinstance(content, str):
-        yield {"kind": t, "text": content}
+        yield {"kind": t, "text": content, "whole_user": t == "user"}
+        return
+    whole_user = t == "user" and isinstance(content, list) and all(
+        isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str) for b in content
+    )
+    if whole_user:
+        yield {"kind": "user", "text": "\n".join(b["text"] for b in content), "whole_user": True}
         return
     for b in content or []:
         if not isinstance(b, dict):
@@ -186,8 +195,12 @@ def _codex_records(obj: dict):
     if pt == "message":
         role = p.get("role")
         text = _text_of(p.get("content"))
-        if role == "user" and not CODEX_INJECTED_RE.search(text):
-            yield {"kind": "user", "text": text}
+        valid_user = role == "user" and isinstance(p.get("content"), list) and all(
+            isinstance(b, dict) and b.get("type") == "input_text" and isinstance(b.get("text"), str)
+            for b in p["content"]
+        )
+        if valid_user and not CODEX_INJECTED_RE.search(text):
+            yield {"kind": "user", "text": text, "whole_user": True}
         elif role == "assistant":
             yield {"kind": "assistant", "text": text}
     elif pt in ("function_call", "custom_tool_call", "local_shell_call"):
@@ -257,7 +270,7 @@ _RESUME_COMMANDS = {"продолжай", "возобнови", "возобно�
 def operator_paused(data: dict) -> bool:
     """Honor the last explicit session-control command from a genuine user message."""
     for record in reversed(records(data.get("transcript_path") or "")):
-        if record["kind"] != "user":
+        if record["kind"] != "user" or not record.get("whole_user"):
             continue
         text = record.get("text", "")
         if CODEX_INJECTED_RE.search(text):
@@ -294,7 +307,7 @@ def is_writer(data: dict) -> bool:
 
 class file_lock:
     """Cross-process lock for a read-modify-write of a shared state file (Claude and Codex sessions share state).
-    `with file_lock(path) as got:` waits up to `wait` seconds; a lock older than `stale` seconds is taken over.
+    `with file_lock(path) as got:` waits up to `wait` seconds; OS ownership releases on process death.
     got=False means the lock was not obtained; the caller decides (hooks fail open and log it)."""
 
     def __init__(self, path: Path, wait: float = 3.0, stale: float = 30.0):
@@ -303,42 +316,40 @@ class file_lock:
 
     def __enter__(self) -> bool:
         import time
+        self.fd = None
         end = time.monotonic() + self.wait
         while True:
             try:
-                fd = os.open(self.lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                os.write(fd, str(os.getpid()).encode())
-                os.close(fd)
+                self.fd = os.open(self.lock, os.O_CREAT | os.O_RDWR, 0o600)
+                if os.name == "nt":
+                    import msvcrt
+                    os.lseek(self.fd, 0, os.SEEK_SET)
+                    msvcrt.locking(self.fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 self.got = True
                 return True
-            except FileExistsError:
-                try:
-                    if time.time() - self.lock.stat().st_mtime > self.stale:
-                        self.lock.unlink()
-                        continue
-                except OSError:
-                    pass
-            except PermissionError:  # Windows: the lock file is being deleted by its owner
-                pass
             except OSError:
-                return False
+                if self.fd is not None:
+                    os.close(self.fd)
+                    self.fd = None
             if time.monotonic() >= end:
                 return False
             time.sleep(0.05)
 
     def __exit__(self, *exc) -> None:
         if self.got:
-            for _ in range(20):
-                try:
-                    self.lock.unlink()
-                    return
-                except FileNotFoundError:
-                    return
-                except PermissionError:
-                    import time
-                    time.sleep(0.05)
-                except OSError:
-                    return
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    os.lseek(self.fd, 0, os.SEEK_SET)
+                    msvcrt.locking(self.fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(self.fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self.fd)
 
 
 _EXIT_TEXT_RE = re.compile(r"(?:exit(?:ed)?\s+code|exit\s+status|exited\s+with\s+code)\s*[:=]?\s*(-?\d+)", re.I)
@@ -483,9 +494,10 @@ def atomic_write_text(path, text: str, retries: int = 5) -> None:
     import time
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.tmp{os.getpid()}")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp = Path(tmp_name)
     try:
-        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
         for attempt in range(retries):
             try:

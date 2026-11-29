@@ -9,12 +9,14 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import re
 import subprocess
 import sys
 import tempfile
 import time
+import stat
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -108,21 +110,23 @@ def locked():
     lock = ledger_path().with_suffix(".lock")
     lock.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + 30
+    fd = None
     while True:
         try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.write(fd, str(os.getpid()).encode())
-            os.close(fd)
+            fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+            if os.name == "nt":
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             break
-        except (FileExistsError, PermissionError):  # Windows: PermissionError while the holder deletes it
+        except OSError:
+            if fd is not None:
+                os.close(fd)
+                fd = None
             if time.monotonic() > deadline:
-                try:
-                    stale = time.time() - lock.stat().st_mtime > 120  # lock from a killed process
-                except FileNotFoundError:
-                    continue
-                if stale:
-                    lock.unlink(missing_ok=True)
-                    continue
                 raise SystemExit(f"ledger: lock {lock} held for more than 30 s")
             time.sleep(0.05)
     try:
@@ -130,12 +134,16 @@ def locked():
         yield d
         save(d)
     finally:
-        for attempt in range(20):
-            try:
-                lock.unlink(missing_ok=True)
-                break
-            except PermissionError:
-                time.sleep(0.05)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
 
 def event(data: dict, kind: str, **kw) -> None:
@@ -309,13 +317,14 @@ def c_next(a, d):
     if not s:
         print("no open sprint")
         return
-    pending = [t for t in s["tasks"] if t["state"] != "done" and not t.get("blocked")]
+    is_blocked = lambda t: isinstance(t.get("blocked"), dict) and t["blocked"].get("class") in ("OPERATOR", "EXTERNAL", "PROHIBITED") and isinstance(t["blocked"].get("cause"), str) and bool(t["blocked"]["cause"].strip())
+    pending = [t for t in s["tasks"] if t["state"] != "done" and not is_blocked(t)]
     if pending:
         print(json.dumps(pending[0], indent=1, ensure_ascii=False))
         return
-    blocked = [t for t in s["tasks"] if t["state"] != "done" and t.get("blocked")]
+    blocked = [t for t in s["tasks"] if t["state"] != "done" and is_blocked(t)]
     if blocked:
-        print(f"no unblocked tasks in {s['id']} ({len(blocked)} blocked)")
+        print(f"ALL_TASKS_BLOCKED: no unblocked tasks in {s['id']} ({len(blocked)} blocked)")
     else:
         print(f"all tasks of {s['id']} are done")
 
@@ -427,19 +436,31 @@ def _agents_state() -> list:
     """Read the active registry and its append-only eviction archive without hiding errors."""
     folder = _hook_state_base() / "agents"
     entries = []
-    seen = set()
+    seen = {}
 
     def add(entry, source):
         if not isinstance(entry, dict):
             raise ValueError(f"{source} contains a non-object agent entry")
+        identity = entry.get("tool_use_id") or entry.get("agent_id")
         key = json.dumps(
-            [entry.get("type"), entry.get("project"), entry.get("session"),
-             entry.get("agent_id") or entry.get("tool_use_id"), entry.get("start")],
+            ["identified", identity] if identity else
+            ["legacy", entry.get("type"), entry.get("project"), entry.get("session"), entry.get("start")],
             ensure_ascii=False, sort_keys=True,
         )
         if key not in seen:
-            seen.add(key)
+            seen[key] = len(entries)
             entries.append(entry)
+        else:
+            index = seen[key]
+            previous = entries[index]
+            if previous.get("stop") and entry.get("stop") and previous["stop"] != entry["stop"]:
+                raise ValueError(f"conflicting duplicate agent completion in {source}")
+            if previous.get("start") != entry.get("start") or previous.get("type") != entry.get("type"):
+                raise ValueError(f"conflicting duplicate agent identity in {source}")
+            merged = {**previous, **entry}
+            if previous.get("stop") or entry.get("stop"):
+                merged["stop"] = previous.get("stop") or entry.get("stop")
+            entries[index] = merged
 
     active_path = folder / "active.json"
     missing = object()
@@ -455,12 +476,23 @@ def _agents_state() -> list:
 
     history_path = folder / "history.jsonl"
     try:
-        archive = history_path.open(encoding="utf-8", errors="strict")
+        if history_path.is_symlink() or getattr(history_path, "is_junction", lambda: False)():
+            raise ValueError(f"{history_path} is linked")
+        info = history_path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{history_path} is not a regular file")
+        fd = os.open(history_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise ValueError(f"{history_path} is not a regular file")
+        archive = os.fdopen(fd, "rb")
     except FileNotFoundError:
         archive = None
     if archive is not None:
         with archive:
             for line_number, line in enumerate(archive, start=1):
+                if not line.endswith(b"\n"):
+                    break  # an append in progress is still present in active.json until the archive is complete
                 try:
                     entry = json.loads(line)
                 except ValueError as exc:
@@ -501,11 +533,17 @@ def require_agent_run(role: str, task_commit: str, what: str) -> None:
     runs = []
     for e in agent_entries:
         try:
-            if (isinstance(e, dict) and str(e.get("type", "")).lower() == role.lower() and e.get("stop")
-                    and float(e.get("start", 0)) >= since - 5
+            if not isinstance(e, dict):
+                continue
+            start, stop = e.get("start"), e.get("stop")
+            if (isinstance(start, (int, float)) and not isinstance(start, bool)
+                    and isinstance(stop, (int, float)) and not isinstance(stop, bool)
+                    and math.isfinite(start) and math.isfinite(stop)
+                    and stop >= start and str(e.get("type", "")).lower() == role.lower()
+                    and start >= since - 5
                     and os.path.normcase(str(e.get("project") or "")) == here):  # a run in another project does not count
                 runs.append(e)
-        except (TypeError, ValueError):
+        except (OverflowError, TypeError, ValueError):
             continue
     if not runs:
         sys.exit(f"ledger: no finished {role} agent run after commit {task_commit[:12]} is recorded; {what} needs one "

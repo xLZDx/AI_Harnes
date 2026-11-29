@@ -7,7 +7,8 @@ Contract (GPT-PM plan rounds 4-5):
     not even truncated, in the UI, the state file or the metrics.
   * States by proof level: START_OBSERVED (start seen, younger than UNKNOWN_AFTER_S), STATUS_UNKNOWN (no STOP for longer),
     FINISHED_CONFIRMED (STOP seen), ACTIVE_CONFIRMED (a later event of that agent was recorded in `activity`, younger than
-    UNKNOWN_AFTER_S). Entries are never deleted by age; only a STOP finishes one. The live list is capped at CAP; evicted records are kept in history.jsonl.
+    UNKNOWN_AFTER_S). Only a STOP finishes a run. Completed evictions are kept in history.jsonl; unfinished runs stay live
+    up to MAX_ACTIVE_ENTRIES, after which a new start is reported as unrecorded rather than growing state without bound.
   * Claude shows hook output with {"systemMessage": ...}. Codex has no such field: the line goes to stderr, which is NOT
     claimed to be visible to the user.
   * The hook never blocks agent execution; persistence errors are reported in its START/STOP output.
@@ -16,6 +17,7 @@ Used two ways: imported by agent_model_gate.py (announce_start after an allowed 
 from __future__ import annotations
 
 import json
+import stat
 import re
 import os
 import sys
@@ -26,7 +28,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 UNKNOWN_AFTER_S = 600
 STALE_AFTER_S = 24 * 3600  # S28: an unfinished entry silent for a day is a dead run; archived by the next START
-CAP = 400  # active list stays bounded; finished evidence is preserved in history.jsonl
+CAP = 400  # completed entries stay bounded; unfinished runs remain live until stopped or stale-archived
+MAX_ACTIVE_ENTRIES = 2048  # hard bound for active.json and the lock-held read/write size
+
+
+def _reject_link_or_nonfile(path: Path) -> None:
+    if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+        raise OSError(f"unsafe agent archive destination: {path}")
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
+        raise OSError(f"unsafe agent archive destination: {path}")
 
 
 def _state_file() -> Path:
@@ -50,19 +64,35 @@ def save(d: dict) -> None:
     agents = d.get("agents")
     if not isinstance(agents, list):
         raise ValueError("agent state has no agents list")
-    evicted = agents[:-CAP]
+    if any(not isinstance(entry, dict) for entry in agents):
+        raise ValueError("agent state contains a non-object entry")
+    over_cap = agents[:-CAP]
+    unfinished = [entry for entry in over_cap if not entry.get("stop")]
+    evicted = [entry for entry in over_cap if entry.get("stop")]
+    reduced = unfinished + agents[-CAP:]
+    # Check the post-eviction size before touching history.jsonl. A rejected
+    # oversized state must leave both files unchanged so retries cannot append
+    # the same completed evidence repeatedly. Legacy oversized unfinished
+    # state is deliberately retained for STOP/stale recovery, not discarded.
+    if len(reduced) > MAX_ACTIVE_ENTRIES:
+        raise ValueError(f"active agent state exceeds {MAX_ACTIVE_ENTRIES} entries")
     if evicted:
         # Archive before shrinking the live file. If the archive is unavailable, keep
         # the oversized live list so a later retry cannot lose review evidence.
         archive = _state_file().with_name("history.jsonl")
         payload = "".join(
-            json.dumps({**entry, "archived": time.time()}, ensure_ascii=False) + "\n"
-            for entry in evicted if isinstance(entry, dict)
+            json.dumps({**entry, "archived": entry.get("stop")}, ensure_ascii=False) + "\n"
+            for entry in evicted
         ).encode("utf-8")
         archived = False
         if payload:
             try:
-                with archive.open("a+b") as fh:
+                flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+                _reject_link_or_nonfile(archive)
+                fd = os.open(archive, flags, 0o600)
+                with os.fdopen(fd, "r+b") as fh:
+                    if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                        raise OSError("agent history is not a regular file")
                     fh.seek(0, 2)
                     end = fh.tell()
                     if end:
@@ -73,14 +103,26 @@ def save(d: dict) -> None:
                             fh.seek(data.rfind(b"\n") + 1)
                             fh.truncate()
                     fh.seek(0, 2)
-                    fh.write(payload)
+                    end = fh.tell()
+                    already_appended = False
+                    if end >= len(payload):
+                        fh.seek(end - len(payload))
+                        already_appended = fh.read(len(payload)) == payload
+                    if not already_appended:
+                        fh.seek(0, 2)
+                        written = fh.write(payload)
+                        if written != len(payload):
+                            raise OSError("short write while archiving agent evidence")
                     fh.flush()
                     os.fsync(fh.fileno())
+                    end = fh.tell()
                 archived = True
             except OSError:
                 pass
         if archived:
-            d["agents"] = agents[-CAP:]
+            d["agents"] = reduced
+        elif len(agents) > MAX_ACTIVE_ENTRIES:
+            raise ValueError(f"active agent state exceeds {MAX_ACTIVE_ENTRIES} entries")
     _agentio.atomic_write_text(_state_file(), json.dumps(d, ensure_ascii=False))
 
 
@@ -88,7 +130,7 @@ def mutate(fn) -> bool:
     """load -> fn(d) -> save under one cross-process lock (parallel SubagentStop hooks and spawns would lose updates otherwise).
     fn returns False when it changed nothing. False result = lock timeout or nothing to save."""
     import _agentio
-    with _agentio.file_lock(_state_file(), wait=1.0, stale=10.0) as got:
+    with _agentio.file_lock(_state_file(), wait=1.0, stale=30.0) as got:
         if not got:
             return False
         d = load()
@@ -291,7 +333,13 @@ def _archive_stale(d: dict, now: float) -> None:
                and now - max(float(e.get("start") or 0), float(e.get("activity") or 0)) > STALE_AFTER_S]
         if not old:
             return
-        with open(_state_file().with_name("stale.jsonl"), "a", encoding="utf-8") as f:
+        path = _state_file().with_name("stale.jsonl")
+        _reject_link_or_nonfile(path)
+        fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise OSError("stale agent archive is not a regular file")
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
             for e in old:
                 f.write(json.dumps({**e, "archived": now}, ensure_ascii=False) + "\n")
         d["agents"] = [e for e in d["agents"] if e not in old]

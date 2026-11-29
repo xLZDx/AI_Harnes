@@ -13,13 +13,16 @@ import html
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ledger  # noqa: E402
+from report_documents import MARKER as DOCUMENT_MARKER, prepare as prepare_documents  # noqa: E402
 
 MARKER = "<!-- harness-report v1 -->"
 E = lambda x: html.escape(str(x), quote=True)  # noqa: E731
@@ -585,13 +588,13 @@ def read_asset(name: str) -> str:
         return ""  # page still renders, just unstyled
 
 
-def render(d: dict, root) -> str:
+def render(d: dict, root, documents: str = "") -> str:
     """The whole page as text. Pure: reads git and assets, writes nothing."""
     root = Path(root)
     g = Git(root)
     f = gather(d, g)
     title = f'{d.get("project", NR)} — программа и все спринты'
-    body = (sec_hero(d, f, root) + sec_provenance(d, f, root) + sec_program(f) + sec_sprints(d, g) + sec_active(d, g) + sec_agents(root)
+    body = (sec_hero(d, f, root) + sec_provenance(d, f, root) + documents + sec_program(f) + sec_sprints(d, g) + sec_active(d, g) + sec_agents(root)
             + sec_stories(d) + sec_freshness(d, f, root) + sec_updates(d, g, f))
     return ("<!doctype html>\n" + MARKER + '\n<html lang="ru"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -603,13 +606,22 @@ def render(d: dict, root) -> str:
 
 def atomic_write_text(path: Path, text: str, retries: int = 5) -> None:
     """Temp file next to the target, then os.replace (retried briefly on Windows PermissionError)."""
+    path = Path(path)
+    owner_marker = DOCUMENT_MARKER if text.startswith(f"<!doctype html>\n{DOCUMENT_MARKER}\n") else MARKER
+    absolute = path.absolute()
+    if any(part.is_symlink() or getattr(part, "is_junction", lambda: False)()
+           for part in (absolute, *absolute.parents)):
+        raise OSError(f"refusing linked report path: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.tmp{os.getpid()}")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp = Path(tmp_name)
     try:
-        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
         for attempt in range(retries):
             try:
+                if not is_ours(path, owner_marker):
+                    raise OSError(f"refusing to replace an unowned report file: {path}")
                 os.replace(tmp, path)
                 return
             except PermissionError:
@@ -624,15 +636,133 @@ def atomic_write_text(path: Path, text: str, retries: int = 5) -> None:
         raise
 
 
-def is_ours(path: Path) -> bool:
+def is_ours(path: Path, marker: str = MARKER) -> bool:
     """True when the file is absent, or carries the report marker in its first 400 bytes."""
+    absolute = path.absolute()
+    if any(part.is_symlink() or getattr(part, "is_junction", lambda: False)()
+           for part in (absolute, *absolute.parents)):
+        return False
     if not path.exists():
         return True
     try:
         with open(path, "rb") as fh:
-            return MARKER.encode() in fh.read(400)
+            return marker.encode() in fh.read(400)
     except OSError:
         return False
+
+
+def stage_generated(root: Path, outputs: dict[Path, str], expected_tree: str | None = None) -> None:
+    """Stage exact in-memory bytes as one compare-and-swap of Git's index."""
+    git = ["git", "-C", str(root)]
+    git_env = os.environ.copy()
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        git_env.pop(name, None)
+
+    def git_run(args, **kwargs):
+        return subprocess.run([*git, *args], env=git_env, capture_output=True,
+                              timeout=30, **kwargs)
+
+    records = bytearray()
+    for path, text in outputs.items():
+        relative = path.relative_to(root).as_posix()
+        blob = git_run(["hash-object", "-w", "--stdin"], input=text.encode("utf-8"))
+        if blob.returncode:
+            raise OSError(f"git hash-object failed: {blob.stderr.decode('utf-8', 'replace').strip()}")
+        oid = blob.stdout.strip()
+        records.extend(b"100644 " + oid + b"\t" + relative.encode("utf-8", "surrogateescape") + b"\0")
+
+    index_result = git_run(["rev-parse", "--path-format=absolute", "--git-path", "index"])
+    if index_result.returncode:
+        raise OSError(f"git index path lookup failed: {index_result.stderr.decode('utf-8', 'replace').strip()}")
+    index_path = Path(index_result.stdout.decode("utf-8", "surrogateescape").strip())
+    lock_path = index_path.with_name(index_path.name + ".lock")
+    if index_path.is_symlink() or getattr(index_path, "is_junction", lambda: False)():
+        raise OSError(f"Git index is not a regular file: {index_path}")
+    try:
+        snapshot = index_path.read_bytes()
+    except FileNotFoundError:
+        snapshot = None
+    temp_fd, temp_name = tempfile.mkstemp(prefix=f".{index_path.name}.report-", suffix=".tmp",
+                                          dir=index_path.parent)
+    temp_index = Path(temp_name)
+    with os.fdopen(temp_fd, "wb") as alternate:
+        if snapshot is not None:
+            alternate.write(snapshot)
+            alternate.flush()
+    owns_lock = False
+    lock_fd = None
+    try:
+        alternate_env = git_env.copy()
+        alternate_env["GIT_INDEX_FILE"] = str(temp_index)
+        if snapshot is None:
+            empty = subprocess.run([*git, "read-tree", "--empty"], env=alternate_env,
+                                   capture_output=True, timeout=30)
+            if empty.returncode:
+                raise OSError(f"git read-tree failed: {empty.stderr.decode('utf-8', 'replace').strip()}")
+
+        # Ask Git to interpret only the alternate snapshot. The real index is not
+        # locked yet, so these commands cannot contend with our own index.lock.
+        current = subprocess.run([*git, "write-tree"], env=alternate_env,
+                                 capture_output=True, timeout=30)
+        if current.returncode:
+            raise OSError(f"git write-tree failed: {current.stderr.decode('utf-8', 'replace').strip()}")
+        if expected_tree is not None and current.stdout.decode("ascii").strip() != expected_tree:
+            raise OSError("Git index changed while the report was generated; refusing to stage stale output")
+
+        result = subprocess.run([*git, "update-index", "-z", "--index-info"], env=alternate_env,
+                                input=bytes(records), capture_output=True, timeout=30)
+        if result.returncode:
+            raise OSError(f"git update-index failed: {result.stderr.decode('utf-8', 'replace').strip()}")
+        staged_index = temp_index.read_bytes()
+
+        # Only now reserve the real index lock. Compare the live bytes with the
+        # snapshot so concurrent Git changes cannot be overwritten.
+        try:
+            lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+        except FileExistsError as exc:
+            raise OSError(f"Git index is locked at {lock_path}; refusing to stage generated report") from exc
+        owns_lock = True
+        if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+            raise OSError(f"Git index lock is not a regular file: {lock_path}")
+        try:
+            live_index = index_path.read_bytes()
+        except FileNotFoundError:
+            live_index = None
+        if live_index != snapshot:
+            raise OSError("Git index changed while the report was generated; refusing to stage stale output")
+
+        with os.fdopen(lock_fd, "wb", closefd=False) as target:
+            target.write(staged_index)
+            target.flush()
+            os.fsync(lock_fd)
+        fd_stat = os.fstat(lock_fd)
+        lock_identity = (fd_stat.st_dev, fd_stat.st_ino)
+        os.close(lock_fd)
+        lock_fd = None
+        try:
+            lock_stat = lock_path.lstat()
+        except FileNotFoundError as exc:
+            raise OSError(f"Git index lock path changed while staging: {lock_path}") from exc
+        if (not stat.S_ISREG(lock_stat.st_mode)
+                or (lock_stat.st_dev, lock_stat.st_ino) != lock_identity):
+            raise OSError(f"Git index lock path changed while staging: {lock_path}")
+        os.replace(lock_path, index_path)
+        owns_lock = False
+    finally:
+        if lock_fd is not None:
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
+        if owns_lock:
+            try:
+                lock_path.unlink()
+            except OSError:
+                pass
+        try:
+            temp_index.unlink()
+        except OSError:
+            pass
 
 
 def default_out(d: dict, root: Path) -> Path:
@@ -732,6 +862,9 @@ def run(a) -> int:
         ledger_error = str(e)
         d = {"version": 1, "project": Path.cwd().name, "sprints": [], "approval": None, "events": []}
     out = Path(a.out) if a.out else default_out(d, root)
+    if not out.is_absolute():
+        out = root / out
+    out = Path(os.path.abspath(out))
     if not is_ours(out):
         print(f"report: refusing to overwrite a hand-made file {out}", file=sys.stderr)
         return 1
@@ -741,20 +874,18 @@ def run(a) -> int:
     if ledger_error:
         print(f"report: ledger not readable ({ledger_error}); rendering an empty ledger", file=sys.stderr)
     try:
-        atomic_write_text(out, render(d, root))
-    except OSError as e:
+        documents, generated_documents, index_tree = prepare_documents(root, out, atomic_write_text, stage=a.stage)
+        report_text = render(d, root, documents)
+        atomic_write_text(out, report_text)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
         print(f"report: cannot write {out}: {e}", file=sys.stderr)
         return 1
     print(f"report: {out}")
     if a.stage:
         try:
-            r = subprocess.run(["git", "-C", str(root), "add", "--", str(out)], capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=30)
+            stage_generated(root, {out: report_text, **generated_documents}, expected_tree=index_tree)
         except (OSError, subprocess.SubprocessError) as e:
             print(f"report: git add failed: {e}", file=sys.stderr)
-            return 1
-        if r.returncode != 0:
-            print(f"report: git add failed: {r.stderr.strip()}", file=sys.stderr)
             return 1
         print("report: staged into the commit")
     return 1 if ledger_error else 0

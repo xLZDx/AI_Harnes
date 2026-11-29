@@ -781,9 +781,23 @@ Decisions:
 - 2026-11-17 operator order "commit everything and push all commits at once" (branch s30-push-gate-branch): the checkout held the unpushed commit 34a4998 (push gate picks the sprint by the pushed branch) and uncommitted edits that undo it (harness/hooks/rules_gate.py back to "first unclosed sprint decides", tests/test_s30_push_gate_branch.py deleted). The edits were made by another session and their origin was not established. Asked the operator; the answer was "commit everything as is", so they are committed as one separate commit on top of 34a4998; together the two commits change nothing in these two files. Rejected: committing only 34a4998 (the operator did not choose it) and leaving the tree dirty. The push still passes the push gates and needs GPT-PM approval for the outgoing commit; no approval exists for it yet, so the result of the push is reported as it comes.
 - S35-T1 2026-11-17: sprint S35 registered only so that the push gate can approve the operator-ordered push of branch s30-push-gate-branch (two commits: 34a4998 and its undo a3bc599). Net against the merge base 550b33d the code and tests are identical (rules_gate.py and tests/test_s30_push_gate_branch.py unchanged); the branch is 27 commits behind origin/main, so no PR is opened and no merge is made; the push publishes the branch only. The operator confirmed the review and the push ("Yes, review and push"). Accepted risk: the branch now carries a feature commit and its undo, which together do nothing; the live push gate in ~/.claude is the S33 version, not this branch.
 
+
+### Shared document catalog for every program report
+
+Keep master plan, TDD, architecture, decision log, retrospectives and supporting documents
+in a single project catalog. The report and its generated Markdown copies share navigation.
+The Harness installer ships the renderer and reads project paths from .harness/report-documents.json.
+Missing sources remain visible. Hook generation only embeds tracked Markdown without unstaged edits.
+
+
 ### Honor operator pause in Stop hooks
 
 The three continuation hooks use the latest explicit operator stop, pause or resume command from the session transcript. Injected hook prompts, assistant messages and command mentions do not control the session. The pause affects automatic continuation at Stop only. Ledger state and hook registration are independent. Replayed five transcript cases in both installed clients.
+
+
+### PM Bridge project binding correction (2026-11-29)
+
+The first S41 exact-head review request used the duplicate alias `harness_v2-149a77`, which pointed to the old S40 scratch worktree rather than `D:\Repo\Harness_v2`; its reply did not correlate with this repository's ledger. Recovered the exact-head APPROVE under canonical project key `harness_v2` after checking the local worktree and origin. Future requests must verify the project ID, repository root, and origin before sending.
 
 - 2026-11-26 global agent-evidence retention: agent_visibility.save now writes evicted records to agents/history.jsonl before capping active.json; on archive I/O failure it keeps the oversized live list. Canonical tools/ledger.py and all discovered D:/Repo/* ledger copies now read active plus archive and deduplicate retry duplicates. The installed Codex and Claude copies were refreshed from harness/hooks/agent_visibility.py. No historical reviewer result was reconstructed from status text or inferred from incomplete logs.
 
@@ -792,3 +806,9 @@ The three continuation hooks use the latest explicit operator stop, pause or res
 ## 2026-11-26 - Skip blocked tasks in ledger next
 
 Decision: c_next must use the same blocked-task filter as the Stop task-left gate, and report the blocked count when no runnable task remains. This prevents the CLI from repeatedly selecting tasks the harness already marked blocked. The canonical source and installed agent-evidence ledger copies are updated together.
+
+### Publish the remaining Harness_v2 changes (2026-11-29)
+
+The existing s30-push-gate-branch carries this maintenance batch. No sprint or task was opened. The batch covers complete-message handling for Stop commands, agent-run evidence retention and validation, shared report navigation, Git index staging for generated reports, and installer support for the report renderer. It addresses stale lock takeover, malformed evidence acceptance, and selection of blocked tasks. Historical archive indexing and backfill were removed from the pending patch before commit.
+
+The functional tester reported exit 0 and "OK: 0 failing" for tests/test_harness_remaining_changes.py. No GPT approval had been received for this patch at commit preparation. The operator directed publication of the remaining changes and prohibited further Personal DC calls by Codex.

@@ -343,7 +343,12 @@ def ledger_open_tasks(root: Path, mine: set, branches: list[str] | None = None) 
             return []
         out = []
         for t in sprint["tasks"]:
-            if t.get("state") in OPEN_STATES_SKIP or t.get("blocked"):
+            blocked = t.get("blocked")
+            valid_block = (isinstance(blocked, dict)
+                           and blocked.get("class") in {"OPERATOR", "EXTERNAL", "PROHIBITED"}
+                           and isinstance(blocked.get("cause"), str)
+                           and bool(blocked["cause"].strip()))
+            if t.get("state") in OPEN_STATES_SKIP or valid_block:
                 continue
             if mine and t["id"] not in mine:
                 continue  # attribution does not depend on the state: with own ids, only own tasks hold this session

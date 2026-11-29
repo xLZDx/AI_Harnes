@@ -548,6 +548,15 @@ Rule: risky concurrency/crash tasks (CLAUDE.md) must test two concurrent, retry,
 2026-11-17 | Uncommitted edits that undo an unpushed commit | SHORTCOMING | Facts: a shared checkout held an unpushed feature commit and a dirty tree that reverted it; nobody recorded why. Root cause: work of two sessions mixed in one checkout and no note of intent. Layer that missed it: the sessions (no handoff note). Rule: before committing a dirty tree in a shared checkout, read the diff against HEAD, say what it undoes, and ask the operator when it reverts an unpushed commit.
 2026-11-17 | One push needs a sprint | SHORTCOMING | Facts: publishing two already-made commits needed a new sprint, a task, a tester run, a reviewer run and one GPT-PM round because the push gate requires an approval bound to the exact HEAD. Root cause: the gate has no path for a branch that only needs to be backed up. Layer that missed it: the gate design. Rule: keep work on a branch that is pushed with its sprint; do not leave unpushed commits in a shared checkout.
 
+
+## 2026-11-18 — Keep report navigation with generated document copies
+
+- Kind: SUCCESS
+- Facts: The program report and its document copies use a shared catalog.
+- Root cause: Generating the copies and navigation from the same manifest keeps paths aligned. Layer: report authoring.
+- Rule: List current source documents by role, preserve source links, and show gaps in the catalog.
+
+
 ## 2026-11-18 — A Stop hook must honor an explicit operator pause
 
 - Kind: FAILURE
@@ -566,3 +575,11 @@ Kind: SHORTCOMING. Facts: the global hook returned an empty registry on malforme
 ## 2026-11-26 - Keep ledger next aligned with blocked-task policy
 
 Kind: FAILURE. Facts: the Stop gate ignored blocked tasks but ledger next selected the first task whose state was not done, including blocked tasks. Root cause: task selection and continuation used different eligibility rules. Layer missed: ledger CLI. Rule: every task selector must exclude blocked tasks and explicitly report when no runnable task remains.
+
+## 2026-11-29 - Verify PM Bridge project identity before review
+
+Kind: FAILURE. Facts: I sent the first S41 review through `harness_v2-149a77`, whose duplicate display name hid that it targeted the old S40 scratch worktree; the ledger could not correlate that reply. Root cause: I trusted the display name without checking the canonical project ID and repository root. Layer missed: project routing. Rule: before every PM Bridge review, verify the project ID maps to the intended repository root and origin; never select a project by display name alone.
+
+## 2026-11-29 - Keep reviewer tool use separate from Codex
+
+Kind: FAILURE. Facts: Codex called Personal DC during its preparation after the operator reserved it for ChatGPT in a separate review session. Root cause: I treated the reviewer's tool requirement as permission for the implementer. Layer missed: tool selection and delegation. Rule: Codex and its subagents use ordinary workspace access and never call Personal DC for this operator's Harness work. Only ChatGPT in its separate review session may use the connector when the operator authorizes it.
