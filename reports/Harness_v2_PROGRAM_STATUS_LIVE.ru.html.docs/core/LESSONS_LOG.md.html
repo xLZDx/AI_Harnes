@@ -630,4 +630,68 @@ Rule: risky concurrency/crash tasks (CLAUDE.md) must test two concurrent, retry,
 
 
 2026-11-29 | S41-T2 restore directory rename race | FAILURE | Facts: the restore helper held a directory handle with only FILE_READ_ATTRIBUTES (0x80), which did not reliably deny directory replacement despite FILE_SHARE_DELETE being omitted; GPT-PM identified the race, and the Windows regression now attempts rename while restore is paused after identity verification. Root cause: the open requested metadata-only access and did not participate in the relevant sharing-access check. Detection layer: GPT-PM adversarial review; functional-test-reviewer added and ran the direct regression. Rule: when relying on a Windows handle to protect directory identity, request qualifying directory-list access, keep delete sharing disabled, and test rename while the handle is live plus release after process exit.
+
+
+## 2026-11-18 — Keep report navigation with generated document copies
+
+- Kind: SUCCESS
+- Facts: The program report and its document copies use a shared catalog.
+- Root cause: Generating the copies and navigation from the same manifest keeps paths aligned. Layer: report authoring.
+- Rule: List current source documents by role, preserve source links, and show gaps in the catalog.
+
+
+## 2026-11-18 — A Stop hook must honor an explicit operator pause
+
+- Kind: FAILURE
+- Facts: The ERP continuation hook repeatedly requested more work after the operator entered stop and pause.
+- Root cause: Stop hooks consulted task or assistant state without reading the operator&#x27;s latest session control command. Layer: hook.
+- Rule: Resolve explicit pause and resume commands from genuine operator transcript records before applying Stop continuation rules.
+
+## 2026-11-26 — Keep global agent evidence after active-list eviction
+
+Kind: FAILURE. Facts: the shared active.json had reached 400 records; it archived only stale unfinished entries, while the ledger queried only the live list. Finished runs from other projects could be evicted before verification or review recording. Root cause: no retention contract between the global hook and project ledger copies. Layer missed: hook writer, ledger readers and cross-project acceptance. Rule: persist every evicted registry entry before trimming, retain entries live if archive I/O fails, and update the canonical ledger plus existing copies to merge both sources with deduplication. Never backfill old missing proof without original hook evidence.
+
+## 2026-11-26 — Do not report unreadable agent evidence as missing
+
+Kind: SHORTCOMING. Facts: the global hook returned an empty registry on malformed state, and the ledger swallowed archive read/parse errors. This could overwrite active evidence or trigger unnecessary reviewer reruns. Layer missed: hook load and ledger failure handling. Rule: treat a missing initial state file as empty, but surface malformed or unreadable evidence as an explicit storage error and preserve existing state.
+
+## 2026-11-26 - Keep ledger next aligned with blocked-task policy
+
+Kind: FAILURE. Facts: the Stop gate ignored blocked tasks but ledger next selected the first task whose state was not done, including blocked tasks. Root cause: task selection and continuation used different eligibility rules. Layer missed: ledger CLI. Rule: every task selector must exclude blocked tasks and explicitly report when no runnable task remains.
+
+## 2026-11-29 - Verify PM Bridge project identity before review
+
+Kind: FAILURE. Facts: I sent the first S41 review through `harness_v2-149a77`, whose duplicate display name hid that it targeted the old S40 scratch worktree; the ledger could not correlate that reply. Root cause: I trusted the display name without checking the canonical project ID and repository root. Layer missed: project routing. Rule: before every PM Bridge review, verify the project ID maps to the intended repository root and origin; never select a project by display name alone.
+
+## 2026-11-29 - Keep reviewer tool use separate from Codex
+
+Kind: FAILURE. Facts: Codex called Personal DC during its preparation after the operator reserved it for ChatGPT in a separate review session. Root cause: I treated the reviewer&#x27;s tool requirement as permission for the implementer. Layer missed: tool selection and delegation. Rule: Codex and its subagents use ordinary workspace access and never call Personal DC for this operator&#x27;s Harness work. Only ChatGPT in its separate review session may use the connector when the operator authorizes it.
+
+## 2026-11-29 - Preserve shared state and the caller&#x27;s Git index
+
+Kind: FAILURE. Facts: the first release candidate allowed an archived STOP to match an unrelated running agent, allowed old and new writers to take incompatible locks, and could transfer completion between projects or stage into the wrong index. The archive also accepted a linked parent directory. Root cause: I reviewed the new paths in isolation and missed the old writer, an evicted identity, the effective index supplied by Git, and parent path resolution. Layer missed: implementation and first functional review. Rule: exercise mixed versions, retry after eviction, conflicting owners, a redirected parent, and a real alternate Git index before approval.
+
+Kind: SHORTCOMING. Facts: the first batch failed two report regressions because check-ignore rejected literal pathspec magic. Root cause: I assumed this Git command supported the same arguments as add. Layer caught it: the named functional run on Windows. Rule: pass check-ignore a concrete path and exercise it with both ignored and tracked outputs.
+
+## 2026-11-29 - Exercise the exact archive crash and link cases
+
+Kind: SHORTCOMING. Facts: a STOP retry could assign a second completion timestamp after an archive append survived an interrupted active-state write, and the ledger reader did not share the writer&#x27;s parent-directory check. The previous linked-parent fixture could return without creating a link. Root cause: the earlier fix covered replay against a fully evicted record and checked the write path only. Layer missed: implementation and fixture reporting. Rule: simulate the completed append before state replacement, protect all readers and writers, and report an unavailable filesystem fixture as skipped.
+
+## 2026-11-29 - Cover every STOP pairing path in crash regressions
+
+Kind: SHORTCOMING. Facts: the initial crash fix only ran when the active record already had an agent ID. ID-less STOP and fallback ID assignment still bypassed complete recovery. Root cause: the fix followed the first failing example without tracing both alternate pairing paths. Layer missed: implementation and functional scenario selection. Rule: apply the repair before every completion write and exercise all supported ways to select a STOP candidate.
+
+## 2026-11-29 - Prefer STOP event identity to peer heuristics
+
+Kind: SHORTCOMING. Facts: the first ID-less STOP fix used the selected row&#x27;s tool-use ID and ignored the tool-use ID carried by the event. A later peer could therefore take a replayed STOP. Root cause: matching inferred the identity before looking at the strongest input. Layer missed: implementation and initial test fixture. Rule: resolve explicit event identities first and exercise a new same-session peer between deliveries.
+
+## 2026-11-29 - Reconcile report behavior when merging a stale branch
+
+Kind: SHORTCOMING. Facts: the approved branch predated 50 commits on main, and a direct merge conflicted in both logs, the generated reports, and tools/report.py. Root cause: the branch and main changed the report pipeline independently. Layer caught it: Git merge simulation. Rule: compare both parents, keep both log histories, retain the current report layout, and recheck the integrated staging behavior before approval.
+
+Kind: SHORTCOMING. Facts: the first merge candidate failed the report ownership race regression. Root cause: the conflict resolution retained two different ownership checks, with the preflight bypassing the common predicate. Layer caught it: the named functional run. Rule: keep shared ownership validation in both preflight and immediately before replacement, and retain the actual concurrent-creation fixture.
+
+Kind: SHORTCOMING. Facts: the write-time ownership check still left a concurrent creation window before replacement of an absent report. Root cause: exclusive temporary allocation did not make destination creation exclusive. Layer caught it: fresh internal code review. Rule: publish a new output with an atomic no-clobber operation and test a file appearing immediately after the final check.
+
+Kind: SHORTCOMING. Facts: separate existence and ownership checks let a disappeared output authorize replacement of a later unrelated file. Root cause: absence was conflated with owned output and a stale boolean selected the write path. Layer caught it: ChatGPT review of the integrated report. Rule: distinguish absent, owned, and unowned in the same final observation; always publish absent output without clobbering an existing path.
 </pre></main></body></html>

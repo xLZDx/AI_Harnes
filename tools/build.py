@@ -531,7 +531,7 @@ def build(python: str = "") -> int:
     return 0
 
 
-TOOL_FILES = ("ledger.py", "route.py", "report.py", "worktree_gc.py", "plan_ledger.py", "workflow_guard.py", "lessons.py",
+TOOL_FILES = ("ledger.py", "route.py", "report_documents.py", "report.py", "worktree_gc.py", "plan_ledger.py", "workflow_guard.py", "lessons.py",
               "ledger_sync.py", "plan_import_master_md.py", "plan_import_ledger_md.py")  # the last three: the pre-commit ledger sync (S24)
 LESSON_MODULES = ("_lessons.py", "_agentio.py", "secret_policy.py")  # harness/hooks/* -> <project>/.harness-tools/
 REPORT_ASSETS = ("report.css", "filter.js", "copy.js")  # harness/report/* -> <project>/.harness-tools/report/
@@ -564,6 +564,15 @@ def install_project(target: Path, force: bool = False) -> int:
         print(f"install stopped: {common / 'hooks'} has its own hooks; re-run with --force to switch to the harness hooks")
         return 1
     tools = main / ".harness-tools"
+    doc_tool = tools / "report_documents.py"
+    src_doc_tool = ROOT / "tools" / "report_documents.py"
+    if any(p.is_symlink() or getattr(p, "is_junction", lambda: False)()
+           for p in (doc_tool, tools, main)) or (doc_tool.exists() and not doc_tool.is_file()):
+        print(f"install stopped: unsafe report_documents.py destination {doc_tool}")
+        return 1
+    if doc_tool.exists() and doc_tool.read_bytes() != src_doc_tool.read_bytes():
+        print(f"install stopped: refusing to replace unowned report_documents.py {doc_tool}")
+        return 1
     (tools / "harness").mkdir(parents=True, exist_ok=True)
     for f in TOOL_FILES:
         shutil.copy2(ROOT / "tools" / f, tools / f)

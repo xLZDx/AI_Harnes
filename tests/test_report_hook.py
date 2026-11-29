@@ -531,15 +531,17 @@ def t_report_cli_reports_final_git_add_timeout_cleanly():
     real_run = REPORT_MODULE.subprocess.run
     stdout, stderr = io.StringIO(), io.StringIO()
 
-    def timeout_only_final_add(args, *positional, **kwargs):
+    def timeout_only_final_update_index(args, *positional, **kwargs):
         if isinstance(args, (list, tuple)) and len(args) > 1 and args[0] == "git" and args[1] == "-C":
-            if "add" in args:
+            if "update-index" in args and "--index-info" in args:
+                # The implementation prepares generated entries with Git against
+                # its captured alternate index before acquiring the real index lock.
                 lock_path.write_bytes(lock_bytes)
                 raise subprocess.TimeoutExpired(args, timeout=30)
         return real_run(args, *positional, **kwargs)
 
     old_cwd = Path.cwd()
-    REPORT_MODULE.subprocess.run = timeout_only_final_add
+    REPORT_MODULE.subprocess.run = timeout_only_final_update_index
     try:
         os.chdir(d)
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):

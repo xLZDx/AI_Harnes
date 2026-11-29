@@ -903,3 +903,75 @@ Verification: C:\Python314\python.exe -I tests/test_install_claude.py — exit 0
 Review: code-reviewer, silent-failure-hunter, python-reviewer, and reliability-reviewer reported no confirmed findings on the exact code/test patch.
 GPT-PM pre-commit approval: request d3a78d0a-62ca-4f2b-97bd-0c8b94fd1ca6; reply 2ccc8ae2-c7dc-415b-9c04-56a9d0345b31; APPROVE for code/test patch SHA-256 3a89530798b6de33a91d666e83f19e898e211f741025bb31479b168dd9fe5c48. This approval authorizes a local commit only. Push requires a separate APPROVE bound to the resulting exact commit HEAD and ledger recording; this commit has not been pushed.
 Documents were excluded from GPT-PM review. No CI, full suite, lint, typecheck, or verify script was run.
+
+
+### Shared document catalog for every program report
+
+Keep master plan, TDD, architecture, decision log, retrospectives and supporting documents
+in a single project catalog. The report and its generated Markdown copies share navigation.
+The Harness installer ships the renderer and reads project paths from .harness/report-documents.json.
+Missing sources remain visible. Hook generation only embeds tracked Markdown without unstaged edits.
+
+
+### Honor operator pause in Stop hooks
+
+The three continuation hooks use the latest explicit operator stop, pause or resume command from the session transcript. Injected hook prompts, assistant messages and command mentions do not control the session. The pause affects automatic continuation at Stop only. Ledger state and hook registration are independent. Replayed five transcript cases in both installed clients.
+
+
+### PM Bridge project binding correction (2026-11-29)
+
+The first S41 exact-head review request used the duplicate alias `harness_v2-149a77`, which pointed to the old S40 scratch worktree rather than `D:\Repo\Harness_v2`; its reply did not correlate with this repository's ledger. Recovered the exact-head APPROVE under canonical project key `harness_v2` after checking the local worktree and origin. Future requests must verify the project ID, repository root, and origin before sending.
+
+- 2026-11-26 global agent-evidence retention: agent_visibility.save now writes evicted records to agents/history.jsonl before capping active.json; on archive I/O failure it keeps the oversized live list. Canonical tools/ledger.py and all discovered D:/Repo/* ledger copies now read active plus archive and deduplicate retry duplicates. The installed Codex and Claude copies were refreshed from harness/hooks/agent_visibility.py. No historical reviewer result was reconstructed from status text or inferred from incomplete logs.
+
+- 2026-11-26 evidence-store errors: the writer now distinguishes a missing first-run active file from malformed/unreadable state and never resets corruption to an empty registry. Ledger readers report unreadable or malformed active/history data explicitly instead of treating it as no reviewer run.
+
+## 2026-11-26 - Skip blocked tasks in ledger next
+
+Decision: c_next must use the same blocked-task filter as the Stop task-left gate, and report the blocked count when no runnable task remains. This prevents the CLI from repeatedly selecting tasks the harness already marked blocked. The canonical source and installed agent-evidence ledger copies are updated together.
+
+### Publish the remaining Harness_v2 changes (2026-11-29)
+
+The existing s30-push-gate-branch carries this maintenance batch. No sprint or task was opened. The batch covers complete-message handling for Stop commands, agent-run evidence retention and validation, shared report navigation, Git index staging for generated reports, and installer support for the report renderer. It addresses stale lock takeover, malformed evidence acceptance, and selection of blocked tasks. Historical archive indexing and backfill were removed from the pending patch before commit.
+
+The functional tester reported exit 0 and "OK: 0 failing" for tests/test_harness_remaining_changes.py. No GPT approval had been received for this patch at commit preparation. The operator directed publication of the remaining changes and prohibited further Personal DC calls by Codex.
+
+### Resolve the remaining Harness_v2 review findings (2026-11-29)
+
+ChatGPT returned REVISE for 67b8c6e in request 5d285df4-080b-4591-9821-92f2e3db4377. Address the five findings in one patch: look for replayed identifiers in existing agent history before claiming a different run, preserve mutual exclusion with old lock clients, reject completion records that disagree on project or session, reject a redirected agents directory, and stage generated report bytes into the same Git index used to read their inputs. Untracked output covered by an ignore rule is rejected. The patch adds no archive migration, backfill, or new sprint.
+
+Mixed versions use the same legacy lock path: old writers reserve it as a file and new writers reserve it as a directory while holding an OS lock. Old code cannot remove the directory via its stale-file unlink. A new writer can recover a directory left by another crashed new writer once it obtains the OS lock. A remaining legacy file is treated as potentially live. Its age alone cannot justify taking ownership.
+
+The internal reviewer flagged a persistent empty lock file from the first local candidate. The installed Claude and Codex hooks, the installed project ledger, and origin/main all use exclusive legacy file creation. The first candidate was never published or installed in this checkout. Automatic deletion of a regular old lock would be unsafe because an older process creates the file before writing its PID.
+
+The functional run caught a Git compatibility error in the ignore check: the installed Git rejects literal pathspec syntax for check-ignore. The check now passes the concrete repository-relative path with a ./ prefix and retains the staging boundary.
+
+The functional-test reviewer ran C:\Python314\python.exe -I tests/test_harness_remaining_changes.py on the completed patch. The command exited 0, with 48 PASS lines and "OK: 0 failing".
+
+### Recover archived completions and fence evidence reads (2026-11-29)
+
+ChatGPT request ce4fcc6a-5c83-4b9f-a096-557235e6d6bc closed the mixed-lock, ownership and Git index findings for 4b7b57d. Two archive cases remained. A retry must keep a completed archive record's original STOP timestamp when the prior active-state replacement did not finish. The ledger must reject a linked agents directory before reading either evidence source. The targeted regressions cover both paths. No migration, index or backfill is part of this patch.
+
+The functional-test reviewer reran C:\Python314\python.exe -I tests/test_harness_remaining_changes.py: exit 0, 49 passes, "OK: 0 failing, 0 skipped". The Windows junction was created and exercised, and the interrupted archive regression preserved the original completion and history bytes. An independent code reviewer found no blocking defects in these two fixes.
+
+### Apply the STOP retry guard to every pairing path (2026-11-29)
+
+ChatGPT request 961d2dcf-6516-4f20-8363-e5f86d143c05 closed the linked-parent reader finding and identified two remaining STOP variants in 5a0a15e. The retry guard must also use an existing tool-use identity for an ID-less event and repair a stale active row from before a fallback assigned its agent ID. The same archived completion remains authoritative across all three pairing paths.
+
+Independent code review found no blockers. The authorized functional-test reviewer ran C:\Python314\python.exe -I tests/test_harness_remaining_changes.py: exit 0, 49 passes and "OK: 0 failing, 0 skipped". Four STOP crash variants preserved the original timestamp and archive bytes, each with exactly one ledger completion and an untouched peer.
+
+### Honor the tool-use identifier on STOP events (2026-11-29)
+
+ChatGPT request e24708dd-69ae-424f-96c6-5b515cc04eca confirmed the four crash recovery variants and identified one remaining replay case in 903e5d9. An explicit tool-use identifier must select the matching run before any heuristic. An event for an archived run cannot complete a different unfinished run that starts in the same role and session between retries. Conflicting explicit identities are refused.
+
+The internal reviewer found no blocking issue. The functional-test reviewer ran C:\Python314\python.exe -I tests/test_harness_remaining_changes.py: exit 0, 49 passes and "OK: 0 failing, 0 skipped". A repeated explicit STOP leaves a later same-session peer unfinished. With two active peers, the explicit tool identifier selects the intended run.
+
+### Integrate the published Harness_v2 branch with main (2026-11-29)
+
+The operator requested merging the published s30-push-gate-branch into main without creating a sprint. S35-T3 records this integration in the existing S35. The approved branch tip 7316560 and the current main tip 74729e2 had five conflicting files. Preserve both decision and lessons histories, retain main's generated report snapshots, and combine main's document catalog and report layout with the branch's index snapshot and staging safeguards. The merge result requires a new approval for the exact integrated tip because the previous approval covered 7316560.
+
+The first named functional run on 0125180 found one failure: the merged preflight used a separate inline ownership reader, so the approved regression's concurrent creation at the initial check reached the write-time check instead. Route both checks through the same ownership predicate and retain the second check before replacement. The user-owned sentinel must remain intact.
+
+A fresh internal reviewer identified a remaining missing-target race in b3f5cd9: a new user-owned output could appear between the last ownership check and replacement. Creating a new report now publishes the completed same-directory temporary file by linking it to the missing destination. If a concurrent creator already owns the path, creation fails and retains that file. Already-owned report updates retain their existing replacement path.
+
+ChatGPT request 023b6bd8-8336-4214-8864-b266e2fa3167 accepted the staged index integration and identified a stale existence observation in a226520. The writer now observes absence and marker ownership in one file-open/read operation. Only an owned result selects replacement. If the prior output has disappeared, the writer uses no-clobber publication, even if the path existed earlier. The targeted regression removes an existing owned output before the final observation and creates an unmanaged sentinel immediately after it.

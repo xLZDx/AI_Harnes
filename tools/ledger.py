@@ -9,12 +9,14 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import re
 import subprocess
 import sys
 import tempfile
 import time
+import stat
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -108,21 +110,31 @@ def locked():
     lock = ledger_path().with_suffix(".lock")
     lock.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + 30
+    fd = None
     while True:
         try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.write(fd, str(os.getpid()).encode())
-            os.close(fd)
+            fd = os.open(lock.with_name(lock.name + ".os"), os.O_CREAT | os.O_RDWR, 0o600)
+            if os.name == "nt":
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                lock.mkdir(mode=0o700)
+            except FileExistsError:
+                # A crashed upgraded writer can leave an empty directory. A legacy
+                # file may still have an owner. Never enter while that file exists.
+                if (lock.is_symlink() or getattr(lock, "is_junction", lambda: False)()
+                        or not lock.is_dir() or any(lock.iterdir())):
+                    raise
             break
-        except (FileExistsError, PermissionError):  # Windows: PermissionError while the holder deletes it
+        except OSError:
+            if fd is not None:
+                os.close(fd)
+                fd = None
             if time.monotonic() > deadline:
-                try:
-                    stale = time.time() - lock.stat().st_mtime > 120  # lock from a killed process
-                except FileNotFoundError:
-                    continue
-                if stale:
-                    lock.unlink(missing_ok=True)
-                    continue
                 raise SystemExit(f"ledger: lock {lock} held for more than 30 s")
             time.sleep(0.05)
     try:
@@ -130,12 +142,12 @@ def locked():
         yield d
         save(d)
     finally:
-        for attempt in range(20):
-            try:
-                lock.unlink(missing_ok=True)
-                break
-            except PermissionError:
-                time.sleep(0.05)
+        try:
+            # Legacy writers reserve this path with exclusive file creation and
+            # cannot delete a directory, even after their stale-file timeout.
+            lock.rmdir()
+        finally:
+            os.close(fd)
 
 
 def event(data: dict, kind: str, **kw) -> None:
@@ -309,12 +321,16 @@ def c_next(a, d):
     if not s:
         print("no open sprint")
         return
-    for t in s["tasks"]:
-        if t["state"] != "done":
-            print(json.dumps(t, indent=1, ensure_ascii=False))
-            return
-    print(f"all tasks of {s['id']} are done")
-
+    is_blocked = lambda t: isinstance(t.get("blocked"), dict) and t["blocked"].get("class") in ("OPERATOR", "EXTERNAL", "PROHIBITED") and isinstance(t["blocked"].get("cause"), str) and bool(t["blocked"]["cause"].strip())
+    pending = [t for t in s["tasks"] if t["state"] != "done" and not is_blocked(t)]
+    if pending:
+        print(json.dumps(pending[0], indent=1, ensure_ascii=False))
+        return
+    blocked = [t for t in s["tasks"] if t["state"] != "done" and is_blocked(t)]
+    if blocked:
+        print(f"ALL_TASKS_BLOCKED: no unblocked tasks in {s['id']} ({len(blocked)} blocked)")
+    else:
+        print(f"all tasks of {s['id']} are done")
 
 def c_start(a, d):
     _, t = find_task(d, a.id)
@@ -421,13 +437,110 @@ def _hook_state_base() -> Path:
 
 
 def _agents_state() -> list:
-    base = _hook_state_base()
+    """Read the active registry and its append-only eviction archive without hiding errors."""
+    trusted_root = _hook_state_base()
+    folder = trusted_root / "agents"
+    if folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
+        raise ValueError(f"{folder} is linked")
     try:
-        d = json.loads((base / "agents" / "active.json").read_text(encoding="utf-8"))
-        return d.get("agents", []) if isinstance(d, dict) else []
-    except (OSError, ValueError):
-        return []
+        root_resolved = trusted_root.resolve(strict=True)
+        folder_resolved = folder.resolve(strict=True)
+        if not folder_resolved.is_relative_to(root_resolved):
+            raise ValueError(f"{folder} resolves outside the configured hook state root")
+    except FileNotFoundError:
+        pass
+    entries = []
+    seen = {}
 
+    def add(entry, source):
+        if not isinstance(entry, dict):
+            raise ValueError(f"{source} contains a non-object agent entry")
+        identity = entry.get("tool_use_id") or entry.get("agent_id")
+        for field in ("project", "session", "tool_use_id", "agent_id"):
+            value = entry.get(field)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"{source} contains an invalid agent {field}")
+        for field in ("start", "stop"):
+            value = entry.get(field)
+            if value is None:
+                continue
+            try:
+                valid = type(value) in (int, float) and math.isfinite(value)
+            except OverflowError:
+                valid = False
+            if not valid:
+                raise ValueError(f"{source} contains an invalid agent {field}")
+        key = json.dumps(
+            ["identified", identity] if identity else
+            ["legacy", entry.get("type"), entry.get("project"), entry.get("session"), entry.get("start")],
+            ensure_ascii=False, sort_keys=True,
+        )
+        if key not in seen:
+            seen[key] = len(entries)
+            entries.append(entry)
+        else:
+            index = seen[key]
+            previous = entries[index]
+            for field in ("project", "session"):
+                old_value, new_value = previous.get(field), entry.get(field)
+                old_value, new_value = old_value or "", new_value or ""
+                same = (os.path.normcase(old_value) == os.path.normcase(new_value)
+                        if field == "project" else old_value == new_value)
+                if old_value and new_value and not same:
+                    raise ValueError(f"conflicting duplicate agent {field} in {source}")
+                # A completed record without its owner cannot lend its completion to
+                # a record bound to a project/session: its origin is unknowable.
+                if (old_value or new_value) and ((previous.get("stop") is not None and not old_value)
+                                                  or (entry.get("stop") is not None and not new_value)):
+                    raise ValueError(f"duplicate agent completion has no {field} in {source}")
+            if previous.get("stop") is not None and entry.get("stop") is not None and previous["stop"] != entry["stop"]:
+                raise ValueError(f"conflicting duplicate agent completion in {source}")
+            if previous.get("start") != entry.get("start") or previous.get("type") != entry.get("type"):
+                raise ValueError(f"conflicting duplicate agent identity in {source}")
+            merged = {**previous, **entry}
+            for field in ("project", "session"):
+                merged[field] = entry.get(field) or previous.get(field) or ""
+            if previous.get("stop") is not None or entry.get("stop") is not None:
+                merged["stop"] = previous.get("stop") if previous.get("stop") is not None else entry.get("stop")
+            entries[index] = merged
+
+    active_path = folder / "active.json"
+    missing = object()
+    try:
+        active = json.loads(active_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        active = missing
+    if active is not missing:
+        if not isinstance(active, dict) or not isinstance(active.get("agents"), list):
+            raise ValueError(f"{active_path} has an invalid shape")
+        for entry in active["agents"]:
+            add(entry, str(active_path))
+
+    history_path = folder / "history.jsonl"
+    try:
+        if history_path.is_symlink() or getattr(history_path, "is_junction", lambda: False)():
+            raise ValueError(f"{history_path} is linked")
+        info = history_path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{history_path} is not a regular file")
+        fd = os.open(history_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise ValueError(f"{history_path} is not a regular file")
+        archive = os.fdopen(fd, "rb")
+    except FileNotFoundError:
+        archive = None
+    if archive is not None:
+        with archive:
+            for line_number, line in enumerate(archive, start=1):
+                if not line.endswith(b"\n"):
+                    break  # an append in progress is still present in active.json until the archive is complete
+                try:
+                    entry = json.loads(line)
+                except ValueError as exc:
+                    raise ValueError(f"{history_path} line {line_number} is malformed") from exc
+                add(entry, f"{history_path}:{line_number}")
+    return entries
 
 def is_test_path(f: str) -> bool:
     f = f.replace("\\", "/").lower()
@@ -455,14 +568,24 @@ def require_agent_run(role: str, task_commit: str, what: str) -> None:
     except (GitError, ValueError, ImportError):
         sys.exit(f"ledger: cannot read the time of commit {task_commit[:12]}")
     here = os.path.normcase(str(main_root().resolve()))
+    try:
+        agent_entries = _agents_state()
+    except (OSError, ValueError) as exc:
+        sys.exit(f"ledger: cannot read agent evidence: {exc}")
     runs = []
-    for e in _agents_state():
+    for e in agent_entries:
         try:
-            if (isinstance(e, dict) and str(e.get("type", "")).lower() == role.lower() and e.get("stop")
-                    and float(e.get("start", 0)) >= since - 5
+            if not isinstance(e, dict):
+                continue
+            start, stop = e.get("start"), e.get("stop")
+            if (isinstance(start, (int, float)) and not isinstance(start, bool)
+                    and isinstance(stop, (int, float)) and not isinstance(stop, bool)
+                    and math.isfinite(start) and math.isfinite(stop)
+                    and stop >= start and str(e.get("type", "")).lower() == role.lower()
+                    and start >= since - 5
                     and os.path.normcase(str(e.get("project") or "")) == here):  # a run in another project does not count
                 runs.append(e)
-        except (TypeError, ValueError):
+        except (OverflowError, TypeError, ValueError):
             continue
     if not runs:
         sys.exit(f"ledger: no finished {role} agent run after commit {task_commit[:12]} is recorded; {what} needs one "

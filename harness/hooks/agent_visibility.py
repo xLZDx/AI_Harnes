@@ -7,15 +7,18 @@ Contract (GPT-PM plan rounds 4-5):
     not even truncated, in the UI, the state file or the metrics.
   * States by proof level: START_OBSERVED (start seen, younger than UNKNOWN_AFTER_S), STATUS_UNKNOWN (no STOP for longer),
     FINISHED_CONFIRMED (STOP seen), ACTIVE_CONFIRMED (a later event of that agent was recorded in `activity`, younger than
-    UNKNOWN_AFTER_S). Entries are never deleted by age; only a STOP finishes one. The list is capped to the newest 60 entries.
+    UNKNOWN_AFTER_S). Only a STOP finishes a run. Completed evictions are kept in history.jsonl; unfinished runs stay live
+    up to MAX_ACTIVE_ENTRIES, after which a new start is reported as unrecorded rather than growing state without bound.
   * Claude shows hook output with {"systemMessage": ...}. Codex has no such field: the line goes to stderr, which is NOT
     claimed to be visible to the user.
-  * Any error prints nothing and exits 0: this hook only prints.
+  * The hook never blocks agent execution; persistence errors are reported in its START/STOP output.
 Used two ways: imported by agent_model_gate.py (announce_start after an allowed spawn) and run as a SubagentStop hook.
 """
 from __future__ import annotations
 
 import json
+import math
+import stat
 import re
 import os
 import sys
@@ -26,7 +29,94 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 UNKNOWN_AFTER_S = 600
 STALE_AFTER_S = 24 * 3600  # S28: an unfinished entry silent for a day is a dead run; archived by the next START
-CAP = 400  # shared by every project on the machine; ledger.py looks runs up here, so keep enough history
+CAP = 400  # completed entries stay bounded; unfinished runs remain live until stopped or stale-archived
+MAX_ACTIVE_ENTRIES = 2048  # hard bound for active.json and the lock-held read/write size
+
+
+def _check_agent_directories(path: Path) -> None:
+    """Reject a redirected agents directory beneath the configured state root."""
+    directory = path.parent
+    if directory.is_symlink() or getattr(directory, "is_junction", lambda: False)():
+        raise OSError(f"unsafe agent archive directory: {directory}")
+    try:
+        if not stat.S_ISDIR(directory.lstat().st_mode):
+            raise OSError(f"unsafe agent archive directory: {directory}")
+    except FileNotFoundError:
+        pass
+
+
+def _reject_link_or_nonfile(path: Path) -> None:
+    """Check the archive leaf and its state-directory chain, below the configured state root."""
+    path = Path(path)
+    _check_agent_directories(path)
+    if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+        raise OSError(f"unsafe agent archive destination: {path}")
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
+        raise OSError(f"unsafe agent archive destination: {path}")
+
+
+def _legacy_run_key(entry: dict) -> tuple:
+    return tuple(entry.get(key) for key in ("type", "project", "session", "start"))
+
+
+def _history_find(agent_id: str = "", tool_use_id: str = "", *,
+                  legacy_key: tuple | None = None) -> tuple[dict | None, bool]:
+    """Find a matching archived identity, validating the archive while the lock is held."""
+    path = _state_file().with_name("history.jsonl")
+    found = None
+    try:
+        _reject_link_or_nonfile(path)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return None, False
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    # A process can die mid-append. An incomplete final record cannot
+                    # establish an ID, while complete records remain usable.
+                    break
+                try:
+                    row = json.loads(line.decode("utf-8"))
+                except (ValueError, UnicodeError):
+                    return None, False
+                start = row.get("start") if isinstance(row, dict) else None
+                stop = row.get("stop") if isinstance(row, dict) else None
+                try:
+                    valid_times = (type(start) in (int, float) and math.isfinite(start)
+                                   and (stop is None or (type(stop) in (int, float)
+                                                        and math.isfinite(stop) and stop >= start)))
+                except OverflowError:
+                    valid_times = False
+                if not isinstance(row, dict) or not isinstance(row.get("type"), str) or not valid_times:
+                    return None, False
+                archived_aid, archived_tuid = row.get("agent_id"), row.get("tool_use_id")
+                if any(value is not None and not isinstance(value, str) for value in (archived_aid, archived_tuid)):
+                    return None, False
+                matches = ((agent_id and archived_aid == agent_id) or (tool_use_id and archived_tuid == tool_use_id)
+                           or (legacy_key is not None and not (archived_aid or archived_tuid)
+                               and _legacy_run_key(row) == legacy_key))
+                if matches:
+                    if found is not None and (_legacy_run_key(found) != _legacy_run_key(row)
+                            or any(found.get(key) and row.get(key) and found[key] != row[key]
+                                   for key in ("agent_id", "tool_use_id"))
+                            or (found.get("stop") is not None and stop is not None and found["stop"] != stop)):
+                        return None, False
+                    if found is None or stop is not None:
+                        found = row
+            return found, True
+    except FileNotFoundError:
+        return None, True
+    except (OSError, UnicodeError):
+        return None, False
+
+
+def _history_contains(agent_id: str, tool_use_id: str = "") -> tuple[bool, bool]:
+    found, valid = _history_find(agent_id, tool_use_id)
+    return found is not None, valid
 
 
 def _state_file() -> Path:
@@ -36,23 +126,89 @@ def _state_file() -> Path:
 
 def load() -> dict:
     try:
-        d = json.loads(_state_file().read_text(encoding="utf-8"))
-        return d if isinstance(d, dict) and isinstance(d.get("agents"), list) else {"agents": []}
-    except Exception:
+        raw = _state_file().read_text(encoding="utf-8")
+    except FileNotFoundError:
         return {"agents": []}
-
+    data = json.loads(raw)
+    if not isinstance(data, dict) or not isinstance(data.get("agents"), list):
+        raise ValueError("active agent state has an invalid shape")
+    return data
 
 def save(d: dict) -> None:
     import _agentio
-    d["agents"] = d["agents"][-CAP:]
-    _agentio.atomic_write_text(_state_file(), json.dumps(d))
+
+    agents = d.get("agents")
+    if not isinstance(agents, list):
+        raise ValueError("agent state has no agents list")
+    if any(not isinstance(entry, dict) for entry in agents):
+        raise ValueError("agent state contains a non-object entry")
+    over_cap = agents[:-CAP]
+    unfinished = [entry for entry in over_cap if not entry.get("stop")]
+    evicted = [entry for entry in over_cap if entry.get("stop")]
+    reduced = unfinished + agents[-CAP:]
+    # Check the post-eviction size before touching history.jsonl. A rejected
+    # oversized state must leave both files unchanged so retries cannot append
+    # the same completed evidence repeatedly. Legacy oversized unfinished
+    # state is deliberately retained for STOP/stale recovery, not discarded.
+    if len(reduced) > MAX_ACTIVE_ENTRIES:
+        raise ValueError(f"active agent state exceeds {MAX_ACTIVE_ENTRIES} entries")
+    if evicted:
+        # Archive before shrinking the live file. If the archive is unavailable, keep
+        # the oversized live list so a later retry cannot lose review evidence.
+        archive = _state_file().with_name("history.jsonl")
+        payload = "".join(
+            json.dumps({**entry, "archived": entry.get("stop")}, ensure_ascii=False) + "\n"
+            for entry in evicted
+        ).encode("utf-8")
+        archived = False
+        if payload:
+            try:
+                flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+                _reject_link_or_nonfile(archive)
+                fd = os.open(archive, flags, 0o600)
+                with os.fdopen(fd, "r+b") as fh:
+                    if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                        raise OSError("agent history is not a regular file")
+                    fh.seek(0, 2)
+                    end = fh.tell()
+                    if end:
+                        fh.seek(-1, 2)
+                        if fh.read(1) != b"\n":
+                            fh.seek(0)
+                            data = fh.read()
+                            fh.seek(data.rfind(b"\n") + 1)
+                            fh.truncate()
+                    fh.seek(0, 2)
+                    end = fh.tell()
+                    already_appended = False
+                    if end >= len(payload):
+                        fh.seek(end - len(payload))
+                        already_appended = fh.read(len(payload)) == payload
+                    if not already_appended:
+                        fh.seek(0, 2)
+                        written = fh.write(payload)
+                        if written != len(payload):
+                            raise OSError("short write while archiving agent evidence")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                    end = fh.tell()
+                archived = True
+            except OSError:
+                pass
+        if archived:
+            d["agents"] = reduced
+        elif len(agents) > MAX_ACTIVE_ENTRIES:
+            raise ValueError(f"active agent state exceeds {MAX_ACTIVE_ENTRIES} entries")
+    _agentio.atomic_write_text(_state_file(), json.dumps(d, ensure_ascii=False))
 
 
 def mutate(fn) -> bool:
     """load -> fn(d) -> save under one cross-process lock (parallel SubagentStop hooks and spawns would lose updates otherwise).
     fn returns False when it changed nothing. False result = lock timeout or nothing to save."""
     import _agentio
-    with _agentio.file_lock(_state_file(), wait=1.0, stale=10.0) as got:
+    state = _state_file()
+    _check_agent_directories(state)
+    with _agentio.file_lock(state, wait=1.0, stale=30.0) as got:
         if not got:
             return False
         d = load()
@@ -255,7 +411,13 @@ def _archive_stale(d: dict, now: float) -> None:
                and now - max(float(e.get("start") or 0), float(e.get("activity") or 0)) > STALE_AFTER_S]
         if not old:
             return
-        with open(_state_file().with_name("stale.jsonl"), "a", encoding="utf-8") as f:
+        path = _state_file().with_name("stale.jsonl")
+        _reject_link_or_nonfile(path)
+        fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise OSError("stale agent archive is not a regular file")
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
             for e in old:
                 f.write(json.dumps({**e, "archived": now}, ensure_ascii=False) + "\n")
         d["agents"] = [e for e in d["agents"] if e not in old]
@@ -304,6 +466,15 @@ def announce_start(data: dict, client: str, model: str = "", effort: str = "", s
                             e["project"] = entry["project"]
                             return True
                         return False
+            if aid or tuid:
+                archived, history_ok = _history_contains(aid, tuid)
+                if not history_ok:
+                    res["dup"] = True
+                    res["history_bad"] = True
+                    return False
+                if archived:
+                    res["dup"] = True
+                    return False
             for e in reversed(d["agents"]):  # newest first: a fresh start never claims a dead run's older entry
                 if e.get("stop") or e.get("type") != name:
                     continue
@@ -330,6 +501,8 @@ def announce_start(data: dict, client: str, model: str = "", effort: str = "", s
             return
         if not res["ran"]:
             _emit(f"[agent START] {name} | START not recorded: the state is busy", client)
+        elif res.get("history_bad"):
+            _emit(f"[agent START] {name} | START not recorded: agent history is invalid", client)
         elif not res["dup"]:
             # role named explicitly: the Agent description may not say which role runs
             _emit(f"[agent START] {name} | role {name} | model {model} | effort {effort} | task {task}", client)
@@ -369,6 +542,7 @@ def announce_stop(data: dict, client: str) -> None:
         res = {"secs": 0, "hit": False, "ran": False, "dup": False}
 
         aid = str(data.get("agent_id") or "")[:64]
+        tuid = str(data.get("tool_use_id") or "")[:64]
 
         def finish(e: dict) -> bool:
             e["stop"] = time.time()
@@ -377,7 +551,85 @@ def announce_stop(data: dict, client: str) -> None:
 
         def apply(d: dict):
             res["ran"] = True  # the state lock was taken (mutate also returns False when apply changed nothing)
+            session = str(data.get("session_id") or "")[:64]
+
+            def same_run(active: dict, archived: dict) -> bool:
+                if ((active.get("type"), active.get("start"), active.get("project") or "", active.get("session") or "")
+                        != (archived.get("type"), archived.get("start"), archived.get("project") or "", archived.get("session") or "")):
+                    return False
+                for key in ("agent_id", "tool_use_id"):
+                    if active.get(key) and archived.get(key) and active[key] != archived[key]:
+                        return False
+                return True
+
+            def reconcile(active: dict, archived: dict | None) -> bool | None:
+                """Return True when the archived completion replaces this active copy."""
+                if archived is None or archived.get("stop") is None:
+                    return None
+                if not same_run(active, archived) or (active.get("stop") is not None
+                                                       and active.get("stop") != archived.get("stop")):
+                    res["history_bad"] = True
+                    return False
+                d["agents"] = [entry for entry in d["agents"] if entry is not active]
+                res["dup"] = True
+                return True
+
+            if tuid:
+                # This event names its run. Never fall back to a role/session peer.
+                archived, history_ok = _history_find(aid, tuid)
+                if not history_ok or (archived is not None and (
+                        archived.get("tool_use_id") not in (None, "", tuid)
+                        or (aid and archived.get("agent_id") not in (None, "", aid)))):
+                    res["history_bad"] = True
+                    return False
+                matches = [e for e in d["agents"] if e.get("tool_use_id") == tuid
+                           or (aid and e.get("agent_id") == aid)]
+                if len(matches) != 1:
+                    res["dup"] = not matches and archived is not None
+                    res["ambiguous"] = len(matches) if len(matches) > 1 else 0
+                    return False
+                candidate = matches[0]
+                if (candidate.get("tool_use_id") not in (None, "", tuid)
+                        or (aid and candidate.get("agent_id") not in (None, "", aid))
+                        or (session and candidate.get("session") not in (None, "", session))
+                        or (data.get("agent_type") and candidate.get("type") != name)):
+                    res["history_bad"] = True
+                    return False
+                reconciled = reconcile(candidate, archived)
+                if reconciled is not None:
+                    return reconciled
+                if candidate.get("stop"):
+                    res["dup"] = True
+                    return False
+                if aid:
+                    candidate["agent_id"] = aid
+                return finish(candidate)
+
             if aid:
+                archived_run, history_ok = _history_find(aid)
+                if not history_ok:
+                    res["history_bad"] = True
+                    return False
+                if archived_run is not None and archived_run.get("stop") is not None:
+                    archived_tuid = archived_run.get("tool_use_id") or ""
+                    same = [e for e in d["agents"] if e.get("agent_id") == aid or
+                            (archived_tuid and e.get("tool_use_id") == archived_tuid)]
+                    # Legacy rows without either identity can be reconciled only by
+                    # the ledger's legacy key: type, project, session and start.
+                    if not same and not archived_tuid:
+                        same = [e for e in d["agents"] if not e.get("agent_id") and not e.get("tool_use_id")
+                                and _legacy_run_key(e) == _legacy_run_key(archived_run)]
+                    if len(same) == 1:
+                        return reconcile(same[0], archived_run)
+                    if same:
+                        res["history_bad"] = True
+                        return False
+                    res["dup"] = True
+                    return False
+                if archived_run is not None and not any(e.get("agent_id") == aid for e in d["agents"]):
+                    # A known archived ID cannot borrow another unclaimed start.
+                    res["dup"] = True
+                    return False
                 # a stop that names its agent finishes that agent's entry; a duplicate stop finishes nothing. It never
                 # falls back to an entry a SubagentStart already reported (a run killed by an app restart would
                 # otherwise take a later run's stop and the ledger would credit a run that never finished).
@@ -386,6 +638,13 @@ def announce_stop(data: dict, client: str) -> None:
                         if e.get("stop"):
                             res["dup"] = True
                             return False
+                        archived, valid = _history_find(e.get("agent_id") or "", e.get("tool_use_id") or "")
+                        if not valid:
+                            res["history_bad"] = True
+                            return False
+                        reconciled = reconcile(e, archived)
+                        if reconciled is not None:
+                            return reconciled
                         return finish(e)
                 # the id was never recorded (SubagentStart not delivered): only an entry that came from PreToolUse
                 # alone, carries no id and has the same type and session can be this run; newest first
@@ -395,8 +654,18 @@ def announce_stop(data: dict, client: str) -> None:
                            and "start" not in e.get("sources", ["pre"])
                            and (not data.get("session_id") or e.get("session") in ("", str(data.get("session_id"))[:64])))]
                 if len(pre) == 1 and time.time() - pre[0].get("start", 0) < UNKNOWN_AFTER_S:  # old dead entry: nothing
-                    pre[0]["agent_id"] = aid
-                    return finish(pre[0])
+                    candidate = pre[0]
+                    tool_id = candidate.get("tool_use_id") or ""
+                    archived, valid = _history_find(aid, tool_id,
+                                                    legacy_key=None if tool_id else _legacy_run_key(candidate))
+                    if not valid:
+                        res["history_bad"] = True
+                        return False
+                    reconciled = reconcile(candidate, archived)
+                    if reconciled is not None:
+                        return reconciled
+                    candidate["agent_id"] = aid
+                    return finish(candidate)
                 if len(pre) > 1:
                     res["ambiguous"] = len(pre)
                     res["unrecorded"] = True
@@ -410,9 +679,19 @@ def announce_stop(data: dict, client: str) -> None:
             # dead id-less one must not let the dead one take this stop), and an id-bearing entry is never finished by
             # an id-less stop: only a single id-less candidate is finished
             cands = [e for e in d["agents"] if e.get("type") == name and not e.get("stop")
-                     and (not data.get("session_id") or e.get("session") in ("", str(data.get("session_id"))[:64]))]
+                     and (not session or e.get("session") in ("", session))]
             if len(cands) == 1 and not cands[0].get("agent_id"):
-                return finish(cands[0])
+                candidate = cands[0]
+                tool_id = candidate.get("tool_use_id") or ""
+                archived, valid = _history_find(tool_use_id=tool_id,
+                                                legacy_key=None if tool_id else _legacy_run_key(candidate))
+                if not valid:
+                    res["history_bad"] = True
+                    return False
+                reconciled = reconcile(candidate, archived)
+                if reconciled is not None:
+                    return reconciled
+                return finish(candidate)
             res["ambiguous"] = len(cands)
             return False
         try:
@@ -430,6 +709,8 @@ def announce_stop(data: dict, client: str) -> None:
             _emit(f"[agent STOP] {name} | duplicate stop ignored", client)
         elif res.get("too_old"):
             _emit(f"[agent STOP] {name} | not paired: the only unrecorded {name} start was too old to pair", client)
+        elif res.get("history_bad"):
+            _emit(f"[agent STOP] {name} | stop was not recorded: agent history is invalid", client)
         else:
             _emit(f"[agent STOP] {name} | {secs} s" + ("" if hit else " | start was not observed"), client)
         if hit:

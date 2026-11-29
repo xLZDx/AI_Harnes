@@ -9,6 +9,37 @@ description: Use when the operator says "дай репорт"/"give me a report"
 
 - The report is built by `python .harness-tools/report.py` from `.harness/ledger.json` and git; never hand-write the HTML. Read the ledger and git for every number.
 - GLOBAL TEMPLATE (operator order 2026-11-11): every project's program report has exactly the format of the operator's template (frozen private copy: the file named by `REPORT_TEMPLATE_FILE` in `~/.harness-hooks/config.json`; `tools/report.py` already renders it): hero with metric tiles, provenance bar with copy button, program bar with formula, per-sprint rows with duration and code/docs/tests/other shares, full active-sprint table, all tasks with criteria and filter, formulas and limits, commit update log. Russian page only, written to `reports/<PROJECT>_PROGRAM_STATUS_LIVE.ru.html`. Never produce another layout, and never copy the private template into a public repo.
+
+- Every program report and each generated document copy must link to the same project document catalog: master plan, TDD, architecture, decision log, retrospectives, and supporting documents. Configure project paths in .harness/report-documents.json. Keep missing mandatory sources visible. Generate browsable Markdown copies from their sources and preserve direct source links.
+
+## Project document catalog
+
+Maintain one .harness/report-documents.json per project when standard source paths do
+not cover its current documents. Use paths relative to the project root. List all
+current supporting documents, including active design records and review packages.
+Add new retrospectives as they are written. Keep a required category visible even
+when its source is still missing.
+
+Example manifest:
+
+~~~json
+{
+  "master_plan": ["PROJECT_PLAN.md"],
+  "tdd": ["docs/TDD.md"],
+  "architecture": ["docs/ARCHITECTURE.md"],
+  "decisions": ["core/DECISION_LOG.md"],
+  "retrospectives": ["core/RETROSPECTIVE.md"],
+  "support": ["README.md", "core/LESSONS_LOG.md"]
+}
+~~~
+
+The standard report entry point creates HTML copies in a sibling directory named
+after the report with the suffix .docs. Each copy has the same catalog, a link to
+the report and a direct link to its source. Python Markdown adds styled headings,
+tables and links. The renderer can still produce a readable plain-text HTML copy
+when that dependency is absent.
+
+
 - The pre-commit git hook regenerates this file and stages it into every commit (no check, no review, it never blocks a commit). On request run `python .harness-tools/report.py` the same way. The older golden pair and the English-file instructions below are superseded by this rule.
 - Hooks, `report_conform.py` and `project_plan.py` from the old setup are not part of this harness; use only `.harness-tools/report.py`.
 
