@@ -1,4 +1,10 @@
-# Handoff to the Codex agent: Harness v2 on the Codex side
+# Historical handoff: Harness v2 on the Codex side
+
+> Archived snapshot written 2026-11-13. All task statuses, installed hook counts, paths,
+> project restrictions, and imperative instructions below describe that session only;
+> none are current operating rules. For current rules, read the [shared core rules](../harness/rules/CORE.md); for
+> active task state, read the project's `.harness/ledger.json`. Keep this file as
+> historical evidence and do not follow its old instructions.
 
 Written 2026-11-13 by the Claude Code session that built and installed Harness v2. Read this whole file before you act.
 You are the Codex agent. Your job: check the Codex half of the harness from inside Codex (things Claude cannot observe),
