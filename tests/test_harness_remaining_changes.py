@@ -357,6 +357,88 @@ def test_ledger_reads_history_and_active_deduplicating_same_agent():
         ledger._hook_state_base = old_base
 
 
+def test_archived_completion_deduplicates_by_owner_without_completing_same_role_session_peer():
+    root = _tmp("archive_owner_dedup")
+    folder = root / "agents"
+    folder.mkdir()
+    old_base = ledger._hook_state_base
+    ledger._hook_state_base = lambda: root
+    common = {"type": "functional-test-reviewer", "project": str(root), "session": "same-session"}
+    completed = {**common, "tool_use_id": "tool-A", "agent_id": "agent-A", "start": 996, "stop": 1002}
+    duplicate = {**completed, "archived": 1003}
+    unfinished_peer = {**common, "tool_use_id": "tool-B", "agent_id": "agent-B", "start": 997}
+    (folder / "active.json").write_text(json.dumps({"agents": [duplicate, unfinished_peer]}), encoding="utf-8")
+    (folder / "history.jsonl").write_text(json.dumps(completed) + "\n", encoding="utf-8")
+    try:
+        rows = ledger._agents_state()
+        assert len(rows) == 2, rows
+        by_tool = {row["tool_use_id"]: row for row in rows}
+        assert by_tool["tool-A"].get("stop") == 1002, by_tool
+        assert by_tool["tool-B"].get("stop") is None, by_tool
+    finally:
+        ledger._hook_state_base = old_base
+
+
+def test_archived_start_and_stop_ids_do_not_claim_an_unfinished_peer():
+    root = _tmp("archived_start_stop_id")
+    folder = _install_agent_state(root)
+    old_state_file, old_cap = agent_visibility._state_file, agent_visibility.CAP
+    agent_visibility._state_file = lambda: folder / "active.json"
+    agent_visibility.CAP = 10
+    archived_a = {"type": "functional-test-reviewer", "project": str(root), "session": "session-A",
+                  "tool_use_id": "tool-A", "agent_id": "agent-A", "start": time.time() - 10,
+                  "stop": time.time() - 5}
+    active_b = {"type": archived_a["type"], "project": str(root), "session": "session-A",
+                "tool_use_id": "tool-B", "agent_id": "agent-B", "start": time.time() - 1}
+    (folder / "active.json").write_text(json.dumps({"agents": [active_b]}), encoding="utf-8")
+    (folder / "history.jsonl").write_text(json.dumps({**archived_a, "archived": archived_a["stop"]}) + "\n",
+                                            encoding="utf-8")
+    try:
+        start_payload = {"cwd": str(root), "session_id": "session-A", "tool_use_id": "tool-A",
+                         "tool_input": {"subagent_type": archived_a["type"]}}
+        agent_visibility.announce_start(start_payload, "codex", agent_id="agent-A")
+        agent_visibility.announce_stop({"agent_type": archived_a["type"], "agent_id": "agent-A"}, "codex")
+        active = json.loads((folder / "active.json").read_text(encoding="utf-8"))["agents"]
+        assert len(active) == 1 and active[0]["tool_use_id"] == "tool-B", active
+        assert active[0].get("stop") is None, "archived A's STOP completed unfinished B"
+        history = [json.loads(line) for line in (folder / "history.jsonl").read_text(encoding="utf-8").splitlines()]
+        assert len(history) == 1 and history[0]["agent_id"] == "agent-A", history
+    finally:
+        agent_visibility._state_file, agent_visibility.CAP = old_state_file, old_cap
+
+
+def test_agent_evidence_accepts_fresh_run_and_rejects_cross_owner_duplicate_borrowing():
+    root = _tmp("evidence_owner")
+    folder = root / "agents"
+    folder.mkdir()
+    old_base, old_root = ledger._hook_state_base, ledger.main_root
+    old_git, old_docs = ledger.git, ledger._docs_or_tests_only
+    ledger._hook_state_base = lambda: root
+    ledger.main_root = lambda: root
+    ledger.git = lambda *args, **kwargs: "1000"
+    ledger._docs_or_tests_only = lambda _sha: False
+    fresh = {"type": "functional-test-reviewer", "project": str(root), "session": "session-A",
+             "tool_use_id": "tool-A", "agent_id": "agent-A", "start": 995, "stop": 1005}
+    (folder / "active.json").write_text(json.dumps({"agents": [fresh]}), encoding="utf-8")
+    (folder / "history.jsonl").write_text("", encoding="utf-8")
+    try:
+        ledger.require_agent_run("functional-test-reviewer", "commit", "verification")
+
+        for conflicting in ({**fresh, "project": str(root) + "-other"},
+                            {**fresh, "session": "session-B"}):
+            (folder / "active.json").write_text(json.dumps({"agents": [fresh]}), encoding="utf-8")
+            (folder / "history.jsonl").write_text(json.dumps(conflicting) + "\n", encoding="utf-8")
+            try:
+                ledger.require_agent_run("functional-test-reviewer", "commit", "verification")
+            except (SystemExit, ValueError):
+                pass
+            else:
+                raise AssertionError(f"duplicate completion borrowed across owner boundary: {conflicting!r}")
+    finally:
+        ledger._hook_state_base, ledger.main_root = old_base, old_root
+        ledger.git, ledger._docs_or_tests_only = old_git, old_docs
+
+
 def test_ledger_fails_closed_on_malformed_history():
     root = _tmp("bad_history")
     folder = root / "agents"
@@ -476,6 +558,31 @@ def test_ledger_rejects_history_symlink_without_changing_outside_sentinel():
         ledger._hook_state_base = old_base
 
 
+def test_ledger_rejects_symlinked_archive_parent_without_changing_sentinel():
+    root, outside = _tmp("archive_parent_link_root"), _tmp("archive_parent_link_outside")
+    outside.mkdir(exist_ok=True)
+    sentinel = outside / "history.jsonl"
+    sentinel.write_text(json.dumps(_agent_entry(99)) + "\n", encoding="utf-8")
+    agents = root / "agents"
+    try:
+        agents.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        return
+    old_base = ledger._hook_state_base
+    ledger._hook_state_base = lambda: root
+    before = sentinel.read_bytes()
+    try:
+        try:
+            ledger._agents_state()
+        except (OSError, ValueError):
+            pass
+        else:
+            raise AssertionError("ledger accepted an archive through a linked parent directory")
+        assert sentinel.read_bytes() == before, "linked archive parent access changed the outside sentinel"
+    finally:
+        ledger._hook_state_base = old_base
+
+
 def test_shared_lock_does_not_steal_a_live_owner_lock_after_stale_age():
     target = _tmp("live_lock") / "state.json"
     lock = Path(str(target) + ".lock")
@@ -508,18 +615,47 @@ def test_dead_lock_owner_releases_lock_without_deleting_inode():
     lock.parent.mkdir(parents=True, exist_ok=True)
     ready = target.with_name("owner-ready")
     source = (
-        "import sys\nfrom pathlib import Path\n"
+        "import os,sys\nfrom pathlib import Path\n"
         "sys.path.insert(0,sys.argv[3])\nimport _agentio\n"
-        "with _agentio.file_lock(Path(sys.argv[1]),wait=1) as got:\n"
-        "    assert got\n    Path(sys.argv[2]).write_text('locked')\n"
+        "ctx=_agentio.file_lock(Path(sys.argv[1]),wait=1)\n"
+        "assert ctx.__enter__()\nPath(sys.argv[2]).write_text('locked')\n"
+        "os._exit(0)\n"
     )
     owner = subprocess.run([sys.executable, "-I", "-c", source, str(target), str(ready),
                             str(ROOT / "harness" / "hooks")], capture_output=True, text=True, timeout=5)
     assert owner.returncode == 0, owner.stderr
-    assert ready.exists() and lock.exists(), "owner did not leave its lock inode"
+    os_lock = Path(str(lock) + ".os")
+    assert ready.exists() and lock.is_dir() and os_lock.exists(), "abrupt owner exit did not leave persistent lock artifacts"
+    os_lock_inode = os_lock.stat().st_ino
     with _agentio.file_lock(target, wait=.2, stale=.01) as got:
-        assert got is True, "process exit did not release the OS lock"
-    assert lock.exists(), "unlock removed the shared OS lock inode"
+        assert got is True, "abrupt process exit did not release the OS lock or reclaim its stale reservation"
+    assert os_lock.exists() and os_lock.stat().st_ino == os_lock_inode, "recovery replaced the persistent OS lock inode"
+    assert not lock.exists(), "recovery did not reclaim the stale reservation directory"
+
+
+def test_legacy_file_lock_and_new_lock_exclude_each_other():
+    target = _tmp("legacy_lock") / "state.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock = Path(str(target) + ".lock")
+    with _agentio.file_lock(target, wait=.2) as acquired:
+        assert acquired
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except (FileExistsError, IsADirectoryError, PermissionError):
+            fd = None
+        else:
+            os.close(fd)
+            raise AssertionError("legacy exclusive-create lock entered while new lock was held")
+        try:
+            lock.unlink()
+        except (IsADirectoryError, PermissionError):
+            pass
+        assert lock.is_dir(), "legacy stale-lock cleanup removed the live reservation"
+
+    lock.write_text("legacy owner", encoding="utf-8")
+    with _agentio.file_lock(target, wait=.06, stale=.01) as acquired:
+        assert acquired is False, "new lock entered while a legacy lock file existed"
+    assert lock.read_text(encoding="utf-8") == "legacy owner", "new lock removed the legacy owner's file"
 
 
 def test_document_manifest_rejects_traversal_and_symlink_escape():
@@ -600,6 +736,84 @@ def test_staging_selects_only_clean_tracked_documents():
                                             or path.write_text(text, encoding="utf-8"), stage=True)
     names = {path.name for path in generated}
     assert names == {"clean.md.html"}, names
+
+
+def test_report_staging_uses_alternate_git_index_and_preserves_default_index():
+    root = _tmp("alternate_index")
+    def git(*args, env=None):
+        result = subprocess.run(["git", "-C", str(root), *args], env=env,
+                                capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+    git("init", "-q")
+    git("config", "user.name", "test")
+    git("config", "user.email", "test@example.invalid")
+    (root / "guide.md").write_text("tracked source", encoding="utf-8")
+    git("add", "guide.md")
+    git("commit", "-qm", "fixture")
+    index = Path(git("rev-parse", "--path-format=absolute", "--git-path", "index"))
+    alternate = root / "alternate.index"
+    alternate.write_bytes(index.read_bytes())
+    original_default = index.read_bytes()
+    alternate_env = os.environ.copy()
+    alternate_env["GIT_INDEX_FILE"] = "alternate.index"
+    # Put one extra blob in this index so staging has a distinguishable target tree.
+    blob_result = subprocess.run(["git", "-C", str(root), "hash-object", "-w", "--stdin"],
+                                 input=b"alternate-only", capture_output=True)
+    assert blob_result.returncode == 0, blob_result.stderr
+    update = subprocess.run(["git", "-C", str(root), "update-index", "--add", "--cacheinfo",
+                             "100644", blob_result.stdout.decode().strip(), "alternate-only.md"],
+                            env=alternate_env, capture_output=True, text=True)
+    assert update.returncode == 0, update.stderr
+    expected_tree = git("write-tree", env=alternate_env)
+    old_index_env = os.environ.get("GIT_INDEX_FILE")
+    os.environ["GIT_INDEX_FILE"] = "alternate.index"
+    try:
+        report.stage_generated(root, {root / "reports" / "status.html": "alternate-index report"},
+                               expected_tree=expected_tree)
+    finally:
+        if old_index_env is None:
+            os.environ.pop("GIT_INDEX_FILE", None)
+        else:
+            os.environ["GIT_INDEX_FILE"] = old_index_env
+    assert index.read_bytes() == original_default, "report staging modified the default Git index"
+    staged = git("show", ":reports/status.html", env=alternate_env)
+    assert staged == "alternate-index report", staged
+    absent = subprocess.run(["git", "-C", str(root), "show", ":reports/status.html"],
+                            capture_output=True, text=True)
+    assert absent.returncode != 0, "report output was staged into the default index"
+
+
+def test_report_staging_rejects_ignored_untracked_but_updates_tracked_ignored_output():
+    root = _tmp("ignored_generated")
+    def git(*args):
+        result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+    git("init", "-q")
+    git("config", "user.name", "test")
+    git("config", "user.email", "test@example.invalid")
+    (root / ".gitignore").write_text("reports/ignored.html\n", encoding="utf-8")
+    git("add", ".gitignore")
+    git("commit", "-qm", "fixture")
+    index = Path(git("rev-parse", "--path-format=absolute", "--git-path", "index"))
+    before = index.read_bytes()
+    ignored = root / "reports" / "ignored.html"
+    try:
+        report.stage_generated(root, {ignored: "untracked ignored output"}, expected_tree=git("write-tree"))
+    except OSError:
+        pass
+    else:
+        raise AssertionError("report staging accepted an ignored untracked output")
+    assert index.read_bytes() == before, "refusing ignored untracked output changed the index"
+    assert subprocess.run(["git", "-C", str(root), "show", ":reports/ignored.html"],
+                          capture_output=True).returncode != 0, "ignored untracked output was staged"
+
+    ignored.parent.mkdir(parents=True, exist_ok=True)
+    ignored.write_text("old tracked ignored output", encoding="utf-8")
+    git("add", "-f", "reports/ignored.html")
+    report.stage_generated(root, {ignored: "updated tracked ignored output"}, expected_tree=git("write-tree"))
+    assert git("show", ":reports/ignored.html") == "updated tracked ignored output"
 
 
 def test_staged_document_copy_uses_index_snapshot_when_worktree_is_assume_unchanged():

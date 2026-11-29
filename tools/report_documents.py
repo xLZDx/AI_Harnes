@@ -20,6 +20,19 @@ CATEGORIES = {
 }
 
 
+def git_environment(cwd):
+    """Use the repository selected by -C, while preserving its effective index."""
+    env = os.environ.copy()
+    env.pop("GIT_DIR", None)
+    env.pop("GIT_WORK_TREE", None)
+    index = env.get("GIT_INDEX_FILE")
+    if index:
+        # Git -C changes to this repository before resolving a relative index
+        # path. Make that same effective path explicit for every subprocess.
+        env["GIT_INDEX_FILE"] = os.path.abspath(os.path.join(cwd, index))
+    return env
+
+
 def href(source, page):
     return quote(Path(os.path.relpath(source, page.parent)).as_posix(), safe="/")
 
@@ -117,8 +130,9 @@ def prepare(root, report, write, *, stage=False):
     tree = None
     if stage:
         git = ["git", "-C", str(root)]
-        tree = subprocess.check_output([*git, "write-tree"], timeout=30).decode("ascii").strip()
-        listing = subprocess.check_output([*git, "ls-tree", "-rz", tree], timeout=30)
+        env = git_environment(root)
+        tree = subprocess.check_output([*git, "write-tree"], env=env, timeout=30).decode("ascii").strip()
+        listing = subprocess.check_output([*git, "ls-tree", "-rz", tree], env=env, timeout=30)
         blobs = {}
         for record in listing.split(b"\0"):
             if not record:
@@ -128,7 +142,7 @@ def prepare(root, report, write, *, stage=False):
             if kind == b"blob" and mode in (b"100644", b"100755"):
                 blobs[path.decode("utf-8", "surrogateescape")] = oid.decode("ascii")
         manifest_oid = blobs.get(MANIFEST.as_posix())
-        manifest_text = (subprocess.check_output([*git, "cat-file", "blob", manifest_oid], timeout=30)
+        manifest_text = (subprocess.check_output([*git, "cat-file", "blob", manifest_oid], env=env, timeout=30)
                          .decode("utf-8-sig") if manifest_oid else None)
         groups = catalog(root, manifest_text if manifest_text is not None else "{}",
                          staged=True, available=set(blobs))
@@ -142,13 +156,13 @@ def prepare(root, report, write, *, stage=False):
             oid = blobs.get(path)
             if not oid:
                 continue
-            clean = subprocess.run([*git, "diff-files", "--quiet", "--", f":(literal){path}"],
+            clean = subprocess.run([*git, "diff-files", "--quiet", "--", f":(literal){path}"], env=env,
                                    capture_output=True, timeout=30)
             if clean.returncode == 1:
                 continue  # unstaged working-tree edits do not enter a pre-commit report copy
             if clean.returncode:
                 raise OSError(f"git diff-files failed for {path}: {clean.stderr.decode('utf-8', 'replace').strip()}")
-            raw = subprocess.check_output([*git, "cat-file", "blob", oid], timeout=30)
+            raw = subprocess.check_output([*git, "cat-file", "blob", oid], env=env, timeout=30)
             snapshots[source] = raw.decode("utf-8-sig")
         sources = {source: None for source in sources if source in snapshots}
     else:

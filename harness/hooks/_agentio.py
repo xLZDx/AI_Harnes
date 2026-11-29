@@ -307,7 +307,8 @@ def is_writer(data: dict) -> bool:
 
 class file_lock:
     """Cross-process lock for a read-modify-write of a shared state file (Claude and Codex sessions share state).
-    `with file_lock(path) as got:` waits up to `wait` seconds; OS ownership releases on process death.
+    The OS lock serializes upgraded writers. A directory at the legacy lock pathname
+    reserves that name against older writers, even if they try to unlink a stale file.
     got=False means the lock was not obtained; the caller decides (hooks fail open and log it)."""
 
     def __init__(self, path: Path, wait: float = 3.0, stale: float = 30.0):
@@ -320,7 +321,7 @@ class file_lock:
         end = time.monotonic() + self.wait
         while True:
             try:
-                self.fd = os.open(self.lock, os.O_CREAT | os.O_RDWR, 0o600)
+                self.fd = os.open(self.lock.with_name(self.lock.name + ".os"), os.O_CREAT | os.O_RDWR, 0o600)
                 if os.name == "nt":
                     import msvcrt
                     os.lseek(self.fd, 0, os.SEEK_SET)
@@ -328,6 +329,14 @@ class file_lock:
                 else:
                     import fcntl
                     fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    self.lock.mkdir(mode=0o700)
+                except FileExistsError:
+                    # A previous upgraded process may have crashed. The OS lock is
+                    # ours now. A legacy file, by contrast, may still have an owner.
+                    if (self.lock.is_symlink() or getattr(self.lock, "is_junction", lambda: False)()
+                            or not self.lock.is_dir() or any(self.lock.iterdir())):
+                        raise
                 self.got = True
                 return True
             except OSError:
@@ -341,13 +350,7 @@ class file_lock:
     def __exit__(self, *exc) -> None:
         if self.got:
             try:
-                if os.name == "nt":
-                    import msvcrt
-                    os.lseek(self.fd, 0, os.SEEK_SET)
-                    msvcrt.locking(self.fd, msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(self.fd, fcntl.LOCK_UN)
+                self.lock.rmdir()
             finally:
                 os.close(self.fd)
 

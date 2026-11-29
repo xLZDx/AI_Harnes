@@ -113,7 +113,7 @@ def locked():
     fd = None
     while True:
         try:
-            fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+            fd = os.open(lock.with_name(lock.name + ".os"), os.O_CREAT | os.O_RDWR, 0o600)
             if os.name == "nt":
                 import msvcrt
                 os.lseek(fd, 0, os.SEEK_SET)
@@ -121,6 +121,14 @@ def locked():
             else:
                 import fcntl
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                lock.mkdir(mode=0o700)
+            except FileExistsError:
+                # A crashed upgraded writer can leave an empty directory. A legacy
+                # file may still have an owner. Never enter while that file exists.
+                if (lock.is_symlink() or getattr(lock, "is_junction", lambda: False)()
+                        or not lock.is_dir() or any(lock.iterdir())):
+                    raise
             break
         except OSError:
             if fd is not None:
@@ -135,13 +143,9 @@ def locked():
         save(d)
     finally:
         try:
-            if os.name == "nt":
-                import msvcrt
-                os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(fd, fcntl.LOCK_UN)
+            # Legacy writers reserve this path with exclusive file creation and
+            # cannot delete a directory, even after their stale-file timeout.
+            lock.rmdir()
         finally:
             os.close(fd)
 
@@ -442,6 +446,20 @@ def _agents_state() -> list:
         if not isinstance(entry, dict):
             raise ValueError(f"{source} contains a non-object agent entry")
         identity = entry.get("tool_use_id") or entry.get("agent_id")
+        for field in ("project", "session", "tool_use_id", "agent_id"):
+            value = entry.get(field)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"{source} contains an invalid agent {field}")
+        for field in ("start", "stop"):
+            value = entry.get(field)
+            if value is None:
+                continue
+            try:
+                valid = type(value) in (int, float) and math.isfinite(value)
+            except OverflowError:
+                valid = False
+            if not valid:
+                raise ValueError(f"{source} contains an invalid agent {field}")
         key = json.dumps(
             ["identified", identity] if identity else
             ["legacy", entry.get("type"), entry.get("project"), entry.get("session"), entry.get("start")],
@@ -453,13 +471,27 @@ def _agents_state() -> list:
         else:
             index = seen[key]
             previous = entries[index]
-            if previous.get("stop") and entry.get("stop") and previous["stop"] != entry["stop"]:
+            for field in ("project", "session"):
+                old_value, new_value = previous.get(field), entry.get(field)
+                old_value, new_value = old_value or "", new_value or ""
+                same = (os.path.normcase(old_value) == os.path.normcase(new_value)
+                        if field == "project" else old_value == new_value)
+                if old_value and new_value and not same:
+                    raise ValueError(f"conflicting duplicate agent {field} in {source}")
+                # A completed record without its owner cannot lend its completion to
+                # a record bound to a project/session: its origin is unknowable.
+                if (old_value or new_value) and ((previous.get("stop") is not None and not old_value)
+                                                  or (entry.get("stop") is not None and not new_value)):
+                    raise ValueError(f"duplicate agent completion has no {field} in {source}")
+            if previous.get("stop") is not None and entry.get("stop") is not None and previous["stop"] != entry["stop"]:
                 raise ValueError(f"conflicting duplicate agent completion in {source}")
             if previous.get("start") != entry.get("start") or previous.get("type") != entry.get("type"):
                 raise ValueError(f"conflicting duplicate agent identity in {source}")
             merged = {**previous, **entry}
-            if previous.get("stop") or entry.get("stop"):
-                merged["stop"] = previous.get("stop") or entry.get("stop")
+            for field in ("project", "session"):
+                merged[field] = entry.get(field) or previous.get(field) or ""
+            if previous.get("stop") is not None or entry.get("stop") is not None:
+                merged["stop"] = previous.get("stop") if previous.get("stop") is not None else entry.get("stop")
             entries[index] = merged
 
     active_path = folder / "active.json"

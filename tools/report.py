@@ -22,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ledger  # noqa: E402
-from report_documents import MARKER as DOCUMENT_MARKER, prepare as prepare_documents  # noqa: E402
+from report_documents import (MARKER as DOCUMENT_MARKER, git_environment, prepare as prepare_documents)  # noqa: E402
 
 MARKER = "<!-- harness-report v1 -->"
 E = lambda x: html.escape(str(x), quote=True)  # noqa: E731
@@ -654,9 +654,7 @@ def is_ours(path: Path, marker: str = MARKER) -> bool:
 def stage_generated(root: Path, outputs: dict[Path, str], expected_tree: str | None = None) -> None:
     """Stage exact in-memory bytes as one compare-and-swap of Git's index."""
     git = ["git", "-C", str(root)]
-    git_env = os.environ.copy()
-    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
-        git_env.pop(name, None)
+    git_env = git_environment(root)
 
     def git_run(args, **kwargs):
         return subprocess.run([*git, *args], env=git_env, capture_output=True,
@@ -708,6 +706,21 @@ def stage_generated(root: Path, outputs: dict[Path, str], expected_tree: str | N
             raise OSError(f"git write-tree failed: {current.stderr.decode('utf-8', 'replace').strip()}")
         if expected_tree is not None and current.stdout.decode("ascii").strip() != expected_tree:
             raise OSError("Git index changed while the report was generated; refusing to stage stale output")
+
+        # `update-index --index-info` accepts ignored untracked paths, while
+        # `git add` refuses them. Preserve that refusal without blocking paths
+        # already present in the selected index (including tracked ignored files).
+        for path in outputs:
+            relative = path.relative_to(root).as_posix()
+            # check-ignore takes a concrete path and rejects literal pathspec magic.
+            # The ./ prefix also stops a colon in a filename from starting magic.
+            ignored = subprocess.run([*git, "check-ignore", "--quiet", "--", f"./{relative}"],
+                                     env=alternate_env, capture_output=True, timeout=30)
+            if ignored.returncode == 0:
+                raise OSError(f"git add refused ignored untracked output: {relative}")
+            if ignored.returncode != 1:
+                raise OSError(f"git check-ignore failed for {relative}: "
+                              f"{ignored.stderr.decode('utf-8', 'replace').strip()}")
 
         result = subprocess.run([*git, "update-index", "-z", "--index-info"], env=alternate_env,
                                 input=bytes(records), capture_output=True, timeout=30)

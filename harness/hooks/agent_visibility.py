@@ -32,7 +32,22 @@ CAP = 400  # completed entries stay bounded; unfinished runs remain live until s
 MAX_ACTIVE_ENTRIES = 2048  # hard bound for active.json and the lock-held read/write size
 
 
+def _check_agent_directories(path: Path) -> None:
+    """Reject a redirected agents directory beneath the configured state root."""
+    directory = path.parent
+    if directory.is_symlink() or getattr(directory, "is_junction", lambda: False)():
+        raise OSError(f"unsafe agent archive directory: {directory}")
+    try:
+        if not stat.S_ISDIR(directory.lstat().st_mode):
+            raise OSError(f"unsafe agent archive directory: {directory}")
+    except FileNotFoundError:
+        pass
+
+
 def _reject_link_or_nonfile(path: Path) -> None:
+    """Check the archive leaf and its state-directory chain, below the configured state root."""
+    path = Path(path)
+    _check_agent_directories(path)
     if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
         raise OSError(f"unsafe agent archive destination: {path}")
     try:
@@ -41,6 +56,43 @@ def _reject_link_or_nonfile(path: Path) -> None:
         return
     if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
         raise OSError(f"unsafe agent archive destination: {path}")
+
+
+def _history_contains(agent_id: str, tool_use_id: str = "") -> tuple[bool, bool]:
+    """Search archived agent/tool IDs safely while the mutation lock is held.
+
+    Any malformed or unsafe history disables ID attribution for this mutation.
+    """
+    path = _state_file().with_name("history.jsonl")
+    try:
+        _reject_link_or_nonfile(path)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return False, False
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    # A process can die mid-append. An incomplete final record cannot
+                    # establish an ID, while complete records remain usable.
+                    break
+                try:
+                    row = json.loads(line.decode("utf-8"))
+                except (ValueError, UnicodeError):
+                    return False, False
+                if (not isinstance(row, dict) or not isinstance(row.get("type"), str)
+                        or not isinstance(row.get("start"), (int, float))):
+                    return False, False
+                for key, incoming_id in (("agent_id", agent_id), ("tool_use_id", tool_use_id)):
+                    archived_id = row.get(key)
+                    if archived_id is not None and not isinstance(archived_id, str):
+                        return False, False
+                    if incoming_id and archived_id == incoming_id:
+                        return True, True
+            return False, True
+    except FileNotFoundError:
+        return False, True
+    except (OSError, UnicodeError):
+        return False, False
 
 
 def _state_file() -> Path:
@@ -130,7 +182,9 @@ def mutate(fn) -> bool:
     """load -> fn(d) -> save under one cross-process lock (parallel SubagentStop hooks and spawns would lose updates otherwise).
     fn returns False when it changed nothing. False result = lock timeout or nothing to save."""
     import _agentio
-    with _agentio.file_lock(_state_file(), wait=1.0, stale=30.0) as got:
+    state = _state_file()
+    _check_agent_directories(state)
+    with _agentio.file_lock(state, wait=1.0, stale=30.0) as got:
         if not got:
             return False
         d = load()
@@ -388,6 +442,15 @@ def announce_start(data: dict, client: str, model: str = "", effort: str = "", s
                             e["project"] = entry["project"]
                             return True
                         return False
+            if aid or tuid:
+                archived, history_ok = _history_contains(aid, tuid)
+                if not history_ok:
+                    res["dup"] = True
+                    res["history_bad"] = True
+                    return False
+                if archived:
+                    res["dup"] = True
+                    return False
             for e in reversed(d["agents"]):  # newest first: a fresh start never claims a dead run's older entry
                 if e.get("stop") or e.get("type") != name:
                     continue
@@ -414,6 +477,8 @@ def announce_start(data: dict, client: str, model: str = "", effort: str = "", s
             return
         if not res["ran"]:
             _emit(f"[agent START] {name} | START not recorded: the state is busy", client)
+        elif res.get("history_bad"):
+            _emit(f"[agent START] {name} | START not recorded: agent history is invalid", client)
         elif not res["dup"]:
             # role named explicitly: the Agent description may not say which role runs
             _emit(f"[agent START] {name} | role {name} | model {model} | effort {effort} | task {task}", client)
@@ -471,6 +536,13 @@ def announce_stop(data: dict, client: str) -> None:
                             res["dup"] = True
                             return False
                         return finish(e)
+                archived, history_ok = _history_contains(aid)
+                if not history_ok:
+                    res["history_bad"] = True
+                    return False
+                if archived:
+                    res["dup"] = True
+                    return False
                 # the id was never recorded (SubagentStart not delivered): only an entry that came from PreToolUse
                 # alone, carries no id and has the same type and session can be this run; newest first
                 # B37a: only when exactly one such entry exists; with two or more nothing is finished
@@ -514,6 +586,8 @@ def announce_stop(data: dict, client: str) -> None:
             _emit(f"[agent STOP] {name} | duplicate stop ignored", client)
         elif res.get("too_old"):
             _emit(f"[agent STOP] {name} | not paired: the only unrecorded {name} start was too old to pair", client)
+        elif res.get("history_bad"):
+            _emit(f"[agent STOP] {name} | stop was not recorded: agent history is invalid", client)
         else:
             _emit(f"[agent STOP] {name} | {secs} s" + ("" if hit else " | start was not observed"), client)
         if hit:

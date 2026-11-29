@@ -583,3 +583,9 @@ Kind: FAILURE. Facts: I sent the first S41 review through `harness_v2-149a77`, w
 ## 2026-11-29 - Keep reviewer tool use separate from Codex
 
 Kind: FAILURE. Facts: Codex called Personal DC during its preparation after the operator reserved it for ChatGPT in a separate review session. Root cause: I treated the reviewer's tool requirement as permission for the implementer. Layer missed: tool selection and delegation. Rule: Codex and its subagents use ordinary workspace access and never call Personal DC for this operator's Harness work. Only ChatGPT in its separate review session may use the connector when the operator authorizes it.
+
+## 2026-11-29 - Preserve shared state and the caller's Git index
+
+Kind: FAILURE. Facts: the first release candidate allowed an archived STOP to match an unrelated running agent, allowed old and new writers to take incompatible locks, and could transfer completion between projects or stage into the wrong index. The archive also accepted a linked parent directory. Root cause: I reviewed the new paths in isolation and missed the old writer, an evicted identity, the effective index supplied by Git, and parent path resolution. Layer missed: implementation and first functional review. Rule: exercise mixed versions, retry after eviction, conflicting owners, a redirected parent, and a real alternate Git index before approval.
+
+Kind: SHORTCOMING. Facts: the first batch failed two report regressions because check-ignore rejected literal pathspec magic. Root cause: I assumed this Git command supported the same arguments as add. Layer caught it: the named functional run on Windows. Rule: pass check-ignore a concrete path and exercise it with both ignored and tracked outputs.

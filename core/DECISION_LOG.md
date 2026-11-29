@@ -812,3 +812,15 @@ Decision: c_next must use the same blocked-task filter as the Stop task-left gat
 The existing s30-push-gate-branch carries this maintenance batch. No sprint or task was opened. The batch covers complete-message handling for Stop commands, agent-run evidence retention and validation, shared report navigation, Git index staging for generated reports, and installer support for the report renderer. It addresses stale lock takeover, malformed evidence acceptance, and selection of blocked tasks. Historical archive indexing and backfill were removed from the pending patch before commit.
 
 The functional tester reported exit 0 and "OK: 0 failing" for tests/test_harness_remaining_changes.py. No GPT approval had been received for this patch at commit preparation. The operator directed publication of the remaining changes and prohibited further Personal DC calls by Codex.
+
+### Resolve the remaining Harness_v2 review findings (2026-11-29)
+
+ChatGPT returned REVISE for 67b8c6e in request 5d285df4-080b-4591-9821-92f2e3db4377. Address the five findings in one patch: look for replayed identifiers in existing agent history before claiming a different run, preserve mutual exclusion with old lock clients, reject completion records that disagree on project or session, reject a redirected agents directory, and stage generated report bytes into the same Git index used to read their inputs. Untracked output covered by an ignore rule is rejected. The patch adds no archive migration, backfill, or new sprint.
+
+Mixed versions use the same legacy lock path: old writers reserve it as a file and new writers reserve it as a directory while holding an OS lock. Old code cannot remove the directory via its stale-file unlink. A new writer can recover a directory left by another crashed new writer once it obtains the OS lock. A remaining legacy file is treated as potentially live. Its age alone cannot justify taking ownership.
+
+The internal reviewer flagged a persistent empty lock file from the first local candidate. The installed Claude and Codex hooks, the installed project ledger, and origin/main all use exclusive legacy file creation. The first candidate was never published or installed in this checkout. Automatic deletion of a regular old lock would be unsafe because an older process creates the file before writing its PID.
+
+The functional run caught a Git compatibility error in the ignore check: the installed Git rejects literal pathspec syntax for check-ignore. The check now passes the concrete repository-relative path with a ./ prefix and retains the staging boundary.
+
+The functional-test reviewer ran C:\Python314\python.exe -I tests/test_harness_remaining_changes.py on the completed patch. The command exited 0, with 48 PASS lines and "OK: 0 failing".
