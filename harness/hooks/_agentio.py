@@ -309,6 +309,11 @@ _INJECTED_XML_TAG_RE = re.compile(
     r"<(\/)?(environment_context|user_instructions|turn_aborted|subagent_notification|"
     r"codex_internal_context|hook_prompt)\b[^>]*>", re.I,
 )
+_INJECTED_XML_PREFIX_RE = re.compile(
+    r"<\s*\/?\s*(environment_context|user_instructions|turn_aborted|subagent_notification|"
+    r"codex_internal_context|hook_prompt)\b[^>]*\Z",
+    re.I | re.S,
+)
 _AGENTS_CONTEXT_RE = re.compile(r"^\s*#\s*AGENTS\.md instructions\b.*\Z", re.I | re.M | re.S)
 _EDIT_VERBS_EN = r"fix|update|change|edit|add|implement|modify|write|create|configure"
 _EDIT_VERBS_RU = r"редактир\w*|меня\w*|прав\w*|поправ\w*|измен\w*|добав\w*|внос\w*|исправ\w*|реализ\w*|пиш\w*|напиш\w*|созда\w*|настрой\w*|настраива\w*|обнов\w*"
@@ -365,47 +370,68 @@ def _operator_instruction_text(text: str) -> str:
 
 def _strip_quoted_spans(text: str) -> str | None:
     """Blank balanced quote spans while preserving line boundaries; reject unmatched delimiters."""
-    chars = list(text)
-    i = 0
-    closers = {"`": "`", '"': '"', "“": "”", "‘": "’", "«": "»"}
-    while i < len(text):
-        opener = text[i]
-        closer = closers.get(opener)
-        if opener == "'":
-            previous = text[i - 1] if i else ""
-            if previous and (previous.isalnum() or previous == "_"):
-                i += 1  # apostrophe inside an unquoted word, such as don't or operator's
-            else:
-                closer = "'"
-        if closer is None:
-            i += 1
+    pairs = {"`": "`", '"': '"', "'": "'", "“": "”", "‘": "’", "«": "»"}
+    curly_closers = {closer: opener for opener, closer in pairs.items() if opener != closer}
+    stack = []
+    spans = []
+
+    def escaped_at(index: int) -> bool:
+        slashes = 0
+        index -= 1
+        while index >= 0 and text[index] == "\\":
+            slashes += 1
+            index -= 1
+        return slashes % 2 == 1
+
+    def word_char(char: str) -> bool:
+        return bool(char) and (char.isalnum() or char == "_")
+
+    for index, char in enumerate(text):
+        if escaped_at(index):
             continue
-        end = i + 1
-        while end < len(text):
-            if text[end] == closer:
-                backslashes = 0
-                j = end - 1
-                while j >= i and text[j] == "\\":
-                    backslashes += 1
-                    j -= 1
-                if backslashes % 2 == 0:
-                    next_char = text[end + 1] if end + 1 < len(text) else ""
-                    if opener == "'" and next_char and (next_char.isalnum() or next_char == "_"):
-                        end += 1
-                        continue
-                    break
-            end += 1
-        if end >= len(text):
-            return None
-        for j in range(i, end + 1):
-            if chars[j] not in "\r\n":
-                chars[j] = " "
-        i = end + 1
+
+        previous = text[index - 1] if index else ""
+        following = text[index + 1] if index + 1 < len(text) else ""
+        if char in ("'", "’") and word_char(previous) and word_char(following):
+            continue  # apostrophe inside a word, such as don't or operator’s
+
+        if char in pairs:
+            if char in ("'", '"', "`") and stack and stack[-1][1] == char:
+                opener, closer, start = stack.pop()
+                if not stack:
+                    spans.append((start, index))
+                continue
+            if char == "’":
+                return None  # unmatched closing typographic quote
+            if not stack:
+                start = index
+            else:
+                start = stack[0][2]
+            stack.append((char, pairs[char], start))
+            continue
+
+        if char in curly_closers:
+            if not stack or stack[-1][1] != char:
+                return None  # unmatched or mismatched closing quotation mark
+            opener, closer, start = stack.pop()
+            if not stack:
+                spans.append((start, index))
+
+    if stack:
+        return None
+
+    chars = list(text)
+    for start, end in spans:
+        for index in range(start, end + 1):
+            if chars[index] not in "\r\n":
+                chars[index] = " "
     return "".join(chars)
 
 
 def _strip_injected_xml(text: str) -> str | None:
     """Remove nested injected blocks; reject malformed or mismatched tag boundaries."""
+    if _INJECTED_XML_PREFIX_RE.search(text):
+        return None
     kept = []
     stack = []
     cursor = 0
@@ -446,13 +472,18 @@ def current_operator_text(data: dict) -> str | None:
 def operator_forbids_edit(data: dict) -> bool:
     """A current-turn no-edit/review-only instruction overrides any earlier edit authorization."""
     text = current_operator_text(data)
-    return bool(text and _EDIT_CANCELLATION_RE.search(text))
+    return bool(text and _has_edit_cancellation(text))
+
+
+def _has_edit_cancellation(text: str) -> bool:
+    """Normalize typographic apostrophes only for matching negative edit instructions."""
+    return bool(_EDIT_CANCELLATION_RE.search(text.replace("’", "'")))
 
 
 def operator_directly_requests_edit(data: dict) -> bool:
     """Recognize an explicit edit command in the latest genuine operator message in this turn only."""
     text = current_operator_text(data)
-    if not text or _EDIT_CANCELLATION_RE.search(text):
+    if not text or _has_edit_cancellation(text):
         return False
     for line in text.splitlines():
         visible = line.strip()
