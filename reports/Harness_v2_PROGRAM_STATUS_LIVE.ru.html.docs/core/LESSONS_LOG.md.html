@@ -737,4 +737,7 @@ Kind: SHORTCOMING. Facts: separate GO and direct-request paths could authorize t
 
 
 Kind: SHORTCOMING. Facts: a combined direct request and GO token could reuse authorization, while a last-ID marker could forget older consumed rows. Root cause: split authorization paths and non-monotonic state. Layer caught it: GPT-PM exact-commit review. Rule: deny consumed direct requests before alternate paths, and use a monotonic watermark with a locked recheck of current provenance.
+
+
+Kind: SHORTCOMING. Facts: the new locked recheck had a required transcript argument, but the gate caller still used the old signature; the top-level fail-open path turned the TypeError into an allow. Root cause: caller and callee changed in separate steps without an exact-head test. Layer caught it: functional-test-reviewer regression. Rule: a fail-open hook must have regression coverage for errors at its actual entry point, not only for its helper.
 </pre></main></body></html>

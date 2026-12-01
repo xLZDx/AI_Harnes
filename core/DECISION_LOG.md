@@ -1040,3 +1040,6 @@ GPT-PM returned REVISE for b9d5a6a: a combined GO/direct request could be reused
 
 
 GPT-PM review of b9d5a6a also found a GO/direct-message fallback and a stale-row replay race. The S42-T2 follow-up now denies consumed direct rows before the GO path, rechecks the latest genuine row while locked, and persists a monotonic transcript-line watermark.
+
+
+The exact-head regression then exposed a stale call site: the gate passed no transcript payload to the new locked recheck, and its outer fail-open path allowed it. The caller now supplies that payload; the same six-file focused test is rerun on the correction commit.

@@ -230,7 +230,7 @@ def main():
     mpath = marker_path(transcript_path)
     direct_id = agentio.operator_edit_authorization_id(data)
     if direct_id:
-        if consume_operator_message(mpath, direct_id):
+        if consume_operator_message(mpath, direct_id, data):
             allow()
             return
         deny("This direct operator authorization was already consumed or was superseded by a newer message.")
