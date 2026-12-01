@@ -741,3 +741,6 @@ Kind: SHORTCOMING. Facts: the new locked recheck had a required transcript argum
 
 
 Kind: SHORTCOMING. Facts: direct requests outside the start of a line were missed, and a transcript line number could be reused after row replacement. Root cause: intent matching was too narrow and physical position was treated as identity. Layer caught it: internal code-reviewer and silent-failure-hunter. Rule: recognize direct commands at sentence/question boundaries and bind one-use authorization to a stable content identity.
+
+
+Kind: SHORTCOMING. Facts: question-form edit detection rejected valid verbs other than the first item in an alternation. Root cause: an ungrouped regex alternation escaped the intended question prefix. Layer caught it: functional-test-reviewer exact-head run. Rule: wrap inserted alternation lists before composing larger regular expressions and cover multiple verbs in acceptance tests.

@@ -1046,3 +1046,6 @@ The exact-head regression then exposed a stale call site: the gate passed no tra
 
 
 Internal S42 review found that direct edit detection missed requests after context and question-form requests, and that line-number identities could be reused after transcript rewrites. The follow-up parses sentence/question starts and binds consumption to a digest of the canonical genuine transcript row, with consumed identities retained under the state lock.
+
+
+The exact test run on 3dcd418 caught an alternation-precedence defect: the question prefix applied only to the first English edit verb. The follow-up groups the English and Russian verb lists inside their respective question prefixes; the named test is rerun on the resulting commit.

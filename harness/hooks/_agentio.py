@@ -341,8 +341,8 @@ _DIRECT_EDIT_RE = re.compile(
     re.I,
 )
 _QUESTION_EDIT_RE = re.compile(
-    rf"^(?:(?:can|could|would)\s+you\s+(?:please\s+)?{_EDIT_VERBS_EN}|"
-    rf"(?:можешь|можете|могли\s+бы)\s+(?:пожалуйста\s+)?{_EDIT_VERBS_RU})\b",
+    rf"^(?:(?:can|could|would)\s+you\s+(?:please\s+)?(?:{_EDIT_VERBS_EN})|"
+    rf"(?:можешь|можете|могли\s+бы)\s+(?:пожалуйста\s+)?(?:{_EDIT_VERBS_RU}))\b",
     re.I,
 )
 _EDIT_CANCELLATION_RE = re.compile(
