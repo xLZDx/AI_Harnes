@@ -1,4 +1,4 @@
-# Harness core rules (Claude and Codex)
+# Harness core rules (Claude and Codex; Antigravity agent routing)
 
 One file of rules for every project. Project specifics live in the project's own profile
 (`.harness/profile.json`) and its `AGENTS.md`. The operator's latest explicit instruction
@@ -56,10 +56,17 @@ in the same message cancels the edit authorization.
    the planned pass.
 
 ## Agents
-- In Claude Code all agents run on Sonnet (latest) with effort medium. Opus only when the
-  operator explicitly authorizes that run, effort high. In Codex all agents run on the latest
+- In Claude Code agents run on Sonnet (latest) with effort medium. Opus only when the
+  operator explicitly authorizes that run, effort high. In Codex agents run on the latest
   Luna model (`gpt-6-luna`) with reasoning effort medium, nothing else; the `agent_model_gate`
-  hook enforces both. Never use an agent without a role (`general-purpose`) as a reviewer or tester.
+  hook enforces both.
+- Antigravity chooses models for its own agents as follows: Hydrogen at medium effort for typical code and UI, and Neon
+  at low effort for complex logic. Every Antigravity technical review uses Hydrogen at medium effort or Neon at low
+  effort. If the selected model is unavailable, report `NOT_RUN` with the verified provider-unavailable cause; do not
+  silently substitute a different model or provider. This routing rule does not authorize ChatGPT or
+  Codex to launch Gemini/Antigravity agents, invoke Gemini CLI, or spend Gemini quota; that requires the operator's
+  explicit instruction for the invocation.
+- Never use an agent without a role (`general-purpose`) as a reviewer or tester.
 - Agents are chosen once per sprint, at the final task, by `.harness-tools/route.py` from the changed files: 0-4
   reviewers by risk. Choice and reason are written to the ledger. Never launch all agents at once.
 - Every Agent call's description names the agent role; the START and STOP lines show it.
