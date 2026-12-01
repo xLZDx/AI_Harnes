@@ -241,13 +241,16 @@ def _codex_records(obj: dict):
             yield {"kind": "user_boundary", "text": ""}
         if any(source.get(flag) for source in (obj, p) for flag in ("isCompactSummary", "isMeta", "isSidechain")):
             return
-        origin = p.get("origin", obj.get("origin"))
-        if isinstance(origin, dict):
-            kind = origin.get("kind")
-            if kind not in (None, "human", "user"):
+        for source in (obj, p):
+            if "origin" not in source:
+                continue
+            origin = source["origin"]
+            if isinstance(origin, dict):
+                kind = origin.get("kind")
+                if kind not in (None, "human", "user"):
+                    return
+            elif origin is not None and str(origin).casefold() not in ("human", "user"):
                 return
-        elif origin is not None and str(origin).casefold() not in ("human", "user"):
-            return
         valid_user = role == "user" and isinstance(p.get("content"), list) and all(
             isinstance(b, dict) and b.get("type") == "input_text" and isinstance(b.get("text"), str)
             for b in p["content"]
@@ -302,28 +305,36 @@ def current_turn(transcript_path) -> list[dict]:
     return recs
 
 
-_QUOTED_TEXT_RE = re.compile(
-    r"`[^`]*`|(?<![\w])'[^'\r\n]*'(?![\w])|\"[^\"]*\"|“[^”]*”|«[^»]*»", re.S,
-)
-_INJECTED_XML_RE = re.compile(
-    r"<(environment_context|user_instructions|turn_aborted|subagent_notification|"
-    r"codex_internal_context|hook_prompt)\b[^>]*>.*?(?:</\1\s*>|\Z)", re.I | re.S,
+_INJECTED_XML_TAG_RE = re.compile(
+    r"<(\/)?(environment_context|user_instructions|turn_aborted|subagent_notification|"
+    r"codex_internal_context|hook_prompt)\b[^>]*>", re.I,
 )
 _AGENTS_CONTEXT_RE = re.compile(r"^\s*#\s*AGENTS\.md instructions\b.*\Z", re.I | re.M | re.S)
+_EDIT_VERBS_EN = r"fix|update|change|edit|add|implement|modify|write|create|configure"
+_EDIT_VERBS_RU = r"редактир\w*|меня\w*|прав\w*|поправ\w*|измен\w*|добав\w*|внос\w*|исправ\w*|реализ\w*|пиш\w*|напиш\w*|созда\w*|настрой\w*|настраива\w*|обнов\w*"
 _DIRECT_EDIT_RE = re.compile(
-    r"^(?:(?:please|kindly)\s+)?(?:fix|update|change|edit|add|implement|modify|write|create|configure|"
-    r"исправь|поправь|обнови|измени|добавь|внеси|реализуй|напиши|создай|настрой)\b",
+    rf"^(?:(?:please|kindly)\s+)?(?:{_EDIT_VERBS_EN}|исправь|поправь|обнови|измени|добавь|внеси|реализуй|напиши|создай|настрой)\b",
     re.I,
 )
 _EDIT_CANCELLATION_RE = re.compile(
-    r"(?:\b(?:do\s+not|don't|never)\s+(?:edit|change|modify|write|update|add|implement)\b|"
+    rf"(?:\b(?:do\s+not|don't|never|must\s+not|mustn't|should\s+not|shouldn't)\s+(?:{_EDIT_VERBS_EN})\b|"
+    rf"\b(?:do\s+not|don't|never)\s+(?:want|need|intend)\s+to\s+(?:{_EDIT_VERBS_EN})\b|"
+    r"\b(?:do not|don't)\s+(?:make|apply)\s+(?:any\s+)?(?:code\s+)?(?:edits?|changes?|updates?|modifications?)\b|"
+    r"\b(?:must not|mustn't|should not|shouldn't)\s+(?:make|apply)\s+(?:any\s+)?(?:code\s+)?(?:edits?|changes?|updates?|modifications?)\b|"
+    r"\b(?:do not|don't|must not|mustn't|should not|shouldn't)\s+touch\s+(?:any\s+)?(?:code|files?|source)\b|"
+    r"\b(?:do not|don't)\s+want\s+(?:any\s+)?(?:code\s+)?(?:edits?|changes?|updates?|modifications?)\b|"
     r"\bstop\s+(?:editing|changing|making changes)\b|"
-    r"\bno\s+(?:code\s+)?changes?\b|\b(?:review|read)[ -]only\b|"
-    r"\b(?:only|just)\s+(?:review|read|inspect)\b|"
-    r"\bне\s+(?:редактируй|меняй|правь|изменяй|добавляй|вноси|исправляй)\b|"
-    r"\bне\s+(?:надо|нужно)\s+(?:редактировать|менять|править|изменять|добавлять|вносить|исправлять)\b|"
-    r"\bне\s+(?:редактировать|менять|править|изменять|добавлять|вносить|исправлять)\b|"
-    r"\bничего\s+не\s+(?:меняй|редактируй|правь)\b|\bникаких\s+правок\b|"
+    r"\bno\s+(?:(?:code|file|new|config(?:uration)?)\s+)*(?:edits?|editing|files?|changes?|updates?|modifications?|creations?|additions?)\b|"
+    r"\bno\s+(?:new\s+)?files?\s+(?:(?:should|may|must)\s+not\s+be\s+|(?:should|may|must)\s+be\s+)(?:created|written|changed|updated|modified)\b|"
+    r"\b(?:code|files?)\s+(?:should|may|must)\s+not\s+be\s+(?:edited|changed|modified|written|updated)\b|"
+    r"\b(?:review|read)[ -]only\b|\b(?:only|just)\s+(?:review|read|inspect)\b|"
+    rf"\bне\s+(?:надо|нужно)\s+(?:{_EDIT_VERBS_RU}|редактировать|менять|править|изменять|добавлять|вносить|исправлять|реализовывать|писать|создавать|настраивать|обновлять)\b|"
+    rf"\bне\s+(?:хочу|буду|стану)\s+(?:{_EDIT_VERBS_RU})\b|"
+    rf"\bне\s+(?:(?:{_EDIT_VERBS_RU})|трогай|трогать)\b|"
+    r"\bничего\s+не\s+(?:меняй|редактируй|правь|создавай|настраивай|трогай)\b|"
+    r"\bникаких\s+(?:правок|изменений|добавлений|файлов)\b|"
+    r"\bне\s+(?:надо|нужно)\s+никаких\s+(?:правок|изменений|добавлений|файлов)\b|"
+    r"\bне\s+(?:надо|нужно)\s+ничего\s+(?:менять|править|редактировать|добавлять|создавать)\b|"
     r"\bтолько\s+(?:ревью|проверка|просмотр|посмотри|проверь)\b|\bбез\s+правок\b)",
     re.I,
 )
@@ -342,10 +353,78 @@ def _operator_instruction_text(text: str) -> str:
         if fence or stripped.startswith(">"):
             continue
         lines.append(line)
-    clean = "\n".join(lines)
-    clean = _INJECTED_XML_RE.sub(" ", clean)
+    clean = _strip_quoted_spans("\n".join(lines))
+    if clean is None:
+        return ""
+    clean = _strip_injected_xml(clean)
+    if clean is None:
+        return ""
     clean = _AGENTS_CONTEXT_RE.sub(" ", clean)
-    return _QUOTED_TEXT_RE.sub(" ", clean)
+    return clean
+
+
+def _strip_quoted_spans(text: str) -> str | None:
+    """Blank balanced quote spans while preserving line boundaries; reject unmatched delimiters."""
+    chars = list(text)
+    i = 0
+    closers = {"`": "`", '"': '"', "“": "”", "‘": "’", "«": "»"}
+    while i < len(text):
+        opener = text[i]
+        closer = closers.get(opener)
+        if opener == "'":
+            previous = text[i - 1] if i else ""
+            if previous and (previous.isalnum() or previous == "_"):
+                i += 1  # apostrophe inside an unquoted word, such as don't or operator's
+            else:
+                closer = "'"
+        if closer is None:
+            i += 1
+            continue
+        end = i + 1
+        while end < len(text):
+            if text[end] == closer:
+                backslashes = 0
+                j = end - 1
+                while j >= i and text[j] == "\\":
+                    backslashes += 1
+                    j -= 1
+                if backslashes % 2 == 0:
+                    next_char = text[end + 1] if end + 1 < len(text) else ""
+                    if opener == "'" and next_char and (next_char.isalnum() or next_char == "_"):
+                        end += 1
+                        continue
+                    break
+            end += 1
+        if end >= len(text):
+            return None
+        for j in range(i, end + 1):
+            if chars[j] not in "\r\n":
+                chars[j] = " "
+        i = end + 1
+    return "".join(chars)
+
+
+def _strip_injected_xml(text: str) -> str | None:
+    """Remove nested injected blocks; reject malformed or mismatched tag boundaries."""
+    kept = []
+    stack = []
+    cursor = 0
+    for match in _INJECTED_XML_TAG_RE.finditer(text):
+        if not stack:
+            kept.append(text[cursor:match.start()])
+        closing, raw_name = match.groups()
+        name = raw_name.casefold()
+        if closing:
+            if not stack or stack[-1] != name:
+                return None
+            stack.pop()
+        elif not match.group(0).rstrip().endswith("/>"):
+            stack.append(name)
+        cursor = match.end()
+    if stack:
+        return None
+    kept.append(text[cursor:])
+    return "".join(kept)
 
 
 def current_operator_text(data: dict) -> str | None:

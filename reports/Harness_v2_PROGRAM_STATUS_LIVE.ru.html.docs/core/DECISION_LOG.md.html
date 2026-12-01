@@ -1008,5 +1008,9 @@ The latest genuine operator message may directly request a code edit without a s
 
 The first S42-T2 commit message placed `Task: S42-T2` in the preceding paragraph, so the post-commit ledger parser did not record its SHA. Correct the message before review and confirm the post-commit ledger records the resulting HEAD.
 
+### 2026-12-01 — Keep S42-T2 edit authorization bound to genuine operator text
+
+The follow-up for S42-T2 hardens transcript parsing so quoted or malformed instructions and nested injected hook context cannot authorize ordinary file edits. Explicit current-turn no-edit language cancels an edit request in the same message. GPT-PM returned REVISE for the preceding code commit; this follow-up awaits an exact-head code-only review. Tests remain NOT_RUN until the S42 stories are implemented, per project workflow. No Personal DC or Gemini agent was used.
+
 GPT-PM returned REVISE for S42-T2 commit 639499bbeb5fbb6f8b89641059ef2ace8d135b23. Local source inspection confirmed the reported risks: multiline quotations were filtered line-by-line, embedded hook context could reach the edit matcher, and a later no-edit instruction did not cancel an earlier edit request. Fix these before requesting a new exact-head review; do not treat any external inspection claim as authorized evidence.
 </pre></main></body></html>
