@@ -704,4 +704,8 @@ Kind: SHORTCOMING. Facts: the first scoped review implementation checked receipt
 Kind: SHORTCOMING. Facts: ancestry recognized regular merges but could not identify squash-rewritten task commits. Root cause: treating missing original SHAs as absence of active sprint work on a protected branch. Layer caught it: follow-up ChatGPT review. Rule: fail closed for unscoped protected-branch delivery while active sprint work exists, and cover squash rewrites with a real temporary Git fixture.
 
 Kind: SHORTCOMING. Facts: the first squash safeguard ran only when zero sprint candidates matched. Root cause: the presence of one recognizable sprint was mistaken for attribution of all active work. Layer caught it: ChatGPT follow-up. Rule: compare the full set of active work against recognized scopes at a protected destination, including mixed merge and squash histories.
+
+## 2026-12-01 - Keep maintenance approvals out of sprint receipts
+
+Kind: SUCCESS. Facts: S42 descends from d816690 and includes it relative to origin/main, but the ledger&#x27;s global approval for that SHA has no sprint scope and S42 has no task commit receipts. Root cause avoided: treating a matching HEAD as proof that a different review scope was approved. Layer: Git ancestry and ledger receipt inspection. Rule: include pending maintenance history by ancestry, but require separate task and sprint receipts for S42.
 </pre></main></body></html>
