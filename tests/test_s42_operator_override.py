@@ -132,6 +132,22 @@ def _plan_call(box: Path, transcript: Path) -> str:
     return _call_hook(PLAN_GATE, payload, box, _env(box))
 
 
+def _plan_gate_module(box: Path):
+    if "plan_approval_gate" in sys.modules:
+        return sys.modules["plan_approval_gate"]
+    sys.path.insert(0, str(HOOKS))
+    previous_config = os.environ.get("HARNESS_HOOK_CONFIG")
+    os.environ["HARNESS_HOOK_CONFIG"] = str(box / "no-machine-config.json")
+    try:
+        import plan_approval_gate
+    finally:
+        if previous_config is None:
+            os.environ.pop("HARNESS_HOOK_CONFIG", None)
+        else:
+            os.environ["HARNESS_HOOK_CONFIG"] = previous_config
+    return plan_approval_gate
+
+
 def _append_claude_user(transcript: Path, text: str, timestamp: str) -> None:
     row = {
         "type": "user",
@@ -235,6 +251,56 @@ def test_plan_direct_edit_authority_is_consumed_once_by_parallel_calls():
         decisions = [call.result(timeout=90) for call in calls]
 
     assert sorted(decisions) == ["allow", "deny"], decisions
+
+
+def test_combined_go_and_direct_edit_authorizes_only_one_plan_exit():
+    box = _sandbox("plan_go_direct_consumption")
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user",
+        "text": "GO. Create the configuration file.",
+    }])
+
+    assert _plan_call(box, transcript) == "allow"
+    assert _plan_call(box, transcript) == "deny"
+
+
+def test_stale_direct_authorization_cannot_be_consumed_after_later_user_row():
+    box = _sandbox("plan_stale_direct")
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user",
+        "text": "Create the configuration file.",
+    }])
+    gate = _plan_gate_module(box)
+    data = {"transcript_path": str(transcript)}
+    stale_id = gate.agentio.operator_edit_authorization_id(data)
+    assert stale_id == "1", stale_id
+
+    _append_claude_user(transcript, "Please inspect the draft.", "2026-12-01T12:00:01Z")
+    marker = box / "hook_state" / "stale-marker.json"
+    assert gate.agentio.operator_edit_authorization_id(data) is None
+    assert gate.consume_operator_message(marker, stale_id, data) is False
+
+
+def test_delayed_old_direct_authorization_cannot_consume_after_new_id_is_used():
+    box = _sandbox("plan_overlapping_direct")
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user",
+        "text": "Create the first configuration file.",
+    }])
+    gate = _plan_gate_module(box)
+    data = {"transcript_path": str(transcript)}
+    old_id = gate.agentio.operator_edit_authorization_id(data)
+    assert old_id == "1", old_id
+
+    _append_claude_user(transcript, "Create the second configuration file.", "2026-12-01T12:00:01Z")
+    new_id = gate.agentio.operator_edit_authorization_id(data)
+    assert new_id == "2", new_id
+
+    marker = box / "hook_state" / "overlap-marker.json"
+    assert gate.consume_operator_message(marker, new_id, data) is True
+    # A delayed call holding the old row identity must not consume or replace the newer marker.
+    assert gate.consume_operator_message(marker, old_id, data) is False
+    assert json.loads(marker.read_text(encoding="utf-8"))["operator_message_line"] == 2
 
 
 if __name__ == "__main__":

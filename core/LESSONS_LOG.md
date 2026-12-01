@@ -729,3 +729,9 @@ Kind: SUCCESS. Facts: S42-T4 puts the requested implementation limits and coder 
 
 
 Kind: SHORTCOMING. Facts: a direct edit request could approve multiple plan exits, including a later changed plan. Root cause: the authorization was not tied to a consumed transcript message. Layer caught it: GPT-PM exact-commit review. Rule: consume direct plan authorization atomically by genuine user-message identity; cover retries and concurrent calls.
+
+
+Kind: SHORTCOMING. Facts: separate GO and direct-request paths could authorize the same transcript row twice, and a single stored ID could forget older consumed rows. Root cause: authorization mechanisms had separate consumption state and a last-value marker was not monotonic. Layer caught it: GPT-PM exact-commit review. Rule: share one monotonic consumption boundary and re-read current operator provenance while holding the state lock.
+
+
+Kind: SHORTCOMING. Facts: a combined direct request and GO token could reuse authorization, while a last-ID marker could forget older consumed rows. Root cause: split authorization paths and non-monotonic state. Layer caught it: GPT-PM exact-commit review. Rule: deny consumed direct requests before alternate paths, and use a monotonic watermark with a locked recheck of current provenance.

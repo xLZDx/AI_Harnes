@@ -113,18 +113,38 @@ def save_marker(path: Path | None, timestamp: str) -> bool:
         return False
 
 
-def consume_operator_message(path: Path | None, source_id: str | None) -> bool:
-    """Atomically consume one direct edit instruction, so another plan exit cannot reuse it."""
+def consume_operator_message(path: Path | None, source_id: str | None, data: dict) -> bool:
+    """Atomically consume the latest direct edit instruction, rejecting stale and reused rows."""
     if path is None or not source_id:
+        return False
+    try:
+        source_line = int(source_id)
+    except (TypeError, ValueError):
         return False
     try:
         with agentio.file_lock(path, wait=0.5) as got:
             if not got:
                 return False
-            value = _read_marker(path)
-            if value.get("operator_message_id") == source_id:
+            # A later user message can arrive after this hook began waiting for the lock.
+            # Re-read the transcript so an older snapshot cannot authorize the plan exit.
+            if agentio.operator_edit_authorization_id(data) != source_id:
                 return False
-            value["operator_message_id"] = source_id
+            value = _read_marker(path)
+            consumed_line = value.get("operator_message_line")
+            if consumed_line is None:
+                legacy_id = value.get("operator_message_id")
+                if legacy_id is None:
+                    consumed_line = 0
+                elif isinstance(legacy_id, str) and legacy_id.isdecimal():
+                    consumed_line = int(legacy_id)
+                else:
+                    return False
+            elif type(consumed_line) is not int or consumed_line < 0:
+                return False
+            if source_line <= consumed_line:
+                return False
+            value["operator_message_line"] = source_line
+            value.pop("operator_message_id", None)
             agentio.atomic_write_text(path, json.dumps(value))
         return True
     except (OSError, ValueError):
@@ -213,6 +233,8 @@ def main():
         if consume_operator_message(mpath, direct_id):
             allow()
             return
+        deny("This direct operator authorization was already consumed or was superseded by a newer message.")
+        return
 
     after = load_marker(mpath)
 

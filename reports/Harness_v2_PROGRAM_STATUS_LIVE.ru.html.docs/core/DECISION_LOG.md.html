@@ -1034,4 +1034,12 @@ GPT-PM returned REVISE for S42-T2 commit 639499bbeb5fbb6f8b89641059ef2ace8d135b2
 ### 2026-12-02 — Keep direct plan approval single-use
 
 S42-T2 ties a direct operator authorization to its genuine transcript row and consumes it once under the shared state lock. This closes GPT-PM&#x27;s finding that one request could approve repeated plan exits. The focused regression covers reuse, a new operator request, and concurrent calls.
+
+
+### 2026-12-02 — Close S42-T2 review findings on single-use authorization
+
+GPT-PM returned REVISE for b9d5a6a: a combined GO/direct request could be reused through the other branch, and a last-ID marker allowed a delayed older request after a newer one. The correction denies a consumed direct request without GO fallback, checks the latest transcript row under the lock, and stores a monotonic consumed-line watermark.
+
+
+GPT-PM review of b9d5a6a also found a GO/direct-message fallback and a stale-row replay race. The S42-T2 follow-up now denies consumed direct rows before the GO path, rechecks the latest genuine row while locked, and persists a monotonic transcript-line watermark.
 </pre></main></body></html>
