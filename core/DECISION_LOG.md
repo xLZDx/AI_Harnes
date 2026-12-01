@@ -1027,3 +1027,8 @@ The shared rules route Antigravity typical/UI code to Hydrogen at medium effort 
 The shared rules now require implementation to follow the accepted plan, protect existing tests, stop after three unsuccessful permitted checks, and report only evidence from commands run after the final edit. The coder report lists changed files, exact command outcomes, test changes, and risks. No test file changed; test/build execution remains NOT_RUN until all S42 stories are implemented.
 
 GPT-PM returned REVISE for S42-T2 commit 639499bbeb5fbb6f8b89641059ef2ace8d135b23. Local source inspection confirmed the reported risks: multiline quotations were filtered line-by-line, embedded hook context could reach the edit matcher, and a later no-edit instruction did not cancel an earlier edit request. Fix these before requesting a new exact-head review; do not treat any external inspection claim as authorized evidence.
+
+
+### 2026-12-02 — Keep direct plan approval single-use
+
+S42-T2 ties a direct operator authorization to its genuine transcript row and consumes it once under the shared state lock. This closes GPT-PM's finding that one request could approve repeated plan exits. The focused regression covers reuse, a new operator request, and concurrent calls.

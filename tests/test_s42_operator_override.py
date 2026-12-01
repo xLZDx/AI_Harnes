@@ -5,7 +5,9 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
@@ -117,6 +119,10 @@ def _go_decision(client: str, rows: list[dict]) -> str:
 def _plan_decision(rows: list[dict]) -> str:
     box = _sandbox("plan")
     transcript = _write_transcript(box, "claude", rows)
+    return _plan_call(box, transcript)
+
+
+def _plan_call(box: Path, transcript: Path) -> str:
     payload = {
         "tool_name": "ExitPlanMode",
         "permission_mode": "bypassPermissions",
@@ -124,6 +130,16 @@ def _plan_decision(rows: list[dict]) -> str:
         "transcript_path": str(transcript),
     }
     return _call_hook(PLAN_GATE, payload, box, _env(box))
+
+
+def _append_claude_user(transcript: Path, text: str, timestamp: str) -> None:
+    row = {
+        "type": "user",
+        "timestamp": timestamp,
+        "message": {"role": "user", "content": text},
+    }
+    with transcript.open("a", encoding="utf-8", newline="\n") as stream:
+        stream.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
 def test_direct_edit_authority_comes_only_from_the_latest_genuine_user_message():
@@ -182,6 +198,43 @@ def test_plan_approval_gate_accepts_direct_edit_or_literal_go_but_not_a_neutral_
     assert _plan_decision([{"role": "user", "text": "Create the configuration file."}]) == "allow"
     assert _plan_decision([{"role": "user", "text": "Please inspect the draft."}]) == "deny"
     assert _plan_decision([{"role": "user", "text": "GO"}]) == "allow"
+
+
+def test_plan_direct_edit_authority_is_consumed_and_requires_a_new_genuine_message():
+    box = _sandbox("plan_consumption")
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user",
+        "text": "Create the configuration file.",
+    }])
+
+    assert _plan_call(box, transcript) == "allow"
+    assert _plan_call(box, transcript) == "deny"
+
+    _append_claude_user(
+        transcript,
+        "Create the configuration file.",
+        "2026-12-01T12:00:01Z",
+    )
+    assert _plan_call(box, transcript) == "allow"
+
+
+def test_plan_direct_edit_authority_is_consumed_once_by_parallel_calls():
+    box = _sandbox("plan_parallel_consumption")
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user",
+        "text": "Create the configuration file.",
+    }])
+    ready = Barrier(2)
+
+    def invoke() -> str:
+        ready.wait(timeout=15)
+        return _plan_call(box, transcript)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        calls = [pool.submit(invoke) for _ in range(2)]
+        decisions = [call.result(timeout=90) for call in calls]
+
+    assert sorted(decisions) == ["allow", "deny"], decisions
 
 
 if __name__ == "__main__":

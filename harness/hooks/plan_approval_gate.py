@@ -14,13 +14,12 @@ report_gate) matches only Bash|PowerShell.
 
 What this hook does: when permission_mode is bypassPermissions (the one mode where the dialog is
 provably not shown), ExitPlanMode is denied unless the current genuine operator message directly
-requests implementation of the proposed work, or a genuine operator-typed message containing a
-literal GO or GO (Cyrillic) has arrived since the last time this same check consumed one. "Genuine"
-reuses _report_common's own definition -- a real user-typed row, not a tool_result, not hook
-feedback, not a sidechain/subagent message, not a compaction boundary. "Since the last consumed one"
-is a one-way marker (by transcript timestamp, per-session) so a single old GO for gate N cannot
-silently reauthorize an unrelated gate N+1 opened later in the same transcript -- mirroring the
-Sec4 text itself: "A literal GO / GO authorizes only the currently proposed implementation gate."
+requests implementation of the proposed work and has not already authorized an exit, or a genuine
+operator-typed message containing a literal GO or ГО has arrived since the last time this same check
+consumed one. "Genuine" reuses _report_common's own definition -- a real user-typed row, not a
+tool_result, not hook feedback, not a sidechain/subagent message, not a compaction boundary. Direct
+requests are consumed atomically by transcript row identity; GO remains a one-way marker by
+transcript timestamp. A single old authorization cannot silently reauthorize a later plan exit.
 
 In every OTHER permission mode (default/plan/acceptEdits/anything else, including a missing or
 unrecognized field), the dialog is real and a click on it is real consent -- this hook allows
@@ -90,13 +89,46 @@ def load_marker(path: Path | None) -> str | None:
     return None
 
 
-def save_marker(path: Path | None, timestamp: str) -> None:
+def _read_marker(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("plan approval marker is not an object")
+    return value
+
+
+def save_marker(path: Path | None, timestamp: str) -> bool:
     if path is None or not timestamp:
-        return
+        return False
     try:
-        path.write_text(json.dumps({"timestamp": timestamp}), encoding="utf-8")
-    except OSError:
-        pass
+        with agentio.file_lock(path, wait=0.5) as got:
+            if not got:
+                return False
+            value = _read_marker(path)
+            value["timestamp"] = timestamp
+            agentio.atomic_write_text(path, json.dumps(value))
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def consume_operator_message(path: Path | None, source_id: str | None) -> bool:
+    """Atomically consume one direct edit instruction, so another plan exit cannot reuse it."""
+    if path is None or not source_id:
+        return False
+    try:
+        with agentio.file_lock(path, wait=0.5) as got:
+            if not got:
+                return False
+            value = _read_marker(path)
+            if value.get("operator_message_id") == source_id:
+                return False
+            value["operator_message_id"] = source_id
+            agentio.atomic_write_text(path, json.dumps(value))
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def latest_genuine_go(transcript_path: str, after: str | None) -> str | None:
@@ -170,16 +202,18 @@ def main():
     if agentio.operator_forbids_edit(data):
         deny("The latest genuine operator message prohibits edits; the plan cannot proceed to implementation.")
         return
-    if agentio.operator_directly_requests_edit(data):
-        allow()
-        return
-
     transcript_path = data.get("transcript_path")
     if not transcript_path:
         allow()
         return
 
     mpath = marker_path(transcript_path)
+    direct_id = agentio.operator_edit_authorization_id(data)
+    if direct_id:
+        if consume_operator_message(mpath, direct_id):
+            allow()
+            return
+
     after = load_marker(mpath)
 
     hit = latest_genuine_go(transcript_path, after)

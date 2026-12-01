@@ -281,13 +281,13 @@ def _codex_records(obj: dict):
 
 
 def records(transcript_path) -> list[dict]:
-    """Every record of a transcript as {kind: user|assistant|tool_use|tool_result, text|name|input}.
+    """Transcript records with their source row identity for single-use authorization checks.
     A Claude user message that only carries tool results is not a 'user' record."""
     out: list[dict] = []
     try:
         path = Path(transcript_path)
         with path.open(encoding="utf-8", errors="replace") as fh:
-            for line in fh:
+            for source_line, line in enumerate(fh, start=1):
                 try:
                     obj = json.loads(line)
                 except ValueError:
@@ -295,7 +295,9 @@ def records(transcript_path) -> list[dict]:
                 if not isinstance(obj, dict):
                     continue
                 try:
-                    out.extend(_codex_records(obj) if obj.get("type") == "response_item" else _claude_records(obj))
+                    row_records = (_codex_records(obj) if obj.get("type") == "response_item"
+                                   else _claude_records(obj))
+                    out.extend({**record, "source_id": str(source_line)} for record in row_records)
                 except (AttributeError, TypeError, ValueError):
                     continue  # one malformed row must not hide the rest of the transcript
     except (OSError, TypeError, ValueError):
@@ -466,16 +468,18 @@ def _strip_injected_xml(text: str) -> str | None:
     return "".join(kept)
 
 
-def _current_operator_instruction(data: dict) -> tuple[str | None, bool]:
-    """Return the latest sanitized user message and whether its authorization text was ambiguous."""
+def _current_operator_instruction(data: dict) -> tuple[str | None, bool, str | None]:
+    """Return the latest sanitized user message, ambiguity flag, and transcript row identity."""
     text = None
     invalid = False
+    source_id = None
     for record in current_turn(data.get("transcript_path") or ""):
         if record["kind"] != "user" or not record.get("whole_user"):
             continue
         if record.get("authorization_invalid"):
             text = None
             invalid = True
+            source_id = record.get("source_id")
             continue
         candidate = str(record.get("text") or "").strip()
         if not candidate or candidate.startswith("Stop hook feedback:") or _AUTOMATED_STATUS_TEXT_RE.match(candidate):
@@ -484,23 +488,25 @@ def _current_operator_instruction(data: dict) -> tuple[str | None, bool]:
         if sanitized is None:
             text = None
             invalid = True
+            source_id = record.get("source_id")
             continue
         sanitized = sanitized.strip()
         if sanitized:
             text = sanitized
             invalid = False
-    return text, invalid
+            source_id = record.get("source_id")
+    return text, invalid, source_id
 
 
 def current_operator_text(data: dict) -> str | None:
     """Return only the latest genuine, unambiguous user message in the current turn."""
-    text, invalid = _current_operator_instruction(data)
+    text, invalid, _ = _current_operator_instruction(data)
     return None if invalid else text
 
 
 def operator_forbids_edit(data: dict) -> bool:
     """A current no-edit instruction or ambiguous operator text forbids file edits."""
-    text, invalid = _current_operator_instruction(data)
+    text, invalid, _ = _current_operator_instruction(data)
     return invalid or bool(text and _has_edit_cancellation(text))
 
 
@@ -511,9 +517,21 @@ def _has_edit_cancellation(text: str) -> bool:
 
 def operator_directly_requests_edit(data: dict) -> bool:
     """Recognize an explicit edit command in the latest genuine operator message in this turn only."""
-    text, invalid = _current_operator_instruction(data)
+    text, invalid, _ = _current_operator_instruction(data)
     if invalid or not text or _has_edit_cancellation(text):
         return False
+    return _contains_direct_edit_request(text)
+
+
+def operator_edit_authorization_id(data: dict) -> str | None:
+    """Identity of the genuine transcript row that explicitly authorizes edits, if any."""
+    text, invalid, source_id = _current_operator_instruction(data)
+    if invalid or not source_id or not text or _has_edit_cancellation(text):
+        return None
+    return source_id if _contains_direct_edit_request(text) else None
+
+
+def _contains_direct_edit_request(text: str) -> bool:
     for line in text.splitlines():
         visible = line.strip()
         visible = re.sub(r"^[\\*_#-]+\s*", "", visible)

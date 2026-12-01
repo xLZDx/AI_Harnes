@@ -728,4 +728,7 @@ Kind: SHORTCOMING. Facts: a current explicit implementation request passed the G
 Kind: SUCCESS. Facts: S42-T3 documents the requested Hydrogen/Neon policy for Antigravity agents while explicitly forbidding Codex from invoking Gemini or spending its quota without a separate operator instruction. Root cause avoided: model-routing guidance could be mistaken for authorization to run a provider. Layer: shared Harness rules. Rule: specify the model/effort pair and unavailable-provider behavior while keeping model invocation authorization separate.
 
 Kind: SUCCESS. Facts: S42-T4 puts the requested implementation limits and coder report fields in the shared rule source without changing test files or enabling prohibited checks. Root cause avoided: broad guardrails could otherwise be read as permission to run banned checks or edit tests. Layer: shared Harness rules. Rule: make evidence requirements conditional on permitted checks and preserve explicit test protection.
+
+
+Kind: SHORTCOMING. Facts: a direct edit request could approve multiple plan exits, including a later changed plan. Root cause: the authorization was not tied to a consumed transcript message. Layer caught it: GPT-PM exact-commit review. Rule: consume direct plan authorization atomically by genuine user-message identity; cover retries and concurrent calls.
 </pre></main></body></html>
