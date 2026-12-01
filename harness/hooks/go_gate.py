@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-r"""PreToolUse hook -- mechanically enforces CLAUDE.md Sec4/Sec20: no mutating tool call proceeds
-without an UNAMBIGUOUS GO -- the operator's own literal GO/GO (Cyrillic), a genuine, correlated
-GPT-PM VERDICT: APPROVE receipt (Sec20's own transport, Sec15's review.js), or (added 2026-09-17,
-same day, on explicit operator GO -- "2 ГО") a GPT-PM-approved, in-progress Rosetta plan for this
-session and repo (Sec19's `pm_rosetta_go`). All three sources are valid; what this hook exists to
+r"""PreToolUse hook -- mechanically enforces CLAUDE.md Sec4/Sec20: a mutating tool call needs
+explicit operator authority -- a direct current-turn edit request, the operator's own literal GO/ГО,
+a genuine, correlated GPT-PM VERDICT: APPROVE receipt (Sec20's own transport, Sec15's review.js),
+or (added 2026-09-17, same day, on explicit operator GO -- "2 ГО") a GPT-PM-approved,
+in-progress Rosetta plan for this session and repo (Sec19's `pm_rosetta_go`). These sources are valid;
+what this hook exists to
 reject is an INTERPRETED signal masquerading as any of them -- an ambiguous operator remark, a
 paraphrased or uncorrelated GPT-PM reply, a stale/fail-open receipt, an unapproved or closed plan.
 
@@ -65,11 +66,10 @@ Decision-log APPEND-ONLY carve-out -- added 2026-09-25 (operator report: this sy
 per-project convention of a continuously updated `core/DECISION_LOG.md`, reminded on nearly every
 turn, was hitting this hook's "Edit/Write always needs GO" rule on every single entry). Narrowed via
 `AskUserQuestion` to append-only, not a blanket file exemption: an Edit/Write/MultiEdit targeting a
-`DECISION_LOG.md` file (any repo, matched by basename) is exempt ONLY when the new content has the
+`DECISION_LOG.md` file (any repo, matched by basename) is exempt when the new content has the
 existing content as an exact prefix -- nothing on disk can be removed or altered, only grown. See
-`_decision_log_append_exempt` and its docstring for the full mechanism; this is the first carve-out
-in this hook that touches Edit/Write's own "always needs GO" rule at all -- every OTHER Edit/Write
-target, and any non-append shape of edit to this same file, is completely unaffected.
+`_decision_log_append_exempt` and its docstring for the full mechanism; other Edit/Write targets
+also allow a direct edit request from the latest genuine operator message in this turn.
 
 Operator-GO oracle, AskUserQuestion extension -- added 2026-09-24 (operator report: a session
 offered "ГО на исправление этих N находок" as a selectable AskUserQuestion option, the operator
@@ -204,8 +204,8 @@ historical value in the real receipts file plus a live end-to-end run of the act
 receipt, or a real git repo with zero receipts -> deny, unchanged). Full regression (73 unit + 15
 e2e + 9 AskUserQuestion) green. See `feedback-go-gate-mechanical-enforcement` (auto memory) for
 detail. This was purely a bug fix restoring an already-documented Sec20 path to working order --
-it does not by itself touch the separate, much larger question (raised the same day) of whether
-Edit/Write should require a GO at all outside a live operator chat request.
+the direct current-turn edit request now also authorizes ordinary Edit/Write calls; the separate
+GPT-PM receipt and destructive-command gates continue to run independently.
 
 2026-09-30: new narrow Bash-only `$(...)` carve-out (`_bash_subexpr_all_safe`/
 `_is_safe_bash_subexpr`/`_SAFE_BASH_SUBEXPR_RE`) for the exact shape
@@ -1710,8 +1710,9 @@ REASON_TEMPLATE = (
 # reminds of this on every turn -- so requiring a fresh GO for every single entry is pure friction
 # with no matching risk: this is a journal, not executable code or a governance-hash file.
 #
-# NOT a blanket exemption: Edit/Write/NotebookEdit/MultiEdit still always need GO for every OTHER
-# target, and even for THIS file, only a byte-preserving APPEND is exempt -- deleting or rewriting
+# NOT a blanket exemption: an Edit/Write/NotebookEdit/MultiEdit needs GO unless the latest genuine
+# operator message directly requests an edit in this turn. For this file, only a byte-preserving
+# APPEND is exempt -- deleting or rewriting
 # any existing entry (falsifying the audit trail this file exists to be) still requires GO exactly
 # like before. The safety property is deliberately simple and easy to verify: the new content must
 # have the old content as an exact PREFIX, so nothing already on disk can be removed or altered,
@@ -1895,6 +1896,12 @@ def main():
         return
 
     if not is_mutation:
+        allow()
+        return
+
+    # An explicit current-turn edit request is the operator's authorization for ordinary code changes.
+    # The destructive-command and GPT-PM receipt hooks remain separate and still evaluate the call.
+    if tool_name not in ("Bash", "PowerShell") and agentio.operator_directly_requests_edit(data):
         allow()
         return
 

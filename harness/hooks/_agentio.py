@@ -153,14 +153,54 @@ def _text_of(content) -> str:
     return ""
 
 
+_AUTOMATED_STATUS_TEXT_RE = re.compile(r"^tools?\s+loaded\.?$", re.I)
+
+
 def _claude_records(obj: dict):
     t = obj.get("type")
+    if t == "attachment":
+        # Keep a turn boundary even when the attachment is not trusted as operator text.
+        yield {"kind": "user_boundary", "text": ""}
+        if obj.get("isCompactSummary") or obj.get("isMeta") or obj.get("isSidechain"):
+            return
+        attachment = obj.get("attachment") or {}
+        origin = attachment.get("origin") if isinstance(attachment, dict) else None
+        if (not isinstance(attachment, dict) or attachment.get("type") != "queued_command"
+                or not isinstance(origin, dict) or origin.get("kind") != "human"):
+            return
+        prompt = attachment.get("prompt")
+        if isinstance(prompt, list):
+            text = "".join(b.get("text", "") for b in prompt
+                           if isinstance(b, dict) and b.get("type") == "text")
+            if text.strip():
+                yield {"kind": "user", "text": text, "whole_user": True}
+        return
     if t not in ("user", "assistant"):
         return
     msg = obj.get("message") or {}
     if not isinstance(msg, dict):
+        if t == "user":
+            yield {"kind": "user_boundary", "text": ""}
         return
     content = msg.get("content")
+    if t == "user":
+        tool_results_only = isinstance(content, list) and bool(content) and all(
+            isinstance(b, dict) and b.get("type") == "tool_result" for b in content
+        )
+        status_text = content if isinstance(content, str) else (
+            "\n".join(b.get("text", "") for b in content)
+            if isinstance(content, list) and all(isinstance(b, dict) and b.get("type") == "text" for b in content)
+            else ""
+        )
+        if not tool_results_only and not _AUTOMATED_STATUS_TEXT_RE.fullmatch(status_text.strip()):
+            # A rejected or injected user row must invalidate stale authorization; tool outputs and
+            # the exact automated status row do not begin a new operator turn.
+            yield {"kind": "user_boundary", "text": ""}
+    if obj.get("isCompactSummary") or obj.get("isMeta") or obj.get("isSidechain"):
+        return
+    origin = obj.get("origin")
+    if isinstance(origin, dict) and origin.get("kind") not in (None, "human"):
+        return
     if isinstance(content, str):
         yield {"kind": t, "text": content, "whole_user": t == "user"}
         return
@@ -195,6 +235,10 @@ def _codex_records(obj: dict):
     if pt == "message":
         role = p.get("role")
         text = _text_of(p.get("content"))
+        automated_status = role == "user" and _AUTOMATED_STATUS_TEXT_RE.fullmatch(text.strip())
+        if role == "user" and not automated_status:
+            # A rejected/injected newest user row must prevent stale-message authorization.
+            yield {"kind": "user_boundary", "text": ""}
         valid_user = role == "user" and isinstance(p.get("content"), list) and all(
             isinstance(b, dict) and b.get("type") == "input_text" and isinstance(b.get("text"), str)
             for b in p["content"]
@@ -239,12 +283,56 @@ def records(transcript_path) -> list[dict]:
 
 
 def current_turn(transcript_path) -> list[dict]:
-    """Records after the last genuine user message (the user message itself included first)."""
+    """Records after the latest user-row boundary, including rejected/injected rows."""
     recs = records(transcript_path)
     for i in range(len(recs) - 1, -1, -1):
-        if recs[i]["kind"] == "user" and recs[i].get("text", "").strip():
+        if recs[i]["kind"] == "user_boundary":
             return recs[i:]
     return recs
+
+
+_QUOTED_TEXT_RE = re.compile(r"`[^`]*`|'[^']*'|\"[^\"]*\"|“[^”]*”|«[^»]*»", re.S)
+_DIRECT_EDIT_RE = re.compile(
+    r"^(?:(?:please|kindly)\s+)?(?:fix|update|change|edit|add|implement|modify|write|create|configure|"
+    r"исправь|поправь|обнови|измени|добавь|внеси|реализуй|напиши|создай|настрой)\b",
+    re.I,
+)
+
+
+def current_operator_text(data: dict) -> str | None:
+    """Return only the latest genuine user message in the current turn, excluding hook feedback."""
+    text = None
+    for record in current_turn(data.get("transcript_path") or ""):
+        if record["kind"] != "user" or not record.get("whole_user"):
+            continue
+        candidate = str(record.get("text") or "").strip()
+        if not candidate or candidate.startswith("Stop hook feedback:") or _AUTOMATED_STATUS_TEXT_RE.match(candidate):
+            continue
+        if CODEX_INJECTED_RE.search(candidate):
+            continue
+        text = candidate
+    return text
+
+
+def operator_directly_requests_edit(data: dict) -> bool:
+    """Recognize an explicit edit command in the latest genuine operator message in this turn only."""
+    text = current_operator_text(data)
+    if not text:
+        return False
+    fence = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(("```", "~~~")):
+            marker = stripped[:3]
+            fence = None if fence == marker else (marker if fence is None else fence)
+            continue
+        if fence or stripped.startswith(">"):
+            continue
+        visible = _QUOTED_TEXT_RE.sub(" ", stripped).strip()
+        visible = re.sub(r"^[\\*_#-]+\s*", "", visible)
+        if _DIRECT_EDIT_RE.match(visible):
+            return True
+    return False
 
 
 def turn_tool_output(transcript_path) -> str:
@@ -268,7 +356,7 @@ _RESUME_COMMANDS = {"продолжай", "возобнови", "возобно�
 
 
 def operator_paused(data: dict) -> bool:
-    """Honor the last explicit session-control command from a genuine user message."""
+    """Honor the latest complete genuine user control command; ignore mixed/injected records."""
     for record in reversed(records(data.get("transcript_path") or "")):
         if record["kind"] != "user" or not record.get("whole_user"):
             continue

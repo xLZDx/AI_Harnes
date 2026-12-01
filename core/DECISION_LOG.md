@@ -999,3 +999,9 @@ ChatGPT approved both exact staged candidates for a local maintenance commit: re
 ### 2026-12-01 — Keep d816690 in S42 without reusing its approval
 
 S42 is based on d816690, while origin/main was bb3b215. `git merge-base --is-ancestor d816690 HEAD` returned 0, and `git diff --stat origin/main...HEAD` showed the pending maintenance commit's 17-file release diff. The ledger's global approval names d816690 but has no S42 scope; S42 task commit lists are empty. Therefore d816690 remains in the S42 delivery history, but its earlier maintenance approval is not an S42 task-commit or sprint-review receipt. New S42 commits and the final delivery require their own scope-bound reviews.
+
+### 2026-12-01 — Direct operator edit requests outrank the GO workflow hook
+
+The latest genuine operator message may directly request a code edit without a separate GO token. The GO hook now recognizes only direct edit commands in that current user message; it ignores assistant text, injected hook rows, quoted passages, and older turns. This exception applies to ordinary Edit/Write calls only. Destructive-command protections and GPT-PM commit/push receipts remain separate gates.
+
+The first S42-T2 commit message placed `Task: S42-T2` in the preceding paragraph, so the post-commit ledger parser did not record its SHA. Correct the message before review and confirm the post-commit ledger records the resulting HEAD.

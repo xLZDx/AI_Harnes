@@ -708,4 +708,8 @@ Kind: SHORTCOMING. Facts: the first squash safeguard ran only when zero sprint c
 ## 2026-12-01 - Keep maintenance approvals out of sprint receipts
 
 Kind: SUCCESS. Facts: S42 descends from d816690 and includes it relative to origin/main, but the ledger&#x27;s global approval for that SHA has no sprint scope and S42 has no task commit receipts. Root cause avoided: treating a matching HEAD as proof that a different review scope was approved. Layer: Git ancestry and ledger receipt inspection. Rule: include pending maintenance history by ancestry, but require separate task and sprint receipts for S42.
+
+Kind: SUCCESS. Facts: a valid direct edit instruction was being rejected by the GO hook, while stale, injected, and assistant-written text must not authorize an edit. Root cause: the hook treated a separate GO token as the only operator signal for ordinary edit tools and scanned beyond the current user turn. Layer: current-turn transcript adapter and GO hook. Rule: accept a direct edit request only from the latest genuine operator message, and leave destructive-command and GPT-PM receipt gates independent.
+
+Kind: SHORTCOMING. Facts: commit-hook did not record the first S42-T2 SHA because `Task: S42-T2` was on the same line as the commit description. Root cause: task detection requires the marker at the start of its own line. Layer: post-commit ledger recording. Rule: put `Task: &lt;ID&gt;` on its own line and check the ledger event before requesting review.
 </pre></main></body></html>
