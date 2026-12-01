@@ -55,6 +55,27 @@ in the same message cancels the edit authorization.
 9. Every unresolved question goes to the backlog and is reviewed at sprint end if it blocks other work, or at the end of
    the planned pass.
 
+## Mandatory implementation order and reporting (operator 2026-12-01)
+1. Implement only the accepted specification and sprint plan. Do not expand scope, refactor unrelated files, or change a
+   public API contract without an explicit task requirement.
+2. Existing tests under `tests/` are protected. Do not edit, delete, skip, or disable them to make a build pass. Fix the
+   implementation when a test fails. If a test is genuinely obsolete because the operator changed the contract, stop and
+   request explicit confirmation with the reason before changing that test.
+3. For checks permitted by the project and operator, stop after three fix-and-check iterations if tests or type checks
+   still fail. Report the root cause and attempts, then hand off to the operator or a more capable model. This limit does
+   not authorize checks that are otherwise prohibited.
+4. Claim code works or checks pass only with command output from the required checks run after the final file edit. A
+   prohibited or unrun check is `NOT_RUN` with its reason.
+5. Keep the diff minimal, readable, and logically complete.
+
+Coder final reports use this format:
+- **What changed:** 2–5 bullets with links to changed files.
+- **Verification protocol:** exact commands and actual `PASS` / `FAIL` status, including test counts. Mark unrun checks
+  `NOT_RUN` with the reason.
+- **Tests affected:** whether files under `tests/` changed, with the exact reason and explicit operator confirmation if a
+  changed contract made an existing test obsolete.
+- **Risks and assumptions:** uncovered edge cases and items that need reviewer attention.
+
 ## Agents
 - In Claude Code agents run on Sonnet (latest) with effort medium. Opus only when the
   operator explicitly authorizes that run, effort high. In Codex agents run on the latest
