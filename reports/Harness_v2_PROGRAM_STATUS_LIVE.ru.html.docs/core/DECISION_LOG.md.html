@@ -1014,5 +1014,7 @@ The follow-up for S42-T2 hardens transcript parsing so quoted or malformed instr
 
 GPT-PM request b5302206-7d8c-43a9-a0f5-e54b811457f8 returned REVISE for d506144. Its three findings were: ambiguous nested quotation boundaries, incomplete injected XML tag prefixes, and typographic apostrophes bypassing no-edit cancellation. The implementation now tracks nested quote pairs and rejects unmatched boundaries, rejects incomplete recognized XML prefixes, and normalizes right-curly apostrophes only for cancellation matching. Tests remain NOT_RUN until all S42 stories are implemented.
 
+GPT-PM request b5302206-7d8c-43a9-a0f5-e54b811457f9 returned REVISE for aa6e211. A possessive apostrophe in a directory name could make the sanitizer discard the entire current instruction and hide its no-edit cancellation. The follow-up preserves trailing possessive apostrophes and treats ambiguous authorization text as an edit prohibition; the latest valid explicit instruction remains the only source of direct edit authorization. Tests remain NOT_RUN until all S42 stories are implemented.
+
 GPT-PM returned REVISE for S42-T2 commit 639499bbeb5fbb6f8b89641059ef2ace8d135b23. Local source inspection confirmed the reported risks: multiline quotations were filtered line-by-line, embedded hook context could reach the edit matcher, and a later no-edit instruction did not cancel an earlier edit request. Fix these before requesting a new exact-head review; do not treat any external inspection claim as authorized evidence.
 </pre></main></body></html>

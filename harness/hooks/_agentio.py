@@ -345,7 +345,7 @@ _EDIT_CANCELLATION_RE = re.compile(
 )
 
 
-def _operator_instruction_text(text: str) -> str:
+def _operator_instruction_text(text: str) -> str | None:
     """Remove quoted examples, code blocks, block quotes, and embedded injected context."""
     lines = []
     fence = None
@@ -360,10 +360,10 @@ def _operator_instruction_text(text: str) -> str:
         lines.append(line)
     clean = _strip_quoted_spans("\n".join(lines))
     if clean is None:
-        return ""
+        return None
     clean = _strip_injected_xml(clean)
     if clean is None:
-        return ""
+        return None
     clean = _AGENTS_CONTEXT_RE.sub(" ", clean)
     return clean
 
@@ -392,6 +392,12 @@ def _strip_quoted_spans(text: str) -> str | None:
 
         previous = text[index - 1] if index else ""
         following = text[index + 1] if index + 1 < len(text) else ""
+        matching_ascii_single = bool(stack and stack[-1][1] == "'")
+        matching_curly_single = bool(stack and stack[-1][1] == "’")
+        if char == "'" and not matching_ascii_single and word_char(previous) and not word_char(following):
+            continue  # trailing possessive apostrophe, such as developers' directory
+        if char == "’" and not matching_curly_single and word_char(previous) and not word_char(following):
+            continue  # trailing typographic possessive apostrophe
         if char in ("'", "’") and word_char(previous) and word_char(following):
             continue  # apostrophe inside a word, such as don't or operator’s
 
@@ -453,26 +459,38 @@ def _strip_injected_xml(text: str) -> str | None:
     return "".join(kept)
 
 
-def current_operator_text(data: dict) -> str | None:
-    """Return only the latest genuine user message in the current turn, excluding hook feedback."""
+def _current_operator_instruction(data: dict) -> tuple[str | None, bool]:
+    """Return the latest sanitized user message and whether its authorization text was ambiguous."""
     text = None
+    invalid = False
     for record in current_turn(data.get("transcript_path") or ""):
         if record["kind"] != "user" or not record.get("whole_user"):
             continue
         candidate = str(record.get("text") or "").strip()
         if not candidate or candidate.startswith("Stop hook feedback:") or _AUTOMATED_STATUS_TEXT_RE.match(candidate):
             continue
-        candidate = _operator_instruction_text(candidate).strip()
-        if not candidate:
+        sanitized = _operator_instruction_text(candidate)
+        if sanitized is None:
+            text = None
+            invalid = True
             continue
-        text = candidate
-    return text
+        sanitized = sanitized.strip()
+        if sanitized:
+            text = sanitized
+            invalid = False
+    return text, invalid
+
+
+def current_operator_text(data: dict) -> str | None:
+    """Return only the latest genuine, unambiguous user message in the current turn."""
+    text, invalid = _current_operator_instruction(data)
+    return None if invalid else text
 
 
 def operator_forbids_edit(data: dict) -> bool:
-    """A current-turn no-edit/review-only instruction overrides any earlier edit authorization."""
-    text = current_operator_text(data)
-    return bool(text and _has_edit_cancellation(text))
+    """A current no-edit instruction or ambiguous operator text forbids file edits."""
+    text, invalid = _current_operator_instruction(data)
+    return invalid or bool(text and _has_edit_cancellation(text))
 
 
 def _has_edit_cancellation(text: str) -> bool:
@@ -482,8 +500,8 @@ def _has_edit_cancellation(text: str) -> bool:
 
 def operator_directly_requests_edit(data: dict) -> bool:
     """Recognize an explicit edit command in the latest genuine operator message in this turn only."""
-    text = current_operator_text(data)
-    if not text or _has_edit_cancellation(text):
+    text, invalid = _current_operator_instruction(data)
+    if invalid or not text or _has_edit_cancellation(text):
         return False
     for line in text.splitlines():
         visible = line.strip()
