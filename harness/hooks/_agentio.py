@@ -11,6 +11,7 @@ Hooks call these helpers instead of reading the raw fields. Stdlib only; never r
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -287,7 +288,7 @@ def records(transcript_path) -> list[dict]:
     try:
         path = Path(transcript_path)
         with path.open(encoding="utf-8", errors="replace") as fh:
-            for source_line, line in enumerate(fh, start=1):
+            for line in fh:
                 try:
                     obj = json.loads(line)
                 except ValueError:
@@ -295,9 +296,17 @@ def records(transcript_path) -> list[dict]:
                 if not isinstance(obj, dict):
                     continue
                 try:
-                    row_records = (_codex_records(obj) if obj.get("type") == "response_item"
-                                   else _claude_records(obj))
-                    out.extend({**record, "source_id": str(source_line)} for record in row_records)
+                    row_records = list(_codex_records(obj) if obj.get("type") == "response_item"
+                                       else _claude_records(obj))
+                    if any(record.get("kind") == "user" and record.get("whole_user")
+                           for record in row_records):
+                        source_id = hashlib.sha256(json.dumps(
+                            obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                        ).encode("utf-8")).hexdigest()
+                        out.extend({**record, "source_id": source_id} if record.get("kind") == "user"
+                                   else record for record in row_records)
+                    else:
+                        out.extend(row_records)
                 except (AttributeError, TypeError, ValueError):
                     continue  # one malformed row must not hide the rest of the transcript
     except (OSError, TypeError, ValueError):
@@ -326,8 +335,14 @@ _INJECTED_XML_PREFIX_RE = re.compile(
 _AGENTS_CONTEXT_RE = re.compile(r"^\s*#\s*AGENTS\.md instructions\b.*\Z", re.I | re.M | re.S)
 _EDIT_VERBS_EN = r"fix|update|change|edit|add|implement|modify|write|create|configure"
 _EDIT_VERBS_RU = r"редактир\w*|меня\w*|прав\w*|поправ\w*|измен\w*|добав\w*|внос\w*|исправ\w*|реализ\w*|пиш\w*|напиш\w*|созда\w*|настрой\w*|настраива\w*|обнов\w*"
+_DIRECT_EDIT_VERBS = rf"(?:{_EDIT_VERBS_EN}|исправь|поправь|обнови|измени|добавь|внеси|реализуй|напиши|создай|настрой)"
 _DIRECT_EDIT_RE = re.compile(
-    rf"^(?:(?:please|kindly)\s+)?(?:{_EDIT_VERBS_EN}|исправь|поправь|обнови|измени|добавь|внеси|реализуй|напиши|создай|настрой)\b",
+    rf"^(?:(?:please|kindly|пожалуйста)\s+)?{_DIRECT_EDIT_VERBS}\b",
+    re.I,
+)
+_QUESTION_EDIT_RE = re.compile(
+    rf"^(?:(?:can|could|would)\s+you\s+(?:please\s+)?{_EDIT_VERBS_EN}|"
+    rf"(?:можешь|можете|могли\s+бы)\s+(?:пожалуйста\s+)?{_EDIT_VERBS_RU})\b",
     re.I,
 )
 _EDIT_CANCELLATION_RE = re.compile(
@@ -469,7 +484,7 @@ def _strip_injected_xml(text: str) -> str | None:
 
 
 def _current_operator_instruction(data: dict) -> tuple[str | None, bool, str | None]:
-    """Return the latest sanitized user message, ambiguity flag, and transcript row identity."""
+    """Return the latest sanitized user message, ambiguity flag, and stable transcript-row identity."""
     text = None
     invalid = False
     source_id = None
@@ -535,8 +550,9 @@ def _contains_direct_edit_request(text: str) -> bool:
     for line in text.splitlines():
         visible = line.strip()
         visible = re.sub(r"^[\\*_#-]+\s*", "", visible)
-        if _DIRECT_EDIT_RE.match(visible):
-            return True
+        for sentence in re.split(r"(?<=[.!?;])\s+", visible):
+            if _DIRECT_EDIT_RE.match(sentence) or _QUESTION_EDIT_RE.match(sentence):
+                return True
     return False
 
 

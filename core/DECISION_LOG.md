@@ -1043,3 +1043,6 @@ GPT-PM review of b9d5a6a also found a GO/direct-message fallback and a stale-row
 
 
 The exact-head regression then exposed a stale call site: the gate passed no transcript payload to the new locked recheck, and its outer fail-open path allowed it. The caller now supplies that payload; the same six-file focused test is rerun on the correction commit.
+
+
+Internal S42 review found that direct edit detection missed requests after context and question-form requests, and that line-number identities could be reused after transcript rewrites. The follow-up parses sentence/question starts and binds consumption to a digest of the canonical genuine transcript row, with consumed identities retained under the state lock.

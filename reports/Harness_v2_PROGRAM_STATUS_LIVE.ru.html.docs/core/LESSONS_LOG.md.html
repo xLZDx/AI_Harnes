@@ -740,4 +740,7 @@ Kind: SHORTCOMING. Facts: a combined direct request and GO token could reuse aut
 
 
 Kind: SHORTCOMING. Facts: the new locked recheck had a required transcript argument, but the gate caller still used the old signature; the top-level fail-open path turned the TypeError into an allow. Root cause: caller and callee changed in separate steps without an exact-head test. Layer caught it: functional-test-reviewer regression. Rule: a fail-open hook must have regression coverage for errors at its actual entry point, not only for its helper.
+
+
+Kind: SHORTCOMING. Facts: direct requests outside the start of a line were missed, and a transcript line number could be reused after row replacement. Root cause: intent matching was too narrow and physical position was treated as identity. Layer caught it: internal code-reviewer and silent-failure-hunter. Rule: recognize direct commands at sentence/question boundaries and bind one-use authorization to a stable content identity.
 </pre></main></body></html>

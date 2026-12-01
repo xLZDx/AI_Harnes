@@ -118,10 +118,6 @@ def consume_operator_message(path: Path | None, source_id: str | None, data: dic
     if path is None or not source_id:
         return False
     try:
-        source_line = int(source_id)
-    except (TypeError, ValueError):
-        return False
-    try:
         with agentio.file_lock(path, wait=0.5) as got:
             if not got:
                 return False
@@ -130,21 +126,12 @@ def consume_operator_message(path: Path | None, source_id: str | None, data: dic
             if agentio.operator_edit_authorization_id(data) != source_id:
                 return False
             value = _read_marker(path)
-            consumed_line = value.get("operator_message_line")
-            if consumed_line is None:
-                legacy_id = value.get("operator_message_id")
-                if legacy_id is None:
-                    consumed_line = 0
-                elif isinstance(legacy_id, str) and legacy_id.isdecimal():
-                    consumed_line = int(legacy_id)
-                else:
-                    return False
-            elif type(consumed_line) is not int or consumed_line < 0:
+            consumed_ids = value.get("operator_message_ids", [])
+            if not isinstance(consumed_ids, list) or any(not isinstance(item, str) for item in consumed_ids):
                 return False
-            if source_line <= consumed_line:
+            if source_id in consumed_ids:
                 return False
-            value["operator_message_line"] = source_line
-            value.pop("operator_message_id", None)
+            value["operator_message_ids"] = [*consumed_ids, source_id]
             agentio.atomic_write_text(path, json.dumps(value))
         return True
     except (OSError, ValueError):
