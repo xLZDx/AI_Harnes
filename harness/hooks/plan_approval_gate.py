@@ -18,8 +18,8 @@ requests implementation of the proposed work and has not already authorized an e
 operator-typed message containing a literal GO or ГО has arrived since the last time this same check
 consumed one. "Genuine" reuses _report_common's own definition -- a real user-typed row, not a
 tool_result, not hook feedback, not a sidechain/subagent message, not a compaction boundary. Direct
-requests are consumed atomically by transcript row identity; GO remains a one-way marker by
-transcript timestamp. A single old authorization cannot silently reauthorize a later plan exit.
+requests and GO share one consumed-row identity list under the marker lock; GO also advances a
+timestamp cursor. A single old authorization cannot silently reauthorize a later plan exit.
 
 In every OTHER permission mode (default/plan/acceptEdits/anything else, including a missing or
 unrecognized field), the dialog is real and a click on it is real consent -- this hook allows
@@ -30,10 +30,11 @@ fixes the specific mechanism that failed (a UI-consent channel silently defeated
 mode), not a general "was there ever a GO" audit, which is a much larger, separate question the
 operator did not ask for here.
 
-Fail-open on any missing field, unreadable transcript, or internal error -- a safety net that can
-itself hang a session on every plan is worse than no net. This hook can only ever make plan-exit
-*stricter* than default Claude Code behavior; it can never grant a permission the harness itself
-would not have granted.
+Missing or unrecognized hook input and a missing transcript path remain fail-open so this hook
+does not break sessions outside its proven target. Once bypassPermissions and a transcript are
+present, authorization, marker-read, or marker-write failures deny plan exit. This hook can only
+ever make plan-exit *stricter* than default Claude Code behavior; it can never grant a permission
+the harness itself would not have granted.
 
 Kill switch: CLAUDE_PLAN_APPROVAL_GATE=off (session/process-level, set before this Claude Code
 process starts -- same convention as every other kill switch in this hook set).
@@ -53,7 +54,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _report_common import _non_human_origin, _operator_text, _tail_rows  # noqa: E402
 import _agentio as agentio  # noqa: E402
 
 GO_RE = re.compile(r"\bGO\b|\bГО\b", re.IGNORECASE)
@@ -78,17 +78,6 @@ def marker_path(transcript_path: str) -> Path | None:
         return None
 
 
-def load_marker(path: Path | None) -> str | None:
-    if path is None:
-        return None
-    try:
-        if path.is_file():
-            return json.loads(path.read_text(encoding="utf-8")).get("timestamp")
-    except (OSError, ValueError):
-        pass
-    return None
-
-
 def _read_marker(path: Path) -> dict:
     if not path.exists():
         return {}
@@ -98,18 +87,61 @@ def _read_marker(path: Path) -> dict:
     return value
 
 
-def save_marker(path: Path | None, timestamp: str) -> bool:
-    if path is None or not timestamp:
+def _next_consumed_ids(value: dict, source_id: str) -> list[str] | None:
+    consumed_ids = value.get("operator_message_ids", [])
+    if not isinstance(consumed_ids, list) or any(not isinstance(item, str) for item in consumed_ids):
+        return None
+    if value.get("operator_message_line") is not None:
+        # A line-only marker has no content identity, so transcript rewrites cannot be
+        # distinguished from a new request. Preserve it and fail closed for this session.
+        return None
+    legacy_id = value.get("operator_message_id")
+    if legacy_id is not None:
+        if not isinstance(legacy_id, str):
+            return None
+        if legacy_id.isdecimal():
+            # The numeric legacy format has the same transcript-rewrite ambiguity.
+            return None
+        elif re.fullmatch(r"[0-9a-f]{64}", legacy_id, re.I):
+            legacy_id = legacy_id.casefold()
+            if legacy_id.casefold() == source_id.casefold():
+                return None
+            if not any(item.casefold() == legacy_id for item in consumed_ids):
+                consumed_ids.append(legacy_id)
+        else:
+            return None
+    if any(item.casefold() == source_id.casefold() for item in consumed_ids):
+        return None
+    return [*consumed_ids, source_id]
+
+
+def consume_operator_go(path: Path | None, transcript_path: str,
+                        expected_hit: tuple[str, str, int] | None) -> bool:
+    """Atomically consume the latest genuine GO row; failures must deny plan exit."""
+    if path is None or not transcript_path or not expected_hit:
         return False
     try:
         with agentio.file_lock(path, wait=0.5) as got:
             if not got:
                 return False
             value = _read_marker(path)
+            after = value.get("timestamp")
+            if after is not None and (not isinstance(after, str) or not after):
+                return False
+            current_hit = latest_genuine_go(transcript_path, after)
+            if current_hit != expected_hit:
+                return False
+            source_id, timestamp, _ = current_hit
+            consumed_ids = _next_consumed_ids(value, source_id)
+            if consumed_ids is None:
+                return False
+            value["operator_message_ids"] = consumed_ids
             value["timestamp"] = timestamp
+            value.pop("operator_message_line", None)
+            value.pop("operator_message_id", None)
             agentio.atomic_write_text(path, json.dumps(value))
         return True
-    except (OSError, ValueError):
+    except Exception:
         return False
 
 
@@ -123,38 +155,60 @@ def consume_operator_message(path: Path | None, source_id: str | None, data: dic
                 return False
             # A later user message can arrive after this hook began waiting for the lock.
             # Re-read the transcript so an older snapshot cannot authorize the plan exit.
-            if agentio.operator_edit_authorization_id(data) != source_id:
+            current_id, source_line, source_timestamp, current_text = agentio.operator_edit_authorization(data)
+            if current_id != source_id or source_line is None:
                 return False
             value = _read_marker(path)
-            consumed_ids = value.get("operator_message_ids", [])
-            if not isinstance(consumed_ids, list) or any(not isinstance(item, str) for item in consumed_ids):
+            transcript_path = data.get("transcript_path")
+            if not isinstance(transcript_path, str) or not transcript_path:
                 return False
-            if source_id in consumed_ids:
+            last_go = value.get("timestamp")
+            if last_go is not None:
+                if not isinstance(last_go, str) or not last_go or not source_timestamp \
+                        or source_timestamp <= last_go:
+                    return False
+            consumed_ids = _next_consumed_ids(value, source_id)
+            if consumed_ids is None:
                 return False
-            value["operator_message_ids"] = [*consumed_ids, source_id]
+            value["operator_message_ids"] = consumed_ids
+            if GO_RE.search(current_text):
+                if not source_timestamp:
+                    return False
+                if last_go is None or source_timestamp > last_go:
+                    value["timestamp"] = source_timestamp
+            value.pop("operator_message_line", None)
+            value.pop("operator_message_id", None)
             agentio.atomic_write_text(path, json.dumps(value))
         return True
-    except (OSError, ValueError):
+    except Exception:
         return False
 
 
-def latest_genuine_go(transcript_path: str, after: str | None) -> str | None:
-    """Timestamp of the most recent genuine operator GO/GO row strictly after `after`, else None."""
-    best: str | None = None
-    for row in _tail_rows(transcript_path, full=True):
-        if row.get("type") != "user":
+def latest_genuine_go(transcript_path: str, after: str | None) -> tuple[str, str, int] | None:
+    """Identity, timestamp and line of the latest genuine GO row after `after`, else None."""
+    best: tuple[str, str, int] | None = None
+    for row in agentio.records(transcript_path):
+        if row.get("authorization_invalid"):
+            best = None
             continue
-        if row.get("isCompactSummary") or row.get("isMeta") or row.get("isSidechain"):
+        if row.get("kind") != "user" or not row.get("whole_user"):
             continue
-        if _non_human_origin(row):
+        # A newer genuine operator row supersedes an older unconsumed GO.
+        best = None
+        source_id = row.get("source_id")
+        source_line = row.get("source_line")
+        timestamp = row.get("source_timestamp")
+        if not isinstance(source_id, str) or not isinstance(source_line, int) or not isinstance(timestamp, str):
             continue
-        ts = row.get("timestamp") or ""
-        if after and ts <= after:
+        if after and timestamp <= after:
             continue
-        text = _operator_text((row.get("message") or {}).get("content"))
+        text = agentio._operator_instruction_text(row.get("text") or "")
+        if text is None:
+            continue
         if text and GO_RE.search(text):
-            if best is None or ts > best:
-                best = ts
+            candidate = (source_id, timestamp, source_line)
+            if best is None or (timestamp, source_line) > (best[1], best[2]):
+                best = candidate
     return best
 
 
@@ -206,32 +260,45 @@ def main():
         allow()
         return
 
-    if agentio.operator_forbids_edit(data):
-        deny("The latest genuine operator message prohibits edits; the plan cannot proceed to implementation.")
-        return
     transcript_path = data.get("transcript_path")
     if not transcript_path:
         allow()
         return
 
-    mpath = marker_path(transcript_path)
-    direct_id = agentio.operator_edit_authorization_id(data)
-    if direct_id:
-        if consume_operator_message(mpath, direct_id, data):
+    try:
+        if agentio.operator_forbids_edit(data):
+            deny("The latest genuine operator message prohibits edits; the plan cannot proceed to implementation.")
+            return
+
+        mpath = marker_path(transcript_path)
+        direct_id = agentio.operator_edit_authorization_id(data)
+        if direct_id:
+            if consume_operator_message(mpath, direct_id, data):
+                allow()
+                return
+            deny("This direct operator authorization was already consumed or was superseded by a newer message.")
+            return
+
+        after = None
+        if mpath is not None:
+            try:
+                marker_value = _read_marker(mpath)
+                after = marker_value.get("timestamp")
+            except (OSError, ValueError):
+                deny("The saved plan approval state could not be read; plan exit is denied.")
+                return
+
+        hit = latest_genuine_go(transcript_path, after)
+        if hit is None:
+            deny(REASON)
+            return
+
+        if consume_operator_go(mpath, transcript_path, hit):
             allow()
             return
-        deny("This direct operator authorization was already consumed or was superseded by a newer message.")
-        return
-
-    after = load_marker(mpath)
-
-    hit = latest_genuine_go(transcript_path, after)
-    if hit is None:
-        deny(REASON)
-        return
-
-    save_marker(mpath, hit)
-    allow()
+        deny("The operator GO could not be consumed safely; plan exit is denied.")
+    except Exception:
+        deny("The operator authorization could not be verified; plan exit is denied.")
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import io
 import os
 import subprocess
 import sys
@@ -192,6 +193,16 @@ def test_explicit_edit_requests_after_context_and_as_questions_authorize_both_cl
             assert _go_decision(client, [{"role": "user", "text": text}]) == "allow", (client, text)
 
 
+def test_descriptive_mentions_of_edit_verbs_do_not_authorize_both_clients():
+    descriptions = (
+        "I am describing the interface. Update is the name of the existing button.",
+        "Я описываю интерфейс. Обновить — название существующей кнопки.",
+    )
+    for client in ("claude", "codex"):
+        for text in descriptions:
+            assert _go_decision(client, [{"role": "user", "text": text}]) == "deny", (client, text)
+
+
 def test_quoted_injected_and_malformed_text_cannot_authorize_edits():
     cases = (
         '"Create a configuration file."',
@@ -288,6 +299,149 @@ def test_combined_go_and_direct_edit_authorizes_only_one_plan_exit():
     assert _plan_call(box, transcript) == "deny"
 
 
+def test_go_with_direct_edit_cannot_reauthorize_after_a_neutral_user_row():
+    box = _sandbox("plan_go_then_neutral")
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user",
+        "text": "GO. Create the configuration file.",
+    }])
+
+    assert _plan_call(box, transcript) == "allow"
+    _append_claude_user(transcript, "Please inspect the draft.", "2026-12-01T12:00:01Z")
+    assert _plan_call(box, transcript) == "deny"
+
+
+def test_unconsumed_go_is_superseded_by_neutral_row_and_fresh_go_is_single_use():
+    box = _sandbox("plan_go_watermark_fresh")
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
+    _append_claude_user(transcript, "Please inspect the draft.", "2026-12-01T12:00:01Z")
+    assert _plan_call(box, transcript) == "deny"
+
+    _append_claude_user(transcript, "GO", "2026-12-01T12:00:02Z")
+    assert _plan_call(box, transcript) == "allow"
+    assert _plan_call(box, transcript) == "deny"
+
+
+def test_timestamp_only_marker_blocks_same_go_edit_row_but_allows_later_edit_row():
+    box = _sandbox("plan_timestamp_only_marker")
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user",
+        "text": "GO. Create the configuration file.",
+    }])
+    gate = _plan_gate_module(box)
+    data = {"transcript_path": str(transcript)}
+    marker = box / "hook_state" / "timestamp-only-marker.json"
+    watermark = "2026-12-01T12:00:00Z"
+    marker.write_text(json.dumps({"timestamp": watermark}), encoding="utf-8")
+
+    first_id = gate.agentio.operator_edit_authorization_id(data)
+    assert isinstance(first_id, str) and first_id
+    assert gate.consume_operator_message(marker, first_id, data) is False
+
+    _append_claude_user(transcript, "Create the next configuration file.", "2026-12-01T12:00:01Z")
+    second_id = gate.agentio.operator_edit_authorization_id(data)
+    assert isinstance(second_id, str) and second_id and second_id != first_id
+    assert gate.consume_operator_message(marker, second_id, data) is True
+
+
+def test_one_go_row_authorizes_only_one_parallel_plan_exit():
+    box = _sandbox("plan_go_parallel_consumption")
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
+    ready = Barrier(2)
+
+    def invoke() -> str:
+        ready.wait(timeout=15)
+        return _plan_call(box, transcript)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        calls = [pool.submit(invoke) for _ in range(2)]
+        decisions = [call.result(timeout=90) for call in calls]
+
+    assert sorted(decisions) == ["allow", "deny"], decisions
+
+
+def test_go_and_direct_edit_consumption_are_mutually_exclusive_in_both_orders():
+    for index, first_consumer in enumerate(("edit", "go")):
+        box = _sandbox(f"plan_go_edit_cross_consume_{index}")
+        transcript = _write_transcript(box, "claude", [{
+            "role": "user",
+            "text": "GO. Create the configuration file.",
+        }])
+        gate = _plan_gate_module(box)
+        data = {"transcript_path": str(transcript)}
+        source_id = gate.agentio.operator_edit_authorization_id(data)
+        go_hit = gate.latest_genuine_go(str(transcript), None)
+        assert isinstance(source_id, str) and source_id
+        assert go_hit
+        if isinstance(go_hit, tuple):
+            assert go_hit[0] == source_id, (go_hit, source_id)
+
+        marker = box / "hook_state" / f"go-edit-order-{index}.json"
+        if first_consumer == "edit":
+            assert gate.consume_operator_message(marker, source_id, data) is True
+            assert gate.consume_operator_go(marker, str(transcript), go_hit) is False
+        else:
+            assert gate.consume_operator_go(marker, str(transcript), go_hit) is True
+            assert gate.consume_operator_message(marker, source_id, data) is False
+
+
+def test_malformed_later_transcript_row_invalidates_go_and_direct_edit_authority():
+    for index, text in enumerate(("GO", "Create the configuration file.")):
+        for suffix_index, suffix in enumerate((
+            '{"type":"user","message":\n',
+            "[]\n",
+            '"text"\n',
+            '{"role":"user","text":"GO"}\n',
+        )):
+            box = _sandbox(f"plan_malformed_latest_row_{index}_{suffix_index}")
+            transcript = _write_transcript(box, "claude", [{"role": "user", "text": text}])
+            with transcript.open("a", encoding="utf-8", newline="\n") as stream:
+                stream.write(suffix)
+
+            assert _plan_call(box, transcript) == "deny", (text, suffix)
+
+
+def test_plan_exit_is_denied_when_consumed_go_marker_cannot_be_saved():
+    box = _sandbox("plan_go_marker_save_failure")
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
+    gate = _plan_gate_module(box)
+    data = {
+        "tool_name": "ExitPlanMode",
+        "permission_mode": "bypassPermissions",
+        "session_id": "s42-plan-save-failure",
+        "transcript_path": str(transcript),
+    }
+    old_stdin = sys.stdin
+    old_stdout = sys.stdout
+    old_atomic_write_text = gate.agentio.atomic_write_text
+    old_state_dir = os.environ.get("CLAUDE_HOOK_STATE_DIR")
+    os.environ["CLAUDE_HOOK_STATE_DIR"] = str(box / "claude_state")
+    sys.stdin = io.StringIO(json.dumps(data))
+    captured = io.StringIO()
+    sys.stdout = captured
+
+    def fail_atomic_write(_path, _text):
+        raise OSError("marker storage unavailable")
+
+    gate.agentio.atomic_write_text = fail_atomic_write
+    try:
+        try:
+            gate.main()
+        except SystemExit:
+            pass
+    finally:
+        sys.stdin = old_stdin
+        sys.stdout = old_stdout
+        gate.agentio.atomic_write_text = old_atomic_write_text
+        if old_state_dir is None:
+            os.environ.pop("CLAUDE_HOOK_STATE_DIR", None)
+        else:
+            os.environ["CLAUDE_HOOK_STATE_DIR"] = old_state_dir
+
+    result = json.loads(captured.getvalue())
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny", result
+
+
 def test_stale_direct_authorization_cannot_be_consumed_after_later_user_row():
     box = _sandbox("plan_stale_direct")
     transcript = _write_transcript(box, "claude", [{
@@ -303,6 +457,29 @@ def test_stale_direct_authorization_cannot_be_consumed_after_later_user_row():
     marker = box / "hook_state" / "stale-marker.json"
     assert gate.agentio.operator_edit_authorization_id(data) is None
     assert gate.consume_operator_message(marker, stale_id, data) is False
+
+
+def test_later_claude_row_boundary_survives_record_adapter_failure():
+    box = _sandbox("plan_partial_adapter_failure")
+    transcript = _write_transcript(box, "claude", [
+        {"role": "user", "text": "Create the configuration file."},
+        {"role": "user", "text": "Please inspect the draft."},
+    ])
+    gate = _plan_gate_module(box)
+    data = {"transcript_path": str(transcript)}
+    original = gate.agentio._claude_records
+
+    def fail_after_boundary(obj):
+        if obj.get("timestamp") == "2026-12-01T12:00:01Z":
+            yield {"kind": "user_boundary", "text": ""}
+            raise ValueError("malformed later row")
+        yield from original(obj)
+
+    gate.agentio._claude_records = fail_after_boundary
+    try:
+        assert gate.agentio.operator_edit_authorization_id(data) is None
+    finally:
+        gate.agentio._claude_records = original
 
 
 def test_delayed_old_direct_authorization_cannot_consume_after_new_id_is_used():
@@ -348,6 +525,62 @@ def test_rewritten_direct_request_at_same_line_has_an_independent_source_id():
     assert gate.consume_operator_message(marker, old_id, data) is False
     assert gate.consume_operator_message(marker, new_id, data) is True
     assert json.loads(marker.read_text(encoding="utf-8"))["operator_message_ids"] == [old_id, new_id]
+
+
+def test_legacy_numeric_plan_markers_fail_closed_without_migration():
+    for index, legacy_marker in enumerate((
+        {"operator_message_line": 1},
+        {"operator_message_id": "1"},
+    )):
+        box = _sandbox(f"plan_legacy_numeric_marker_{index}")
+        transcript = _write_transcript(box, "claude", [{
+            "role": "user",
+            "text": "Create the first configuration file.",
+        }])
+        gate = _plan_gate_module(box)
+        data = {"transcript_path": str(transcript)}
+        marker = box / "hook_state" / "legacy-marker.json"
+        marker.write_text(json.dumps(legacy_marker), encoding="utf-8")
+        first_id = gate.agentio.operator_edit_authorization_id(data)
+        assert isinstance(first_id, str) and first_id
+        assert gate.consume_operator_message(marker, first_id, data) is False
+
+        _append_claude_user(transcript, "Create the next configuration file.", "2026-12-01T12:00:01Z")
+        second_id = gate.agentio.operator_edit_authorization_id(data)
+        assert isinstance(second_id, str) and second_id and second_id != first_id
+        assert gate.consume_operator_message(marker, second_id, data) is False
+        assert json.loads(marker.read_text(encoding="utf-8")) == legacy_marker
+
+
+def test_hash_legacy_plan_marker_migrates_and_prevents_replay_after_row_move():
+    box = _sandbox("plan_legacy_hash_marker")
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user",
+        "text": "Create the first configuration file.",
+    }])
+    original_row = transcript.read_bytes().splitlines(keepends=True)[0]
+    gate = _plan_gate_module(box)
+    data = {"transcript_path": str(transcript)}
+    first_id = gate.agentio.operator_edit_authorization_id(data)
+    assert isinstance(first_id, str) and first_id
+    marker = box / "hook_state" / "legacy-hash-marker.json"
+    legacy_marker = {"operator_message_id": first_id}
+    marker.write_text(json.dumps(legacy_marker), encoding="utf-8")
+
+    assert gate.consume_operator_message(marker, first_id, data) is False
+    assert json.loads(marker.read_text(encoding="utf-8")) == legacy_marker
+
+    _append_claude_user(transcript, "Create the next configuration file.", "2026-12-01T12:00:01Z")
+    second_id = gate.agentio.operator_edit_authorization_id(data)
+    assert isinstance(second_id, str) and second_id and second_id != first_id
+    assert gate.consume_operator_message(marker, second_id, data) is True
+    assert json.loads(marker.read_text(encoding="utf-8"))["operator_message_ids"] == [first_id, second_id]
+
+    second_row = transcript.read_bytes().splitlines(keepends=True)[1]
+    transcript.write_bytes(second_row + original_row)
+    moved_first_id = gate.agentio.operator_edit_authorization_id(data)
+    assert moved_first_id == first_id
+    assert gate.consume_operator_message(marker, moved_first_id, data) is False
 
 
 if __name__ == "__main__":

@@ -288,27 +288,75 @@ def records(transcript_path) -> list[dict]:
     try:
         path = Path(transcript_path)
         with path.open(encoding="utf-8", errors="replace") as fh:
-            for line in fh:
+            for source_line, line in enumerate(fh, start=1):
+                if not line.strip():
+                    continue
                 try:
                     obj = json.loads(line)
                 except ValueError:
+                    out.append({"kind": "user", "text": "", "whole_user": True,
+                                "authorization_invalid": True, "source_line": source_line})
                     continue
                 if not isinstance(obj, dict):
+                    out.append({"kind": "user", "text": "", "whole_user": True,
+                                "authorization_invalid": True, "source_line": source_line})
                     continue
+                source_timestamp = obj.get("timestamp")
+                if not isinstance(source_timestamp, str):
+                    source_timestamp = None
+                payload = obj.get("payload") if obj.get("type") == "response_item" else None
+                message = obj.get("message")
+                user_like = (
+                    obj.get("type") == "user" or obj.get("role") == "user"
+                    or (isinstance(message, dict) and message.get("role") == "user")
+                    or (isinstance(payload, dict) and payload.get("role") == "user")
+                )
+                untrusted_origin = any(
+                    source.get(flag) for source in (obj, payload) if isinstance(source, dict)
+                    for flag in ("isCompactSummary", "isMeta", "isSidechain")
+                )
+                for source in (obj, payload):
+                    if not isinstance(source, dict) or "origin" not in source:
+                        continue
+                    origin = source.get("origin")
+                    if isinstance(origin, dict) and origin.get("kind") not in (None, "human", "user"):
+                        untrusted_origin = True
+                    elif origin is not None and not isinstance(origin, dict) \
+                            and str(origin).casefold() not in ("human", "user"):
+                        untrusted_origin = True
                 try:
-                    row_records = list(_codex_records(obj) if obj.get("type") == "response_item"
-                                       else _claude_records(obj))
-                    if any(record.get("kind") == "user" and record.get("whole_user")
-                           for record in row_records):
+                    try:
                         source_id = hashlib.sha256(json.dumps(
                             obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")
                         ).encode("utf-8")).hexdigest()
-                        out.extend({**record, "source_id": source_id} if record.get("kind") == "user"
-                                   else record for record in row_records)
-                    else:
-                        out.extend(row_records)
-                except (AttributeError, TypeError, ValueError):
+                    except (TypeError, ValueError, UnicodeError, RecursionError):
+                        source_id = None
+                    row_records = (_codex_records(obj) if obj.get("type") == "response_item"
+                                   else _claude_records(obj))
+                    emitted_user = False
+                    emitted_tool_result = False
+                    for record in row_records:
+                        if record.get("kind") == "user_boundary":
+                            # Preserve the turn boundary before any later adapter failure.
+                            out.append(record)
+                        elif record.get("kind") == "user" and record.get("whole_user"):
+                            emitted_user = True
+                            if source_id:
+                                out.append({**record, "source_id": source_id, "source_line": source_line,
+                                            "source_timestamp": source_timestamp})
+                            else:
+                                out.append({**record, "authorization_invalid": True})
+                        else:
+                            emitted_tool_result |= record.get("kind") == "tool_result"
+                            out.append(record)
+                except Exception:
+                    if user_like and not untrusted_origin:
+                        out.append({"kind": "user", "text": "", "whole_user": True,
+                                    "authorization_invalid": True, "source_line": source_line})
                     continue  # one malformed row must not hide the rest of the transcript
+                if user_like and not untrusted_origin and not emitted_user and not emitted_tool_result:
+                    out.append({"kind": "user", "text": "", "whole_user": True,
+                                "authorization_invalid": True, "source_line": source_line})
     except (OSError, TypeError, ValueError):
         return []
     return out
@@ -335,14 +383,28 @@ _INJECTED_XML_PREFIX_RE = re.compile(
 _AGENTS_CONTEXT_RE = re.compile(r"^\s*#\s*AGENTS\.md instructions\b.*\Z", re.I | re.M | re.S)
 _EDIT_VERBS_EN = r"fix|update|change|edit|add|implement|modify|write|create|configure"
 _EDIT_VERBS_RU = r"редактир\w*|меня\w*|прав\w*|поправ\w*|измен\w*|добав\w*|внос\w*|исправ\w*|реализ\w*|пиш\w*|напиш\w*|созда\w*|настрой\w*|настраива\w*|обнов\w*"
-_DIRECT_EDIT_VERBS = rf"(?:{_EDIT_VERBS_EN}|исправь|поправь|обнови|измени|добавь|внеси|реализуй|напиши|создай|настрой)"
+_DIRECT_EDIT_VERBS_RU = (
+    r"редактируй|редактируйте|меняй|меняйте|правь|правьте|поправь|поправьте|"
+    r"изменяй|изменяйте|измени|измените|добавляй|добавляйте|добавь|добавьте|"
+    r"вноси|вносите|внеси|внесите|исправляй|исправляйте|исправь|исправьте|"
+    r"реализуй|реализуйте|пиши|пишите|напиши|напишите|создавай|создавайте|"
+    r"создай|создайте|настраивай|настраивайте|настрой|настройте|"
+    r"обновляй|обновляйте|обнови|обновите|конфигурируй|конфигурируйте"
+)
+_QUESTION_EDIT_VERBS_RU = (
+    r"редактировать|менять|править|поправить|изменить|добавить|внести|исправить|"
+    r"реализовать|писать|написать|создать|настроить|настраивать|обновить|обновлять|"
+    r"конфигурировать"
+)
+_DIRECT_EDIT_VERBS = rf"(?:{_EDIT_VERBS_EN}|{_DIRECT_EDIT_VERBS_RU})"
 _DIRECT_EDIT_RE = re.compile(
-    rf"^(?:(?:please|kindly|пожалуйста)\s+)?{_DIRECT_EDIT_VERBS}\b",
+    rf"^(?:(?:please|kindly|пожалуйста)\s+)?{_DIRECT_EDIT_VERBS}\b"
+    r"(?!\s+(?:is|was|means|refers\s+to|describes|names|labels|is\s+called)\b)",
     re.I,
 )
 _QUESTION_EDIT_RE = re.compile(
     rf"^(?:(?:can|could|would)\s+you\s+(?:please\s+)?(?:{_EDIT_VERBS_EN})|"
-    rf"(?:можешь|можете|могли\s+бы)\s+(?:пожалуйста\s+)?(?:{_EDIT_VERBS_RU}))\b",
+    rf"(?:можешь|можете|могли\s+бы)\s+(?:пожалуйста\s+)?(?:{_QUESTION_EDIT_VERBS_RU}))\b",
     re.I,
 )
 _EDIT_CANCELLATION_RE = re.compile(
@@ -483,11 +545,13 @@ def _strip_injected_xml(text: str) -> str | None:
     return "".join(kept)
 
 
-def _current_operator_instruction(data: dict) -> tuple[str | None, bool, str | None]:
+def _current_operator_instruction(data: dict) -> tuple[str | None, bool, str | None, int | None, str | None]:
     """Return the latest sanitized user message, ambiguity flag, and stable transcript-row identity."""
     text = None
     invalid = False
     source_id = None
+    source_line = None
+    source_timestamp = None
     for record in current_turn(data.get("transcript_path") or ""):
         if record["kind"] != "user" or not record.get("whole_user"):
             continue
@@ -495,6 +559,8 @@ def _current_operator_instruction(data: dict) -> tuple[str | None, bool, str | N
             text = None
             invalid = True
             source_id = record.get("source_id")
+            source_line = record.get("source_line")
+            source_timestamp = record.get("source_timestamp")
             continue
         candidate = str(record.get("text") or "").strip()
         if not candidate or candidate.startswith("Stop hook feedback:") or _AUTOMATED_STATUS_TEXT_RE.match(candidate):
@@ -504,24 +570,28 @@ def _current_operator_instruction(data: dict) -> tuple[str | None, bool, str | N
             text = None
             invalid = True
             source_id = record.get("source_id")
+            source_line = record.get("source_line")
+            source_timestamp = record.get("source_timestamp")
             continue
         sanitized = sanitized.strip()
         if sanitized:
             text = sanitized
             invalid = False
             source_id = record.get("source_id")
-    return text, invalid, source_id
+            source_line = record.get("source_line")
+            source_timestamp = record.get("source_timestamp")
+    return text, invalid, source_id, source_line, source_timestamp
 
 
 def current_operator_text(data: dict) -> str | None:
     """Return only the latest genuine, unambiguous user message in the current turn."""
-    text, invalid, _ = _current_operator_instruction(data)
+    text, invalid, _, _, _ = _current_operator_instruction(data)
     return None if invalid else text
 
 
 def operator_forbids_edit(data: dict) -> bool:
     """A current no-edit instruction or ambiguous operator text forbids file edits."""
-    text, invalid, _ = _current_operator_instruction(data)
+    text, invalid, _, _, _ = _current_operator_instruction(data)
     return invalid or bool(text and _has_edit_cancellation(text))
 
 
@@ -532,7 +602,7 @@ def _has_edit_cancellation(text: str) -> bool:
 
 def operator_directly_requests_edit(data: dict) -> bool:
     """Recognize an explicit edit command in the latest genuine operator message in this turn only."""
-    text, invalid, _ = _current_operator_instruction(data)
+    text, invalid, _, _, _ = _current_operator_instruction(data)
     if invalid or not text or _has_edit_cancellation(text):
         return False
     return _contains_direct_edit_request(text)
@@ -540,10 +610,24 @@ def operator_directly_requests_edit(data: dict) -> bool:
 
 def operator_edit_authorization_id(data: dict) -> str | None:
     """Identity of the genuine transcript row that explicitly authorizes edits, if any."""
-    text, invalid, source_id = _current_operator_instruction(data)
+    source_id, _, _, _ = operator_edit_authorization(data)
+    return source_id
+
+
+def operator_edit_authorization(data: dict) -> tuple[str | None, int | None, str | None, str | None]:
+    """Stable identity, row, timestamp, and text of one current direct edit request."""
+    text, invalid, source_id, source_line, source_timestamp = _current_operator_instruction(data)
     if invalid or not source_id or not text or _has_edit_cancellation(text):
-        return None
-    return source_id if _contains_direct_edit_request(text) else None
+        return None, None, None, None
+    if not _contains_direct_edit_request(text):
+        return None, None, None, None
+    return source_id, source_line, source_timestamp, text
+
+
+def operator_edit_authorization_line(data: dict) -> int | None:
+    """Physical transcript row number used only to safely migrate old marker formats."""
+    _, source_line, _, _ = operator_edit_authorization(data)
+    return source_line
 
 
 def _contains_direct_edit_request(text: str) -> bool:

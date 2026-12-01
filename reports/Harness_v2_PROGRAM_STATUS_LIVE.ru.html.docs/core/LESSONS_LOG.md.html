@@ -746,4 +746,6 @@ Kind: SHORTCOMING. Facts: direct requests outside the start of a line were misse
 
 
 Kind: SHORTCOMING. Facts: question-form edit detection rejected valid verbs other than the first item in an alternation. Root cause: an ungrouped regex alternation escaped the intended question prefix. Layer caught it: functional-test-reviewer exact-head run. Rule: wrap inserted alternation lists before composing larger regular expressions and cover multiple verbs in acceptance tests.
+
+Kind: SHORTCOMING. Facts: plan-exit authorization could be reused across direct-edit and GO paths, stale authorization survived malformed transcript rows, and numeric legacy markers could not identify a consumed row after transcript rewrites. Root cause: independent authorization paths and line/timestamp-only state did not share a stable row identity. Layer caught it: exact-commit GPT-PM review and internal code, Python, silent-failure, and reliability reviews. Rule: store stable row hashes in one locked consumed-ID list, invalidate ambiguous transcript rows and superseded GO messages, fail closed on identityless numeric markers, and cover concurrency, retries, write failures, and row movement.
 </pre></main></body></html>
