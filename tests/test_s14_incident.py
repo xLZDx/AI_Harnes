@@ -562,7 +562,7 @@ def test_t6_approve_for_another_head_is_refused():
     p2 = Proj("t6-head-old")
     old = p2.head()
     msg(p2, "inbound", f"HEAD: {old}\nAPPROVE\n")
-    p2.commit("a.py", "x=1\n", T0)
+    p2.commit("a.py", "x=1\n", T0, task="CI-OFF")
     assert refused(approve(p2))
     msg(p2, "inbound", f"HEAD: {p2.head()}\nAPPROVE\n")
     assert approve(p2).rc == 0  # twin: a reply for the new HEAD is accepted

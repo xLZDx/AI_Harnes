@@ -1,5 +1,5 @@
 ---
-description: Review the task by risk, then at sprint end get GPT-PM approval, push and open the sprint PR.
+description: Check each task commit review, obtain separate full-sprint GPT-PM approval, then deliver the sprint PR.
 argument-hint: [task id]
 ---
 Follow skills `harness-flow`, `agent-consensus`, `gpt-pm-gate`.
@@ -10,18 +10,18 @@ Follow skills `harness-flow`, `agent-consensus`, `gpt-pm-gate`.
    task's criteria.
 2. Apply the consensus rule, fix accepted BLOCKER/MAJOR findings, re-run only affected tests,
    record: `python .harness-tools/ledger.py review <id> --result accepted --findings <n> --by <reviewer roles, comma separated>` (refused unless those reviewer agents finished after the task commit).
-3. Intermediate task (other tasks of the sprint are not done yet): stop here, no GPT-PM, no push;
-   go to `/next`.
-4. Final task (every other task of the sprint is done): one GPT-PM review of the whole sprint diff
-   (skill `gpt-pm-gate`), rounds until APPROVE. If PM Bridge does not answer: turn it on yourself
+3. Complete missing per-commit reviews for the task using `gpt-pm-gate`. For an intermediate task, go to `/next` after recording its reviews.
+4. Final task: request a separate GPT-PM review of the full sprint diff against its target `main` or `master`, following `gpt-pm-gate`.
+   Include each commit's verdict, the disposition of findings, and final regression evidence. If PM Bridge does not answer: turn it on yourself
    (`pm_bridge_mode_on`), retry once, then keep the work as local commits, start the next sprint task and return
    to this review when `pm_bridge_health` says OK. Never push without the real APPROVE.
-   `python .harness-tools/ledger.py approve --request-id <PM Bridge request id>` (checked against the real GPT-PM reply: bare APPROVE for this HEAD). A new commit removes the approval.
+   `python .harness-tools/ledger.py approve --sprint <sprint-id> --request-id <full-sprint-request-id>` (checks the per-commit reviews and a distinct bare APPROVE for this HEAD).
 5. `git push` (the pre-push hook checks the approval), then create or update the sprint's one PR.
-6. Merge it yourself, without asking the operator (operator 2026-11-14), only when the ledger approval is bound to the PR head (`gh pr view --json headRefOid`
-   equals the approved HEAD). A newer head, a conflict or no approval means no merge: review again first. Never enable auto-merge; never force-push or
+6. Merge it yourself, without asking the operator (operator 2026-11-14), only when the ledger's full-sprint approval is bound to the PR head (`gh pr view --json headRefOid`
+   equals the approved HEAD). If the head or reviewed base changed, refresh the full-sprint review for the actual diff. A conflict fix also gets its own commit review. Never enable auto-merge; never force-push or
    delete remote branches. Procedure, every command's exit status is checked:
-   a. `gh pr merge <N> --merge --match-head-commit <APPROVED_SHA>`; if GitHub refuses because the head moved, stop and get a new review.
+   a. Revalidate the sprint receipt with `ledger.py approve --sprint <sprint-id> --head <APPROVED_SHA> --request-id <full-sprint-request-id>`.
+      Then run `gh pr merge <N> --merge --match-head-commit <APPROVED_SHA>`. If GitHub refuses because the head moved, stop and get a new review.
    b. `gh pr view <N> --json state,autoMergeRequest`, up to 3 reads. `state` MERGED is the goal: only then update the main checkout, install and close the sprint.
    c. If an auto-merge request is pending (merge-queue branch): run `gh pr merge <N> --disable-auto`, check its exit status, read the PR again; the cancel is
       confirmed only when `autoMergeRequest` is empty (or `state` is MERGED at the approved head). Until it is confirmed do not install or close the sprint.

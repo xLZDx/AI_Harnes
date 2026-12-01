@@ -1,22 +1,24 @@
 ---
 name: gpt-pm-gate
-description: One GPT-PM code and contract review per sprint through PM Bridge, repeated until APPROVE bound to the exact HEAD, then recorded in the ledger. Use at /ship of the sprint's final task only (every other task done), after tests are green and reviewer consensus is done, before any push or PR. Intermediate tasks never call it.
+description: Send each task commit to GPT-PM through PM Bridge, then obtain a distinct full-sprint approval before merging into main or master.
 ---
 
 # gpt-pm-gate
 
-## Apply when
-Sprint code is committed, the test evidence is green (or `NOT_RUN` with reasons) and `agent-consensus` is finished. One GPT-PM review per sprint, over code and contracts only. Documents are never sent and never block the gate.
+Review code and contracts only. Never send documents, generated reports or logs as review material. In the separate ChatGPT review session, ask ChatGPT to inspect the actual local code and diff through its read-only Personal DC when the operator authorizes it. Claude, Codex and their subagents use ordinary workspace access.
 
-## Method
-1. The tree is clean and committed. The approval binds to this exact HEAD (`git rev-parse HEAD`).
-2. Build the packet: sprint tasks with acceptance criteria, the full diff against the sprint base, test commands and outputs, reviewer results with unresolved single-reviewer items as separate items, the HEAD sha. Never shorten it.
-3. Round 1 asks for ONE complete adversarial sweep for BLOCKER/MAJOR: the whole mechanism, every integration and code path touching it, concurrency, failure paths, adversarial input; not only the changed lines. Say this explicitly in the request.
-4. Send via PM Bridge, then wait for the reply. Do not poll or resend; one send is one durable job.
-5. Not APPROVE: verify each finding against primary evidence (file, line, run). Fix the whole valid BLOCKER/MAJOR set in one batch and commit.
-6. Later rounds check only those fixes and regressions caused by them. Unrelated improvements go to the backlog. Repeat until APPROVE.
-7. APPROVE: record it with `python .harness-tools/ledger.py approve --request-id <PM Bridge request id>`; the ledger refuses unless PM Bridge holds a correlated bare APPROVE reply naming this HEAD. Then push and open one PR per sprint, and merge it yourself with `gh pr merge <N> --merge --match-head-commit <APPROVED_SHA>` when its head equals the approved HEAD (never leave a pending auto-merge request) (operator 2026-11-14: no operator approval for the merge once GPT-PM approved; limits in CORE.md).
-8. Any new commit changes HEAD and invalidates the approval; code changes after APPROVE need a new round limited to the delta.
+## Every commit of every sprint task
+
+1. After committing, send one request for the exact SHA and task. Include the project, sprint, task, acceptance criteria and the commit's code diff. Inspect merge commits against the sprint parent. Include relevant evidence already available. If a commit has no code changes, send the SHA and say so without attaching its documents.
+2. Include the literal line `HARNESS_REVIEW_SCOPE: COMMIT <task-id>` and ask for a `HEAD: <commit-sha>` line and a bare `VERDICT: APPROVE` or `VERDICT: REVISE` line. Use a unique request for each commit and wait for the correlated reply.
+3. Record the actual verdict with `python .harness-tools/ledger.py review-commit <task-id> --head <commit-sha> --request-id <request-id>`. A REVISE records that the commit was reviewed, and its findings still need resolution. Review each fix commit separately and retain the original findings and their disposition in the sprint packet. The latest commit of each task must be approved before recording full-sprint approval.
+
+## Separate full-sprint review before merge
+
+1. After the task commit reviews, functional regression and internal review are complete, resolve the exact `main` or `master` target and outgoing head. Prepare the full sprint code diff against that base, all task criteria, commit verdicts, dispositions, test results and internal-review evidence.
+2. Send a different request with `HARNESS_REVIEW_SCOPE: SPRINT <sprint-id>`, the target branch and base SHA, and `HEAD: <outgoing-sha>`. Ask for one complete sweep across the integrated behavior and all tasks, including boundary interactions, concurrency and regressions. Verify findings against source and fix confirmed blockers or major defects. Review every new fix commit, then resume the sprint review on the new head with the complete diff and fix evidence.
+3. Record the distinct correlated `VERDICT: APPROVE` with `python .harness-tools/ledger.py approve --sprint <sprint-id> --head <outgoing-sha> --request-id <sprint-request-id>`. The ledger checks that each task commit is in the outgoing history and revalidates the commit verdicts and sprint reply before delivery.
+4. Follow `/ship` for the normal push, one sprint PR and exact-head merge into `main` or `master`. Keep the reviewed commit history intact. Direct delivery to either protected branch refuses unaccounted active sprint work, even when another active sprint is present in the outgoing history. Recheck the base and head immediately before merging. A changed head needs its own commit review and new sprint approval. A changed base requires a refreshed sprint review of the actual integration.
 
 ## PM Bridge tool notes
 - `gpt_send(text, transport?, open_tab?, project?)` then `gpt_await_reply(transport?, timeout_s?, poll_ms?)`. Omit `transport` to use the default automatic one. `"clipboard"` only copies the text and sends nothing; do not choose it yourself.
@@ -30,8 +32,8 @@ Sprint code is committed, the test evidence is green (or `NOT_RUN` with reasons)
 
 ## When PM Bridge does not answer
 1. `pm_bridge_health`. DAEMON_DOWN or "No compatible PM Bridge orchestrator": call `pm_bridge_mode_on` yourself (any session may) and send again once.
-2. Still no answer: the failed attempt is only a receipt that a review was tried. Commit locally, do not update the remote, start the next task, and come back to this review when `pm_bridge_health` says OK.
-3. A fail-open receipt (`ok=false`) never counts as a review and never opens a push; the authority for a push is the pre-push hook, which accepts only a ledger approval checked against a real bare APPROVE for the exact HEAD.
+2. Still no answer: keep the commit local and return to the missing review when `pm_bridge_health` says OK. A missing reply is not a verdict.
+3. A fail-open receipt (`ok=false`) does not count. The pre-push hook uses the recorded delivery approval for the outgoing head.
 
 ## Rules
 - A GPT objection is a finding to verify, not a prohibition. A verified safety or legal constraint is reported to the operator.
@@ -39,7 +41,7 @@ Sprint code is committed, the test evidence is green (or `NOT_RUN` with reasons)
 - Do not run reviews under a model outside the allowed list.
 
 ## Required output
-Verdict, HEAD sha, request and reply ids, findings by severity with disposition, what is still unverified.
+Scope, task or sprint ID, verdict, HEAD SHA, request and reply IDs, findings and their disposition, and any unverified behavior.
 
 ## Do not
-Send documents, ask GPT-PM to review each task, send a shortened packet, resend while a job is pending, push before the ledger shows the approval.
+Send documents, collapse multiple commit reviews into one request, reuse a commit reply as a sprint approval, resend a pending job, or push before the separate sprint approval is recorded.

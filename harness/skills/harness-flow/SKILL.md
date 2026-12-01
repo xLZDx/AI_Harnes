@@ -16,6 +16,8 @@ Two planning levels only: a sprint and the tasks inside it. Epics exist only as 
 1. Pick the next pending task from the ledger. Show a 3-7 step plan for it.
 2. Implement with `implementation-engineer`: the whole task, no tests, no documentation.
 3. Commit. The message is at most two sentences plus a last line `Task: <ID>`. Commit before any push.
+4. Send the exact commit through the per-commit path in `gpt-pm-gate`. Record the verdict before moving on.
+   If PM Bridge is down, keep the commit local and retry the missing review before delivery.
 
 ## /verify
 1. `functional-test-reviewer` writes and runs tests from the task's acceptance criteria and run instructions, not from the diff. Expected values come only from spec examples or an independent formula.
@@ -27,9 +29,9 @@ Two planning levels only: a sprint and the tasks inside it. Epics exist only as 
 ## /ship
 1. Run `python .harness-tools/route.py --task <id>` to choose reviewers (0-4 by risk). Launch them as real agents with the diff file, the changed-file list and the acceptance criteria. Apply `agent-consensus`.
 2. Fix every accepted BLOCKER/MAJOR in one batch and record `python .harness-tools/ledger.py review <id> --result accepted --findings <n> --by <reviewer roles>`.
-3. Intermediate task (other tasks of the sprint are not done yet): stop here, no GPT-PM, no push; go to `/next`.
-4. Final task (every other task of the sprint is done): run `gpt-pm-gate` once for the whole sprint diff, rounds until APPROVE bound to the HEAD commit.
-5. Only after APPROVE, push the sprint branch and open or update the single PR for the sprint. A new commit invalidates the approval.
+3. Complete any missing GPT-PM commit reviews. Intermediate tasks then continue at `/next` without a push.
+4. After all sprint tasks finish, run the separate full-sprint review in `gpt-pm-gate` against the target `main` or `master`.
+5. Only after that APPROVE, push the sprint branch and open or update its single PR. Merge only the approved head. Every new commit needs its own review and a new sprint approval.
 
 ## /close
 1. `technical-writer` updates existing documents to match the code.

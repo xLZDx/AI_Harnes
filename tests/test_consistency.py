@@ -1,4 +1,4 @@
-"""Text consistency: GPT-PM runs only for the sprint's final task (ship.md, harness-flow, gpt-pm-gate)."""
+"""Text contracts for per-commit review and separate sprint approval procedures."""
 import importlib.util
 import re
 import sys
@@ -16,30 +16,38 @@ def _text(rel):
     return (h.SRC / rel).read_text(encoding="utf-8")
 
 
-def test_each_file_says_gpt_pm_only_for_the_final_task():
-    for rel in FILES:
-        t = _text(rel)
-        assert re.search(r"final task", t, re.I), f"{rel}: no 'final task' statement"
-        assert re.search(r"every other task", t, re.I) and re.search(r"done", t, re.I), f"{rel}: final task must mean all other tasks done"
-        assert "GPT-PM" in t, rel
+def test_next_sends_every_resulting_commit_through_per_commit_review():
+    text = _text("harness/commands/next.md")
+    assert re.search(r"per-commit path", text, re.I)
+    assert re.search(r"every resulting commit", text, re.I)
+    assert "gpt-pm-gate" in text
 
 
-def test_each_file_says_intermediate_tasks_stop_without_gpt_pm_or_push():
-    for rel in FILES:
-        t = _text(rel)
-        assert re.search(r"intermediate", t, re.I), f"{rel}: no 'intermediate task' statement"
-    for rel in ("harness/commands/ship.md", "harness/skills/harness-flow/SKILL.md"):
-        t = _text(rel)
-        assert re.search(r"Intermediate task[^\n]*stop[^\n]*no GPT-PM, no push", t), f"{rel}: must say stop, no GPT-PM, no push"
+def test_procedures_define_commit_and_separate_sprint_review_scopes():
     gate = _text("harness/skills/gpt-pm-gate/SKILL.md")
-    assert re.search(r"Intermediate tasks never call it", gate), "gpt-pm-gate must say intermediate tasks never call it"
+    assert "HARNESS_REVIEW_SCOPE: COMMIT <task-id>" in gate
+    assert "HARNESS_REVIEW_SCOPE: SPRINT <sprint-id>" in gate
+    assert "review-commit" in gate and "approve --sprint" in gate
+    assert re.search(r"different request|distinct correlated", gate, re.I)
 
-
-def test_no_file_still_asks_for_gpt_pm_per_task():
     for rel in FILES:
-        t = _text(rel)
-        assert not re.search(r"(GPT-PM|gpt-pm-gate)[^\n]*(after|for) (each|every) task", t, re.I), rel
-        assert not re.search(r"(each|every) task[^\n]*GPT-PM", t, re.I), rel
+        text = _text(rel)
+        assert re.search(r"per-commit|each task commit|every commit", text, re.I), rel
+        assert re.search(r"separate.{0,100}(?:review|approval).{0,60}(?:full[- ]sprint|full sprint diff)|"
+                         r"separate.{0,100}(?:full[- ]sprint|full sprint diff).{0,40}(?:review|approval)",
+                         text, re.I | re.S), rel
+    for rel in ("harness/commands/ship.md", "harness/skills/harness-flow/SKILL.md"):
+        text = _text(rel)
+        assert re.search(r"only after (that )?APPROVE|never push without (the real )?APPROVE", text, re.I), rel
+        assert re.search(r"push", text, re.I), rel
+
+
+def test_intermediate_tasks_finish_commit_reviews_without_push():
+    ship = _text("harness/commands/ship.md")
+    flow = _text("harness/skills/harness-flow/SKILL.md")
+    assert re.search(r"intermediate task", ship, re.I)
+    assert re.search(r"after recording its reviews", ship, re.I)
+    assert re.search(r"intermediate tasks?.{0,100}/next.{0,30}without a push", flow, re.I | re.S)
 
 
 if __name__ == "__main__":

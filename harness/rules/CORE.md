@@ -31,7 +31,8 @@ instruction wins; platform permission and safety controls always apply.
    and acceptance criteria and execute them; fix every bug found, then regression, round after round until green. Then
    only the reviewers this change needs (not all agents) run, reach consensus, and every finding is fixed. Then the final
    GPT-PM round, which accepts the functional test results and the agent review as evidence.
-3. The final push and the PR go to git only after the GPT-PM APPROVE.
+3. After each task commit, send that exact commit to GPT-PM. The final push, PR and merge require a separate
+   GPT-PM APPROVE for the full sprint at the exact outgoing commit.
 4. CI, pytest suites and other automatic checks are never run and never used as evidence. GitHub workflows started by
    push, pull_request or schedule are switched off; the harness refuses such a push. Prohibited: full npm test, vitest
    suites, lint, typecheck, verify scripts.
@@ -72,9 +73,10 @@ instruction wins; platform permission and safety controls always apply.
   "prohibited by operator" and never blocks work.
 
 ## Review and delivery
-- GPT-PM (skill `gpt-pm-gate`) reviews code and contracts once per sprint, round after round
-  until APPROVE. Round 1 is a full sweep; later rounds check fixes only. The approval is bound
-  to HEAD; a new commit removes it. The pre-push git hook checks it.
+- GPT-PM (skill `gpt-pm-gate`) reviews every commit of every task by exact SHA. Record each actual verdict,
+  including changes requested, against its task and commit. Review fixes as new commits and carry unresolved
+  findings into a separate full-sprint review before merging into `main` or `master`. Only the full-sprint
+  APPROVE opens delivery. A new commit needs its own review and a new full-sprint approval for the new head.
 - PM Bridge outage (operator 2026-11-14): when a review does not run ("No compatible PM Bridge orchestrator", `pm_bridge_health` says
   DAEMON_DOWN), the session turns PM Bridge on itself (`pm_bridge_mode_on`, any session may) and retries once. If it still does not
   answer: commit locally, do not update the remote, start the next task, and return to the review when `pm_bridge_health` says OK. A review that

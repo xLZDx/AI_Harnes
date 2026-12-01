@@ -46,6 +46,8 @@ restore script there. Codex may display a hook review prompt after installation.
 Project-specific reviewers and triggers go into `&lt;project&gt;/.harness/profile.json`
 (same keys as `harness/routing.json`, plus `domain_specialists`).
 
+Each sprint task commit gets its own ChatGPT review through `gpt-pm-gate`. After those reviews and the sprint regression, a separate full-sprint approval binds the exact outgoing commit before delivery to `main` or `master`.
+
 ## Kill switches
 
 `HARNESS_SKIP_APPROVAL=1` (pre-push check), `HARNESS_WORKTREE_GC=off` (post-merge cleanup).
