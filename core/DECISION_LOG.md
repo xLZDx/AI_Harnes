@@ -1005,3 +1005,5 @@ S42 is based on d816690, while origin/main was bb3b215. `git merge-base --is-anc
 The latest genuine operator message may directly request a code edit without a separate GO token. The GO hook now recognizes only direct edit commands in that current user message; it ignores assistant text, injected hook rows, quoted passages, and older turns. This exception applies to ordinary Edit/Write calls only. Destructive-command protections and GPT-PM commit/push receipts remain separate gates.
 
 The first S42-T2 commit message placed `Task: S42-T2` in the preceding paragraph, so the post-commit ledger parser did not record its SHA. Correct the message before review and confirm the post-commit ledger records the resulting HEAD.
+
+GPT-PM returned REVISE for S42-T2 commit 639499bbeb5fbb6f8b89641059ef2ace8d135b23. Local source inspection confirmed the reported risks: multiline quotations were filtered line-by-line, embedded hook context could reach the edit matcher, and a later no-edit instruction did not cancel an earlier edit request. Fix these before requesting a new exact-head review; do not treat any external inspection claim as authorized evidence.

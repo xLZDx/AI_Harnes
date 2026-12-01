@@ -1895,6 +1895,10 @@ def main():
         context_unavailable(data, f"could not classify tool input: {type(exc).__name__}")
         return
 
+    if tool_name in _PM_MODE_EXEMPT_TOOLS and agentio.operator_forbids_edit(data):
+        deny("The latest genuine operator message prohibits edits; the current file mutation is denied.")
+        return
+
     if not is_mutation:
         allow()
         return

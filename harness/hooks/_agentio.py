@@ -239,12 +239,23 @@ def _codex_records(obj: dict):
         if role == "user" and not automated_status:
             # A rejected/injected newest user row must prevent stale-message authorization.
             yield {"kind": "user_boundary", "text": ""}
+        if any(source.get(flag) for source in (obj, p) for flag in ("isCompactSummary", "isMeta", "isSidechain")):
+            return
+        origin = p.get("origin", obj.get("origin"))
+        if isinstance(origin, dict):
+            kind = origin.get("kind")
+            if kind not in (None, "human", "user"):
+                return
+        elif origin is not None and str(origin).casefold() not in ("human", "user"):
+            return
         valid_user = role == "user" and isinstance(p.get("content"), list) and all(
             isinstance(b, dict) and b.get("type") == "input_text" and isinstance(b.get("text"), str)
             for b in p["content"]
         )
-        if valid_user and not CODEX_INJECTED_RE.search(text):
-            yield {"kind": "user", "text": text, "whole_user": True}
+        if valid_user:
+            operator_text = _operator_instruction_text(text).strip()
+            if operator_text:
+                yield {"kind": "user", "text": operator_text, "whole_user": True}
         elif role == "assistant":
             yield {"kind": "assistant", "text": text}
     elif pt in ("function_call", "custom_tool_call", "local_shell_call"):
@@ -291,12 +302,50 @@ def current_turn(transcript_path) -> list[dict]:
     return recs
 
 
-_QUOTED_TEXT_RE = re.compile(r"`[^`]*`|'[^']*'|\"[^\"]*\"|“[^”]*”|«[^»]*»", re.S)
+_QUOTED_TEXT_RE = re.compile(
+    r"`[^`]*`|(?<![\w])'[^'\r\n]*'(?![\w])|\"[^\"]*\"|“[^”]*”|«[^»]*»", re.S,
+)
+_INJECTED_XML_RE = re.compile(
+    r"<(environment_context|user_instructions|turn_aborted|subagent_notification|"
+    r"codex_internal_context|hook_prompt)\b[^>]*>.*?(?:</\1\s*>|\Z)", re.I | re.S,
+)
+_AGENTS_CONTEXT_RE = re.compile(r"^\s*#\s*AGENTS\.md instructions\b.*\Z", re.I | re.M | re.S)
 _DIRECT_EDIT_RE = re.compile(
     r"^(?:(?:please|kindly)\s+)?(?:fix|update|change|edit|add|implement|modify|write|create|configure|"
     r"исправь|поправь|обнови|измени|добавь|внеси|реализуй|напиши|создай|настрой)\b",
     re.I,
 )
+_EDIT_CANCELLATION_RE = re.compile(
+    r"(?:\b(?:do\s+not|don't|never)\s+(?:edit|change|modify|write|update|add|implement)\b|"
+    r"\bstop\s+(?:editing|changing|making changes)\b|"
+    r"\bno\s+(?:code\s+)?changes?\b|\b(?:review|read)[ -]only\b|"
+    r"\b(?:only|just)\s+(?:review|read|inspect)\b|"
+    r"\bне\s+(?:редактируй|меняй|правь|изменяй|добавляй|вноси|исправляй)\b|"
+    r"\bне\s+(?:надо|нужно)\s+(?:редактировать|менять|править|изменять|добавлять|вносить|исправлять)\b|"
+    r"\bне\s+(?:редактировать|менять|править|изменять|добавлять|вносить|исправлять)\b|"
+    r"\bничего\s+не\s+(?:меняй|редактируй|правь)\b|\bникаких\s+правок\b|"
+    r"\bтолько\s+(?:ревью|проверка|просмотр|посмотри|проверь)\b|\bбез\s+правок\b)",
+    re.I,
+)
+
+
+def _operator_instruction_text(text: str) -> str:
+    """Remove quoted examples, code blocks, block quotes, and embedded injected context."""
+    lines = []
+    fence = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(("```", "~~~")):
+            marker = stripped[:3]
+            fence = None if fence == marker else (marker if fence is None else fence)
+            continue
+        if fence or stripped.startswith(">"):
+            continue
+        lines.append(line)
+    clean = "\n".join(lines)
+    clean = _INJECTED_XML_RE.sub(" ", clean)
+    clean = _AGENTS_CONTEXT_RE.sub(" ", clean)
+    return _QUOTED_TEXT_RE.sub(" ", clean)
 
 
 def current_operator_text(data: dict) -> str | None:
@@ -308,27 +357,26 @@ def current_operator_text(data: dict) -> str | None:
         candidate = str(record.get("text") or "").strip()
         if not candidate or candidate.startswith("Stop hook feedback:") or _AUTOMATED_STATUS_TEXT_RE.match(candidate):
             continue
-        if CODEX_INJECTED_RE.search(candidate):
+        candidate = _operator_instruction_text(candidate).strip()
+        if not candidate:
             continue
         text = candidate
     return text
 
 
+def operator_forbids_edit(data: dict) -> bool:
+    """A current-turn no-edit/review-only instruction overrides any earlier edit authorization."""
+    text = current_operator_text(data)
+    return bool(text and _EDIT_CANCELLATION_RE.search(text))
+
+
 def operator_directly_requests_edit(data: dict) -> bool:
     """Recognize an explicit edit command in the latest genuine operator message in this turn only."""
     text = current_operator_text(data)
-    if not text:
+    if not text or _EDIT_CANCELLATION_RE.search(text):
         return False
-    fence = None
     for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith(("```", "~~~")):
-            marker = stripped[:3]
-            fence = None if fence == marker else (marker if fence is None else fence)
-            continue
-        if fence or stripped.startswith(">"):
-            continue
-        visible = _QUOTED_TEXT_RE.sub(" ", stripped).strip()
+        visible = line.strip()
         visible = re.sub(r"^[\\*_#-]+\s*", "", visible)
         if _DIRECT_EDIT_RE.match(visible):
             return True
