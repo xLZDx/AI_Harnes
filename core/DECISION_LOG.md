@@ -1016,6 +1016,8 @@ GPT-PM request b5302206-7d8c-43a9-a0f5-e54b811457f9 returned REVISE for aa6e211.
 
 GPT-PM request b5302206-7d8c-43a9-a0f5-e54b81145800 returned REVISE for bb84de4. The Codex transcript adapter stripped the invalid-text signal when sanitizer output was `None`, and record parsing discarded the resulting exception. The fix carries an explicit invalid-authorization marker through Codex records so the shared edit gate denies ambiguous text on both clients. Tests remain NOT_RUN until all S42 stories are implemented.
 
+GPT-PM approved S42-T2 commit 2cd76f6 (request b5302206-7d8c-43a9-a0f5-e54b81145801). The cross-hook review then found that Claude's `ExitPlanMode` gate still required a literal GO in `bypassPermissions` even when the operator had directly asked to implement the current work. The follow-up uses the same genuine current-turn edit detector, lets an explicit no-edit instruction veto first, and leaves ordinary interactive permission mode unchanged. A new focused test file covers this path; exact-HEAD verification follows the task commit.
+
 ### S42-T3 — Restrict Gemini model policy to Antigravity-owned agents
 
 The shared rules route Antigravity typical/UI code to Hydrogen at medium effort and complex logic to Neon at low effort; Antigravity reviews use either allowed pair. Missing providers produce `NOT_RUN` with the verified cause and no silent substitution. This rule does not authorize Codex or ChatGPT to launch Gemini or spend its quota. No Gemini model was invoked. Runtime/build verification remains NOT_RUN until the S42 implementation set is complete.

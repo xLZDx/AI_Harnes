@@ -13,7 +13,8 @@ registered fleet (shell_policy_gate, decision_log_gate, codex_review_gate, gpt_r
 report_gate) matches only Bash|PowerShell.
 
 What this hook does: when permission_mode is bypassPermissions (the one mode where the dialog is
-provably not shown), ExitPlanMode is denied unless a genuine operator-typed message containing a
+provably not shown), ExitPlanMode is denied unless the current genuine operator message directly
+requests implementation of the proposed work, or a genuine operator-typed message containing a
 literal GO or GO (Cyrillic) has arrived since the last time this same check consumed one. "Genuine"
 reuses _report_common's own definition -- a real user-typed row, not a tool_result, not hook
 feedback, not a sidechain/subagent message, not a compaction boundary. "Since the last consumed one"
@@ -163,6 +164,13 @@ def main():
         return
 
     if data.get("permission_mode") != "bypassPermissions":
+        allow()
+        return
+
+    if agentio.operator_forbids_edit(data):
+        deny("The latest genuine operator message prohibits edits; the plan cannot proceed to implementation.")
+        return
+    if agentio.operator_directly_requests_edit(data):
         allow()
         return
 
