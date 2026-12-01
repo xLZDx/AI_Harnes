@@ -256,8 +256,15 @@ def _codex_records(obj: dict):
             for b in p["content"]
         )
         if valid_user:
-            operator_text = _operator_instruction_text(text).strip()
-            if operator_text:
+            operator_text = _operator_instruction_text(text)
+            if operator_text is None:
+                yield {
+                    "kind": "user",
+                    "text": "",
+                    "whole_user": True,
+                    "authorization_invalid": True,
+                }
+            elif operator_text.strip():
                 yield {"kind": "user", "text": operator_text, "whole_user": True}
         elif role == "assistant":
             yield {"kind": "assistant", "text": text}
@@ -465,6 +472,10 @@ def _current_operator_instruction(data: dict) -> tuple[str | None, bool]:
     invalid = False
     for record in current_turn(data.get("transcript_path") or ""):
         if record["kind"] != "user" or not record.get("whole_user"):
+            continue
+        if record.get("authorization_invalid"):
+            text = None
+            invalid = True
             continue
         candidate = str(record.get("text") or "").strip()
         if not candidate or candidate.startswith("Stop hook feedback:") or _AUTOMATED_STATUS_TEXT_RE.match(candidate):
