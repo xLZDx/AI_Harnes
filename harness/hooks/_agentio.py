@@ -374,6 +374,11 @@ def records(transcript_path) -> list[dict]:
                 source_timestamp = obj.get("timestamp")
                 if not isinstance(source_timestamp, str):
                     source_timestamp = None
+                # Only an explicit top-level transcript-row field can correlate a
+                # host prompt event with this row. Never infer it from row UUIDs.
+                transcript_prompt_id = obj.get("prompt_id")
+                if not isinstance(transcript_prompt_id, str):
+                    transcript_prompt_id = None
                 payload = obj.get("payload") if obj.get("type") == "response_item" else None
                 message = obj.get("message")
                 user_like = (
@@ -405,7 +410,8 @@ def records(transcript_path) -> list[dict]:
                                 out.append({**record, "source_id": source_id,
                                             "source_alias_ids": source_alias_ids,
                                             "source_line": source_line,
-                                            "source_timestamp": source_timestamp})
+                                            "source_timestamp": source_timestamp,
+                                            "prompt_id": transcript_prompt_id})
                             else:
                                 out.append({**record, "authorization_invalid": True})
                         else:
@@ -626,6 +632,7 @@ def _current_operator_snapshot(data: dict) -> dict:
     text = None
     invalid = False
     source_id = None
+    prompt_id = None
     source_line = None
     source_timestamp = None
     source_ids: list[str] = []
@@ -649,6 +656,7 @@ def _current_operator_snapshot(data: dict) -> dict:
             text = None
             invalid = True
             source_id = record.get("source_id")
+            prompt_id = None
             source_line = record.get("source_line")
             source_timestamp = record.get("source_timestamp")
             source_ids = []
@@ -661,6 +669,7 @@ def _current_operator_snapshot(data: dict) -> dict:
             text = None
             invalid = True
             source_id = record.get("source_id")
+            prompt_id = None
             source_line = record.get("source_line")
             source_timestamp = record.get("source_timestamp")
             source_ids = []
@@ -670,6 +679,7 @@ def _current_operator_snapshot(data: dict) -> dict:
             text = sanitized
             invalid = False
             source_id = record.get("source_id")
+            prompt_id = record.get("prompt_id")
             source_line = record.get("source_line")
             source_timestamp = record.get("source_timestamp")
             source_ids = [source_id] if isinstance(source_id, str) else []
@@ -681,6 +691,7 @@ def _current_operator_snapshot(data: dict) -> dict:
         "text": text,
         "invalid": invalid,
         "source_id": source_id,
+        "prompt_id": prompt_id,
         "source_line": source_line,
         "source_timestamp": source_timestamp,
         "source_ids": source_ids,

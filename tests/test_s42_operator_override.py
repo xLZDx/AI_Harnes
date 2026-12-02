@@ -161,6 +161,7 @@ def _submit_prompt(box: Path, transcript: Path, prompt: str,
                    session_id: str = "s42-plan-test", env: dict[str, str] | None = None,
                    prompt_id: str | None = None) -> str:
     prompt_id = prompt_id or _new_prompt_id()
+    _bind_latest_transcript_prompt_id(transcript, prompt, prompt_id)
     _LAST_PROMPT_BY_TRANSCRIPT[str(transcript)] = (session_id, prompt_id)
     payload = {
         "hook_event_name": "UserPromptSubmit",
@@ -176,6 +177,7 @@ def _record_prompt_for_marker(gate, marker: Path, transcript: Path, prompt: str,
                               session_id: str = "s42-unit-session", *,
                               prompt_id: str | None = None, data: dict | None = None) -> str:
     prompt_id = prompt_id or _new_prompt_id()
+    _bind_latest_transcript_prompt_id(transcript, prompt, prompt_id)
     _LAST_PROMPT_BY_TRANSCRIPT[str(transcript)] = (session_id, prompt_id)
     if data is not None:
         data["prompt_id"] = prompt_id
@@ -190,6 +192,30 @@ def _record_prompt_for_marker(gate, marker: Path, transcript: Path, prompt: str,
     return prompt_id
 
 
+def _bind_latest_transcript_prompt_id(transcript: Path, prompt: str, prompt_id: str) -> None:
+    """Model the host's explicit row correlation in synthetic Claude transcripts."""
+    lines = transcript.read_text(encoding="utf-8").splitlines()
+    for index in range(len(lines) - 1, -1, -1):
+        row = json.loads(lines[index])
+        message = row.get("message")
+        if (row.get("type") != "user" or not isinstance(message, dict)
+                or message.get("role") != "user"):
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            content = "\n".join(block["text"] for block in content
+                                if isinstance(block, dict) and block.get("type") == "text"
+                                and isinstance(block.get("text"), str))
+        if content != prompt:
+            return
+        existing = row.get("prompt_id")
+        if existing is None:
+            row["prompt_id"] = prompt_id
+            lines[index] = json.dumps(row, ensure_ascii=False)
+            transcript.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        return
+
+
 def _version_two_prompt_receipt(gate, transcript: Path, session_id: str,
                                 prompt_id: str, text: str, *, consumed: bool) -> dict:
     return {
@@ -200,6 +226,32 @@ def _version_two_prompt_receipt(gate, transcript: Path, session_id: str,
         "prompt_digest": gate._exact_text_digest(text),
         "eligible": True,
         "consumed": consumed,
+    }
+
+
+def _record_event_for_marker(gate, marker: Path, transcript: Path, prompt_id: str,
+                             prompt: str = "GO", session_id: str = "s42-unit-session") -> bool:
+    event = {"hook_event_name": "UserPromptSubmit", "session_id": session_id,
+             "prompt_id": prompt_id, "transcript_path": str(transcript), "prompt": prompt}
+    original_marker_path = gate.marker_path
+    gate.marker_path = lambda _transcript_path: marker
+    try:
+        return gate.record_prompt_event(event)
+    finally:
+        gate.marker_path = original_marker_path
+
+
+def _v3_prompt_receipt(gate, transcript: Path, prompt_id: str, text: str = "GO",
+                       session_id: str = "s42-unit-session") -> dict:
+    return {
+        "version": 3,
+        "prompt_id": prompt_id,
+        "session_id": session_id,
+        "transcript_digest": gate._transcript_digest(str(transcript)),
+        "prompt_digest": gate._exact_text_digest(text),
+        "eligible": True,
+        "consumed": False,
+        "source_id": None,
     }
 
 
@@ -387,9 +439,11 @@ def test_delayed_prompt_id_cannot_authorize_current_pretool_and_cannot_replace_r
 def test_unseen_delayed_different_prompt_cannot_replace_current_receipt():
     box = _sandbox("plan_delayed_unseen_different_text")
     text_a, text_b = "Create the old configuration file.", "Create the newer configuration file."
-    transcript = _write_transcript(box, "claude", [{"role": "user", "text": text_a}])
     id_a, id_b = _new_prompt_id(), _new_prompt_id()
-    _append_claude_user(transcript, text_b, "2026-12-01T12:00:01Z")
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user", "text": text_a, "outer": {"prompt_id": id_a},
+    }])
+    _append_claude_user(transcript, text_b, "2026-12-01T12:00:01Z", prompt_id=id_b)
     assert _submit_prompt(box, transcript, text_b, prompt_id=id_b) == "allow"
     # A's first event delivery arrives after B has become current.
     assert _submit_prompt(box, transcript, text_a, prompt_id=id_a) == "allow"
@@ -403,9 +457,11 @@ def test_unseen_delayed_different_prompt_cannot_replace_current_receipt():
 
 def test_unseen_delayed_same_text_prompt_cannot_replace_current_receipt():
     box = _sandbox("plan_delayed_unseen_same_text")
-    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
     id_a, id_b = _new_prompt_id(), _new_prompt_id()
-    _append_claude_user(transcript, "GO", "2026-12-01T12:00:01Z")
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user", "text": "GO", "outer": {"prompt_id": id_a},
+    }])
+    _append_claude_user(transcript, "GO", "2026-12-01T12:00:01Z", prompt_id=id_b)
     assert _submit_prompt(box, transcript, "GO", prompt_id=id_b) == "allow"
     # A's first event delivery arrives after B has become current, with equal text.
     assert _submit_prompt(box, transcript, "GO", prompt_id=id_a) == "allow"
@@ -415,6 +471,186 @@ def test_unseen_delayed_same_text_prompt_cannot_replace_current_receipt():
                 _plan_call(box, transcript, prompt_id=id_a),
                 _plan_call(box, transcript, prompt_id=id_b))
     assert observed == (id_b, "deny", "allow"), observed
+
+
+def test_first_seen_identical_prompt_events_only_authorize_their_explicit_rows():
+    for index, event_order in enumerate((("a", "b"), ("b", "a"))):
+        box = _sandbox(f"plan_first_seen_identical_rows_{index}")
+        id_a, id_b = _new_prompt_id(), _new_prompt_id()
+        transcript = _write_transcript(box, "claude", [
+            {"role": "user", "text": "GO", "outer": {"prompt_id": id_a}},
+            {"role": "user", "text": "GO", "outer": {"prompt_id": id_b}},
+        ])
+        gate = _plan_gate_module(box)
+        marker = box / "hook_state" / f"first-seen-identical-{index}.json"
+        ids = {"a": id_a, "b": id_b}
+        for event_key in event_order:
+            assert _record_event_for_marker(gate, marker, transcript, ids[event_key]) is True
+
+        hit = gate.latest_genuine_go(str(transcript), None)
+        assert hit
+        # A is the delayed event even when it is delivered first. The transcript's
+        # latest row is B, so equal text cannot let A claim B's authority.
+        assert gate.consume_operator_go(marker, str(transcript), hit,
+                                        session_id="s42-unit-session", prompt_id=id_a) is False
+        assert gate.consume_operator_go(marker, str(transcript), hit,
+                                        session_id="s42-unit-session", prompt_id=id_b) is True
+        assert gate.consume_operator_go(marker, str(transcript), hit,
+                                        session_id="s42-unit-session", prompt_id=id_a) is False
+
+
+def test_prompt_event_without_explicit_transcript_row_id_cannot_be_consumed():
+    box = _sandbox("plan_missing_row_prompt_id")
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
+    gate = _plan_gate_module(box)
+    marker = box / "hook_state" / "missing-row-prompt-id.json"
+    prompt_id = _new_prompt_id()
+    assert _record_event_for_marker(gate, marker, transcript, prompt_id) is True
+    hit = gate.latest_genuine_go(str(transcript), None)
+    assert hit
+
+    accepted = gate.consume_operator_go(marker, str(transcript), hit,
+                                       session_id="s42-unit-session", prompt_id=prompt_id)
+
+    assert accepted is False
+    saved = json.loads(marker.read_text(encoding="utf-8"))
+    assert saved["prompt_event_receipts"][prompt_id]["consumed"] is False
+    assert "operator_message_ids" not in saved
+
+
+def test_first_v3_event_preserves_v2_history_without_authorizing_the_v2_receipt():
+    box = _sandbox("plan_v2_history_promotes_without_authorizing_legacy")
+    legacy_id, current_id = _new_prompt_id(), _new_prompt_id()
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user", "text": "GO", "outer": {"prompt_id": legacy_id},
+    }])
+    gate = _plan_gate_module(box)
+    marker = box / "hook_state" / "v2-history-preserved.json"
+    legacy_snapshot = gate.agentio._current_operator_snapshot({"transcript_path": str(transcript)})
+    legacy = _version_two_prompt_receipt(
+        gate, transcript, "s42-unit-session", legacy_id, "GO", consumed=False)
+    legacy["source_ids"] = legacy_snapshot["source_ids"]
+    legacy["source_line"] = legacy_snapshot["source_line"]
+    old_rows = {source_id.lower(): legacy_id for source_id in legacy_snapshot["source_ids"]}
+    _append_claude_user(transcript, "GO", "2026-12-01T12:00:01Z", prompt_id=current_id)
+    marker.write_text(json.dumps({
+        "prompt_event": legacy,
+        "prompt_event_ids": [legacy_id],
+        "prompt_event_rows": old_rows,
+    }), encoding="utf-8")
+
+    assert _record_event_for_marker(gate, marker, transcript, current_id) is True
+    saved = json.loads(marker.read_text(encoding="utf-8"))
+    assert saved["prompt_event_ids"] == [legacy_id, current_id]
+    assert saved["prompt_event_rows"] == old_rows
+    assert set(saved["prompt_event_receipts"]) == {current_id}
+
+    hit = gate.latest_genuine_go(str(transcript), None)
+    assert hit
+    assert gate.consume_operator_go(marker, str(transcript), hit,
+                                    session_id="s42-unit-session", prompt_id=legacy_id) is False
+    assert gate.consume_operator_go(marker, str(transcript), hit,
+                                    session_id="s42-unit-session", prompt_id=current_id) is True
+
+
+def test_v2_row_binding_conflict_rejects_new_event_without_mutation():
+    box = _sandbox("plan_v2_row_binding_conflict")
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
+    gate = _plan_gate_module(box)
+    marker = box / "hook_state" / "v2-row-binding-conflict.json"
+    legacy_id, other_id = _new_prompt_id(), _new_prompt_id()
+    snapshot = gate.agentio._current_operator_snapshot({"transcript_path": str(transcript)})
+    legacy = _version_two_prompt_receipt(
+        gate, transcript, "s42-unit-session", legacy_id, "GO", consumed=False)
+    legacy["source_ids"] = snapshot["source_ids"]
+    legacy["source_line"] = snapshot["source_line"]
+    marker.write_text(json.dumps({
+        "prompt_event": legacy,
+        "prompt_event_ids": [legacy_id, other_id],
+        "prompt_event_rows": {source_id.lower(): other_id for source_id in snapshot["source_ids"]},
+    }), encoding="utf-8")
+    before = marker.read_bytes()
+
+    assert _record_event_for_marker(gate, marker, transcript, _new_prompt_id()) is False
+    assert marker.read_bytes() == before
+
+
+def test_casefold_duplicate_row_ids_reject_new_event_without_mutation():
+    box = _sandbox("plan_casefold_duplicate_rows")
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
+    gate = _plan_gate_module(box)
+    marker = box / "hook_state" / "casefold-duplicate-rows.json"
+    first_id, second_id = _new_prompt_id(), _new_prompt_id()
+    source_id = "a" * 64
+    first, second = _v3_prompt_receipt(gate, transcript, first_id), _v3_prompt_receipt(
+        gate, transcript, second_id)
+    marker.write_text(json.dumps({
+        "prompt_event": second,
+        "prompt_event_ids": [first_id, second_id],
+        "prompt_event_rows": {source_id.lower(): first_id, source_id.upper(): second_id},
+        "prompt_event_receipts": {first_id: first, second_id: second},
+    }), encoding="utf-8")
+    before = marker.read_bytes()
+
+    assert _record_event_for_marker(gate, marker, transcript, _new_prompt_id()) is False
+    assert marker.read_bytes() == before
+
+
+def test_v3_receipt_map_requires_matching_v3_top_level_receipt():
+    for index, top_level in enumerate((None, "v2")):
+        box = _sandbox(f"plan_inconsistent_v3_receipt_map_{index}")
+        transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
+        gate = _plan_gate_module(box)
+        marker = box / "hook_state" / f"inconsistent-v3-receipt-map-{index}.json"
+        existing_id = _new_prompt_id()
+        receipt = _v3_prompt_receipt(gate, transcript, existing_id)
+        value = {
+            "prompt_event_ids": [existing_id],
+            "prompt_event_rows": {},
+            "prompt_event_receipts": {existing_id: receipt},
+        }
+        if top_level == "v2":
+            value["prompt_event"] = _version_two_prompt_receipt(
+                gate, transcript, "s42-unit-session", existing_id, "GO", consumed=False)
+        marker.write_text(json.dumps(value), encoding="utf-8")
+        before = marker.read_bytes()
+
+        assert _record_event_for_marker(gate, marker, transcript, _new_prompt_id()) is False
+        assert marker.read_bytes() == before
+
+
+def test_row_binding_capacity_rejects_consumption_before_marker_write():
+    box = _sandbox("plan_prompt_row_binding_capacity")
+    current_id = _new_prompt_id()
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user", "text": "GO", "outer": {"prompt_id": current_id},
+    }])
+    gate = _plan_gate_module(box)
+    marker = box / "hook_state" / "row-binding-capacity.json"
+    existing_id = _new_prompt_id()
+    existing = _v3_prompt_receipt(gate, transcript, existing_id)
+    snapshot = gate.agentio._current_operator_snapshot({"transcript_path": str(transcript)})
+    rows = {}
+    source_value = 1
+    while len(rows) < gate.MAX_SEEN_PROMPT_IDS:
+        source_id = f"{source_value:064x}"
+        source_value += 1
+        if source_id != snapshot["source_id"]:
+            rows[source_id] = existing_id
+    marker.write_text(json.dumps({
+        "prompt_event": existing,
+        "prompt_event_ids": [existing_id],
+        "prompt_event_rows": rows,
+        "prompt_event_receipts": {existing_id: existing},
+    }), encoding="utf-8")
+
+    assert _record_event_for_marker(gate, marker, transcript, current_id) is True
+    before_consumption = marker.read_bytes()
+    hit = gate.latest_genuine_go(str(transcript), None)
+    assert hit
+    assert gate.consume_operator_go(marker, str(transcript), hit,
+                                    session_id="s42-unit-session", prompt_id=current_id) is False
+    assert marker.read_bytes() == before_consumption
 
 
 def test_version_two_consumed_receipt_without_prompt_history_rejects_new_event():
@@ -590,12 +826,15 @@ def _plan_gate_module(box: Path):
     return plan_approval_gate
 
 
-def _append_claude_user(transcript: Path, text: str, timestamp: str) -> None:
+def _append_claude_user(transcript: Path, text: str, timestamp: str,
+                        prompt_id: str | None = None) -> None:
     row = {
         "type": "user",
         "timestamp": timestamp,
         "message": {"role": "user", "content": text},
     }
+    if prompt_id is not None:
+        row["prompt_id"] = prompt_id
     with transcript.open("a", encoding="utf-8", newline="\n") as stream:
         stream.write(json.dumps(row, ensure_ascii=False) + "\n")
 
