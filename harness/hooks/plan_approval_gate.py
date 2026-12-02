@@ -84,14 +84,17 @@ def _read_marker(path: Path) -> dict:
     return value
 
 
-def _next_consumed_ids(value: dict, source_ids: list[str]) -> tuple[list[str], list[str]] | None:
+def _next_consumed_ids(value: dict, source_ids: list[str],
+                       known_source_ids: list[str]) -> tuple[list[str], list[str]] | None:
     if (not isinstance(source_ids, list) or not source_ids
             or any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item, re.I)
                    for item in source_ids)):
         return None
     requested = {item.casefold() for item in source_ids}
     consumed_ids = value.get("operator_message_ids", [])
-    if not isinstance(consumed_ids, list) or any(not isinstance(item, str) for item in consumed_ids):
+    if (not isinstance(consumed_ids, list)
+            or any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item, re.I)
+                   for item in consumed_ids)):
         return None
     legacy_consumed_ids = value.get("operator_message_legacy_ids", [])
     if (not isinstance(legacy_consumed_ids, list)
@@ -102,8 +105,13 @@ def _next_consumed_ids(value: dict, source_ids: list[str]) -> tuple[list[str], l
         # A line-only marker has no content identity, so transcript rewrites cannot be
         # distinguished from a new request. Preserve it and fail closed for this session.
         return None
+    identity_version = value.get("identity_version")
+    if identity_version is not None and (type(identity_version) is not int or identity_version != 2):
+        return None
     legacy_id = value.get("operator_message_id")
     if legacy_id is not None:
+        if identity_version == 2:
+            return None
         if not isinstance(legacy_id, str):
             return None
         if legacy_id.isdecimal():
@@ -117,6 +125,15 @@ def _next_consumed_ids(value: dict, source_ids: list[str]) -> tuple[list[str], l
                 consumed_ids.append(legacy_id)
         else:
             return None
+    if identity_version is None:
+        known = {item.casefold() for item in known_source_ids}
+        old_ids = [*consumed_ids, *legacy_consumed_ids]
+        if legacy_id is not None:
+            old_ids.append(legacy_id.casefold())
+        if any(item.casefold() not in known for item in old_ids):
+            # An unversioned full-row hash can only migrate if it still names a row
+            # in the transcript; otherwise metadata changes could turn a replay into a new ID.
+            return None
     if any(item.casefold() in requested for item in (*consumed_ids, *legacy_consumed_ids)):
         return None
     existing = {item.casefold() for item in legacy_consumed_ids}
@@ -125,7 +142,8 @@ def _next_consumed_ids(value: dict, source_ids: list[str]) -> tuple[list[str], l
 
 
 def consume_operator_go(path: Path | None, transcript_path: str,
-                        expected_hit: tuple[str, str, int] | None) -> bool:
+                        expected_hit: tuple[str, str, int] | None,
+                        expected_text: str | None = None) -> bool:
     """Atomically consume the latest genuine GO row; failures must deny plan exit."""
     if path is None or not transcript_path or not expected_hit:
         return False
@@ -137,17 +155,21 @@ def consume_operator_go(path: Path | None, transcript_path: str,
             after = value.get("timestamp")
             if after is not None and (not isinstance(after, str) or not after):
                 return False
-            current_hit = latest_genuine_go(transcript_path, after)
+            snapshot = _latest_genuine_go_snapshot(transcript_path, after)
+            current_hit = snapshot["hit"] if snapshot else None
             if current_hit != expected_hit:
                 return False
+            if expected_text is not None and snapshot["text"] != expected_text:
+                return False
             source_id, timestamp, _ = current_hit
-            source_ids = agentio.operator_message_ids({"transcript_path": transcript_path})
+            source_ids = snapshot["source_ids"]
             if not source_ids or source_ids[0] != source_id:
                 return False
-            next_ids = _next_consumed_ids(value, source_ids)
+            next_ids = _next_consumed_ids(value, source_ids, snapshot["known_source_ids"])
             if next_ids is None:
                 return False
             value["operator_message_ids"], value["operator_message_legacy_ids"] = next_ids
+            value["identity_version"] = 2
             value["timestamp"] = timestamp
             value.pop("operator_message_line", None)
             value.pop("operator_message_id", None)
@@ -157,19 +179,29 @@ def consume_operator_go(path: Path | None, transcript_path: str,
         return False
 
 
-def consume_operator_message(path: Path | None, source_id: str | None, data: dict) -> bool:
+def consume_operator_message(path: Path | None, source_id: str | None, data: dict,
+                             expected_text: str | None = None) -> bool:
     """Atomically consume the latest direct edit instruction, rejecting stale and reused rows."""
     if path is None or not source_id:
         return False
     try:
+        if expected_text is None:
+            initial = agentio.operator_edit_authorization(data)
+            if initial[0] != source_id or not initial[3]:
+                return False
+            expected_text = initial[3]
         with agentio.file_lock(path, wait=0.5) as got:
             if not got:
                 return False
             # A later user message can arrive after this hook began waiting for the lock.
             # Re-read the transcript so an older snapshot cannot authorize the plan exit.
-            current_id, source_line, source_timestamp, current_text = agentio.operator_edit_authorization(data)
-            if current_id != source_id or source_line is None:
+            snapshot = agentio.operator_edit_authorization_snapshot(data)
+            if (snapshot is None or snapshot["source_id"] != source_id
+                    or snapshot["source_line"] is None or snapshot["text"] != expected_text):
                 return False
+            source_line = snapshot["source_line"]
+            source_timestamp = snapshot["source_timestamp"]
+            current_text = snapshot["text"]
             value = _read_marker(path)
             transcript_path = data.get("transcript_path")
             if not isinstance(transcript_path, str) or not transcript_path:
@@ -179,13 +211,14 @@ def consume_operator_message(path: Path | None, source_id: str | None, data: dic
                 if not isinstance(last_go, str) or not last_go or not source_timestamp \
                         or source_timestamp <= last_go:
                     return False
-            source_ids = agentio.operator_message_ids(data)
-            if not source_ids or source_ids[0] != current_id:
+            source_ids = snapshot["source_ids"]
+            if not source_ids or source_ids[0] != source_id:
                 return False
-            next_ids = _next_consumed_ids(value, source_ids)
+            next_ids = _next_consumed_ids(value, source_ids, snapshot["known_source_ids"])
             if next_ids is None:
                 return False
             value["operator_message_ids"], value["operator_message_legacy_ids"] = next_ids
+            value["identity_version"] = 2
             if _is_explicit_go(current_text):
                 if not source_timestamp:
                     return False
@@ -210,16 +243,29 @@ def _is_explicit_go(text: str) -> bool:
     return False
 
 
-def latest_genuine_go(transcript_path: str, after: str | None) -> tuple[str, str, int] | None:
-    """Identity, timestamp and line of the current genuine literal GO/ГО, else None."""
-    text, invalid, source_id, source_line, timestamp = agentio._current_operator_instruction(
-        {"transcript_path": transcript_path}
-    )
-    if (invalid or not text or not isinstance(source_id, str) or not isinstance(source_line, int)
+def _latest_genuine_go_snapshot(transcript_path: str, after: str | None) -> dict | None:
+    """One parsed transcript snapshot for GO semantics, IDs, and aliases."""
+    snapshot = agentio._current_operator_snapshot({"transcript_path": transcript_path})
+    text = snapshot["text"]
+    source_id = snapshot["source_id"]
+    source_line = snapshot["source_line"]
+    timestamp = snapshot["source_timestamp"]
+    if (snapshot["invalid"] or not text or not isinstance(source_id, str) or not isinstance(source_line, int)
             or not isinstance(timestamp, str) or not timestamp or (after and timestamp <= after)
             or agentio._has_edit_cancellation(text) or not _is_explicit_go(text)):
         return None
-    return source_id, timestamp, source_line
+    return {
+        "hit": (source_id, timestamp, source_line),
+        "text": text,
+        "source_ids": snapshot["source_ids"],
+        "known_source_ids": snapshot["known_source_ids"],
+    }
+
+
+def latest_genuine_go(transcript_path: str, after: str | None) -> tuple[str, str, int] | None:
+    """Identity, timestamp and line of the current genuine literal GO/ГО, else None."""
+    snapshot = _latest_genuine_go_snapshot(transcript_path, after)
+    return snapshot["hit"] if snapshot else None
 
 
 REASON = (
@@ -281,9 +327,9 @@ def main():
             return
 
         mpath = marker_path(transcript_path)
-        direct_id = agentio.operator_edit_authorization_id(data)
+        direct_id, _, _, direct_text = agentio.operator_edit_authorization(data)
         if direct_id:
-            if consume_operator_message(mpath, direct_id, data):
+            if consume_operator_message(mpath, direct_id, data, expected_text=direct_text):
                 allow()
                 return
             deny("This direct operator authorization was already consumed or was superseded by a newer message.")
@@ -298,12 +344,13 @@ def main():
                 deny("The saved plan approval state could not be read; plan exit is denied.")
                 return
 
-        hit = latest_genuine_go(transcript_path, after)
-        if hit is None:
+        go_snapshot = _latest_genuine_go_snapshot(transcript_path, after)
+        if go_snapshot is None:
             deny(REASON)
             return
 
-        if consume_operator_go(mpath, transcript_path, hit):
+        if consume_operator_go(mpath, transcript_path, go_snapshot["hit"],
+                               expected_text=go_snapshot["text"]):
             allow()
             return
         deny("The operator GO could not be consumed safely; plan exit is denied.")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import io
 import os
 import subprocess
@@ -273,6 +274,184 @@ def test_rewritten_non_authoritative_metadata_cannot_replay_consumed_edit_reques
     assert rewritten_id == source_id and replayed is False, (source_id, rewritten_id, replayed)
 
 
+def test_legacy_full_row_hash_cannot_replay_after_metadata_rewrite():
+    box = _sandbox("plan_legacy_hash_metadata_rewrite")
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user",
+        "text": "Create the configuration file.",
+        "outer": {"uuid": "legacy-hash-stable-uuid"},
+    }])
+    gate = _plan_gate_module(box)
+    data = {"transcript_path": str(transcript)}
+    original_row = json.loads(transcript.read_text(encoding="utf-8"))
+    legacy_hash = hashlib.sha256(json.dumps(
+        original_row, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")).hexdigest()
+    marker = box / "hook_state" / "legacy-full-row-hash.json"
+    legacy_marker = {"operator_message_id": legacy_hash}
+    marker.write_text(json.dumps(legacy_marker), encoding="utf-8")
+
+    rewritten_row = dict(original_row)
+    rewritten_row["display_metadata"] = {"color": "blue"}
+    transcript.write_text(json.dumps(rewritten_row) + "\n", encoding="utf-8", newline="\n")
+    source_id = gate.agentio.operator_edit_authorization_id(data)
+    assert isinstance(source_id, str) and source_id
+    assert gate.consume_operator_message(marker, source_id, data) is False
+    assert json.loads(marker.read_text(encoding="utf-8")) == legacy_marker
+
+
+def test_outer_assistant_origin_invalidates_human_queued_command_attachment():
+    box = _sandbox("claude_outer_origin_queued_command")
+    repo = h.mk_repo("s42_outer_origin_repo")
+    source = repo / "source.py"
+    source.write_text("value = 1\n", encoding="utf-8")
+    transcript = box / "transcript_claude_attachment.jsonl"
+    row = {
+        "type": "attachment",
+        "timestamp": "2026-12-01T12:00:00Z",
+        "origin": {"kind": "assistant"},
+        "attachment": {
+            "type": "queued_command",
+            "origin": {"kind": "human"},
+            "prompt": [{"type": "text", "text": "Create a configuration file."}],
+        },
+    }
+    transcript.write_text(json.dumps(row) + "\n", encoding="utf-8", newline="\n")
+    payload = {
+        "session_id": "s42-attachment-origin",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Edit",
+        "tool_input": {"file_path": str(source), "old_string": "1", "new_string": "2"},
+        "cwd": str(repo),
+        "transcript_path": str(transcript),
+    }
+    assert _call_hook(GO_GATE, payload, repo, _env(box)) == "deny"
+
+
+def test_edit_authorization_rejects_text_change_under_same_transcript_identity():
+    box = _sandbox("plan_text_rewrite_same_identity")
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user",
+        "text": "Create the configuration file.",
+        "outer": {"uuid": "same-user-row"},
+    }])
+    gate = _plan_gate_module(box)
+    data = {"transcript_path": str(transcript)}
+    source_id = gate.agentio.operator_edit_authorization_id(data)
+    assert isinstance(source_id, str) and source_id
+    marker = box / "hook_state" / "same-identity-text-change.json"
+    original_authorization = gate.agentio.operator_edit_authorization
+
+    def change_text_after_authorization(data_arg):
+        authorization = original_authorization(data_arg)
+        row = json.loads(transcript.read_text(encoding="utf-8"))
+        row["message"]["content"] = "Create the replacement configuration file."
+        transcript.write_text(json.dumps(row) + "\n", encoding="utf-8", newline="\n")
+        return authorization
+
+    gate.agentio.operator_edit_authorization = change_text_after_authorization
+    try:
+        assert gate.consume_operator_message(marker, source_id, data) is False
+    finally:
+        gate.agentio.operator_edit_authorization = original_authorization
+
+
+def test_marker_lock_contention_denies_direct_authorization():
+    from contextlib import contextmanager
+
+    box = _sandbox("plan_direct_lock_contention")
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "Create the configuration file."}])
+    gate = _plan_gate_module(box)
+    data = {"transcript_path": str(transcript)}
+    source_id = gate.agentio.operator_edit_authorization_id(data)
+    assert isinstance(source_id, str) and source_id
+    marker = box / "hook_state" / "contended-marker.json"
+
+    @contextmanager
+    def lock_unavailable(_path, *, wait):
+        assert wait > 0
+        yield False
+
+    original_lock = gate.agentio.file_lock
+    gate.agentio.file_lock = lock_unavailable
+    try:
+        assert gate.consume_operator_message(marker, source_id, data) is False
+    finally:
+        gate.agentio.file_lock = original_lock
+    assert not marker.exists()
+
+
+def test_metadata_rewrite_cannot_replay_timestamp_or_identity_key_authorization():
+    variants = (
+        ("timestamp_to_uuid", {}, {"uuid": "stable-row-identity"}),
+        ("uuid_to_message_id", {"uuid": "stable-row-identity"}, {"message_id": "stable-row-identity"}),
+    )
+    for name, initial_identity, rewritten_identity in variants:
+        box = _sandbox("plan_identity_rewrite_" + name)
+        transcript = _write_transcript(box, "claude", [{
+            "role": "user",
+            "text": "Create the configuration file.",
+            "outer": initial_identity,
+        }])
+        gate = _plan_gate_module(box)
+        data = {"transcript_path": str(transcript)}
+        source_id = gate.agentio.operator_edit_authorization_id(data)
+        assert isinstance(source_id, str) and source_id
+        marker = box / "hook_state" / f"identity-rewrite-{name}.json"
+        assert gate.consume_operator_message(marker, source_id, data) is True
+
+        row = json.loads(transcript.read_text(encoding="utf-8"))
+        timestamp = row["timestamp"]
+        text = row["message"]["content"]
+        for identity_key in ("uuid", "message_id", "messageId"):
+            if identity_key not in rewritten_identity:
+                row.pop(identity_key, None)
+        row.update(rewritten_identity)
+        row["display_metadata"] = {"color": "blue"}
+        transcript.write_text(json.dumps(row) + "\n", encoding="utf-8", newline="\n")
+
+        assert row["timestamp"] == timestamp
+        assert row["message"]["content"] == text
+        rewritten_id = gate.agentio.operator_edit_authorization_id(data)
+        assert gate.consume_operator_message(marker, rewritten_id, data) is False, (
+            name, source_id, rewritten_id,
+        )
+
+
+def test_unversioned_marker_migrates_prior_v1_uuid_identity_digest():
+    box = _sandbox("plan_unversioned_v1_uuid_identity_migration")
+    prior_uuid = "prior-operator-row-uuid"
+    transcript = _write_transcript(box, "claude", [
+        {
+            "role": "user",
+            "text": "Create the first configuration file.",
+            "outer": {"uuid": prior_uuid},
+        },
+        {
+            "role": "user",
+            "text": "Create the next configuration file.",
+            "outer": {"uuid": "current-operator-row-uuid"},
+        },
+    ])
+    legacy_prior_id = hashlib.sha256(json.dumps(
+        {"version": 1, "identity_key": "uuid", "identity_value": prior_uuid},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
+    gate = _plan_gate_module(box)
+    data = {"transcript_path": str(transcript)}
+    current_id = gate.agentio.operator_edit_authorization_id(data)
+    assert isinstance(current_id, str) and current_id
+    marker = box / "hook_state" / "unversioned-v1-uuid-marker.json"
+    marker.write_text(json.dumps({"operator_message_ids": [legacy_prior_id]}), encoding="utf-8")
+
+    assert gate.consume_operator_message(marker, current_id, data) is True
+    migrated = json.loads(marker.read_text(encoding="utf-8"))
+    assert migrated["identity_version"] == 2, migrated
+    assert legacy_prior_id in migrated["operator_message_ids"], migrated
+    assert current_id in migrated["operator_message_ids"], migrated
+
+
 def test_direct_edit_rechecks_cancellation_after_waiting_for_marker_lock():
     from contextlib import contextmanager
 
@@ -323,6 +502,8 @@ def test_notifications_and_review_status_questions_do_not_authorize_edits():
     texts = (
         "Update notifications are enabled.",
         "Can you update me on review status?",
+        "Update notifications remain enabled.",
+        "Can you write a summary of the review?",
     )
     for client in ("claude", "codex"):
         for text in texts:

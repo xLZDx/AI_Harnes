@@ -171,8 +171,8 @@ def _untrusted_origin(source: dict) -> bool:
     return not isinstance(kind, str) or kind.casefold() not in ("human", "user")
 
 
-def _transcript_row_ids(obj: dict, timestamp: str | None) -> tuple[str | None, str | None]:
-    """Return a metadata-stable consumption ID and the prior full-row hash for migration."""
+def _transcript_row_ids(obj: dict, timestamp: str | None) -> tuple[str | None, list[str] | None]:
+    """Return a stable primary ID plus identity aliases, including the prior full-row hash."""
     sources = [obj]
     message = obj.get("message")
     payload = obj.get("payload")
@@ -184,39 +184,56 @@ def _transcript_row_ids(obj: dict, timestamp: str | None) -> tuple[str | None, s
         if isinstance(nested_message, dict):
             sources.append(nested_message)
 
-    message_identity = None
-    for key in ("uuid", "message_id", "messageId"):
-        values = {
-            value.strip()
-            for source in sources
-            if isinstance(source, dict)
-            and isinstance(value := source.get(key), str)
-            and value.strip()
-        }
-        if values:
-            if len(values) != 1:
-                return None, None
-            message_identity = {"version": 1, "identity_key": key, "identity_value": next(iter(values))}
-            break
-    identity = message_identity or (
-        {"version": 1, "timestamp": timestamp} if isinstance(timestamp, str) and timestamp.strip() else None
-    )
-    if identity is None:
+    def digest(value: object) -> str | None:
+        try:
+            return hashlib.sha256(json.dumps(
+                value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")).hexdigest()
+        except (TypeError, ValueError, UnicodeError, RecursionError):
+            return None
+
+    message_values = sorted({
+        value.strip()
+        for source in sources
+        for key in ("uuid", "message_id", "messageId")
+        if isinstance(source, dict)
+        and isinstance(value := source.get(key), str)
+        and value.strip()
+    })
+    timestamp_id = digest({"version": 1, "timestamp": timestamp}) \
+        if isinstance(timestamp, str) and timestamp.strip() else None
+    message_ids = [
+        value_id for value in message_values
+        if (value_id := digest({"version": 1, "message_identity": value})) is not None
+    ]
+    legacy_identity_ids = []
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        for key in ("uuid", "message_id", "messageId"):
+            value = source.get(key)
+            if isinstance(value, str) and value.strip():
+                identity_id = digest({
+                    "version": 1, "identity_key": key, "identity_value": value.strip(),
+                })
+                if identity_id:
+                    legacy_identity_ids.append(identity_id)
+    if timestamp_id:
+        # Keep the timestamp as the primary identity even when richer identity metadata appears later.
+        stable_id = timestamp_id
+        aliases = [*message_ids, *legacy_identity_ids]
+    elif message_ids:
+        stable_id = message_ids[0]
+        aliases = [*message_ids[1:], *legacy_identity_ids]
+    else:
         return None, None
 
-    try:
-        stable_id = hashlib.sha256(json.dumps(
-            identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        ).encode("utf-8")).hexdigest()
-    except (TypeError, ValueError, UnicodeError, RecursionError):
-        stable_id = None
-    try:
-        legacy_id = hashlib.sha256(json.dumps(
-            obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        ).encode("utf-8")).hexdigest()
-    except (TypeError, ValueError, UnicodeError, RecursionError):
-        legacy_id = None
-    return stable_id, legacy_id
+    legacy_id = digest(obj)
+    if not legacy_id:
+        return None, None
+    if legacy_id != stable_id and legacy_id not in aliases:
+        aliases.append(legacy_id)
+    return stable_id, list(dict.fromkeys(alias for alias in aliases if alias != stable_id))
 
 
 def _claude_records(obj: dict):
@@ -364,10 +381,12 @@ def records(transcript_path) -> list[dict]:
                     or (isinstance(message, dict) and message.get("role") == "user")
                     or (isinstance(payload, dict) and payload.get("role") == "user")
                 )
+                attachment = obj.get("attachment")
+                origin_sources = (obj, payload, attachment)
                 untrusted_origin = any(
-                    source.get(flag) for source in (obj, payload) if isinstance(source, dict)
+                    source.get(flag) for source in origin_sources if isinstance(source, dict)
                     for flag in ("isCompactSummary", "isMeta", "isSidechain")
-                ) or any(_untrusted_origin(source) for source in (obj, payload))
+                ) or any(_untrusted_origin(source) for source in origin_sources)
                 try:
                     row_records = (_codex_records(obj) if obj.get("type") == "response_item"
                                    else _claude_records(obj))
@@ -379,10 +398,12 @@ def records(transcript_path) -> list[dict]:
                             out.append(record)
                         elif record.get("kind") == "user" and record.get("whole_user"):
                             emitted_user = True
-                            source_id, legacy_source_id = _transcript_row_ids(obj, source_timestamp)
-                            if source_id and legacy_source_id:
+                            if untrusted_origin:
+                                continue
+                            source_id, source_alias_ids = _transcript_row_ids(obj, source_timestamp)
+                            if source_id and source_alias_ids is not None:
                                 out.append({**record, "source_id": source_id,
-                                            "legacy_source_id": legacy_source_id,
+                                            "source_alias_ids": source_alias_ids,
                                             "source_line": source_line,
                                             "source_timestamp": source_timestamp})
                             else:
@@ -403,13 +424,16 @@ def records(transcript_path) -> list[dict]:
     return out
 
 
-def current_turn(transcript_path) -> list[dict]:
+def _current_turn_records(recs: list[dict]) -> list[dict]:
     """Records after the latest user-row boundary, including rejected/injected rows."""
-    recs = records(transcript_path)
     for i in range(len(recs) - 1, -1, -1):
         if recs[i]["kind"] == "user_boundary":
             return recs[i:]
     return recs
+
+
+def current_turn(transcript_path) -> list[dict]:
+    return _current_turn_records(records(transcript_path))
 
 
 _INJECTED_XML_TAG_RE = re.compile(
@@ -444,7 +468,7 @@ _DIRECT_EDIT_RE = re.compile(
     re.I,
 )
 _DESCRIPTIVE_EDIT_RE = re.compile(
-    rf"^(?:{_EDIT_VERBS_EN})\s+(?:[\w'-]+\s+){{1,6}}(?:is|are|was|were|means|refers\s+to|describes|names|labels)\b",
+    rf"^(?:{_EDIT_VERBS_EN})\s+(?:[\w'-]+\s+){{1,6}}(?:is|are|was|were|remain|remains|means|refers\s+to|describes|names|labels)\b",
     re.I,
 )
 _QUESTION_EDIT_RE = re.compile(
@@ -453,7 +477,9 @@ _QUESTION_EDIT_RE = re.compile(
     re.I,
 )
 _INFORMATIONAL_EDIT_QUESTION_RE = re.compile(
-    r"^(?:can|could|would)\s+you\s+(?:please\s+)?(?:update|change)\s+me\b",
+    r"^(?:can|could|would)\s+you\s+(?:please\s+)?(?:update|change)\s+me\b|"
+    r"^(?:can|could|would)\s+you\s+(?:please\s+)?(?:write|give|provide|summarize|explain|describe)\s+"
+    r"(?:me\s+)?(?:a\s+)?(?:summary|overview|explanation|description|status|progress)\b",
     re.I,
 )
 _EDIT_CANCELLATION_RE = re.compile(
@@ -594,14 +620,29 @@ def _strip_injected_xml(text: str) -> str | None:
     return "".join(kept)
 
 
-def _current_operator_instruction(data: dict) -> tuple[str | None, bool, str | None, int | None, str | None]:
-    """Return the latest sanitized user message, ambiguity flag, and stable transcript-row identity."""
+def _current_operator_snapshot(data: dict) -> dict:
+    """Read the transcript once and bind instruction text to its row IDs and aliases."""
+    all_records = records(data.get("transcript_path") or "")
     text = None
     invalid = False
     source_id = None
     source_line = None
     source_timestamp = None
-    for record in current_turn(data.get("transcript_path") or ""):
+    source_ids: list[str] = []
+    known_source_ids: list[str] = []
+    for record in all_records:
+        if record.get("kind") != "user" or not record.get("whole_user"):
+            continue
+        record_id = record.get("source_id")
+        if isinstance(record_id, str) and record_id not in known_source_ids:
+            known_source_ids.append(record_id)
+        aliases = record.get("source_alias_ids")
+        if isinstance(aliases, list):
+            known_source_ids.extend(
+                item for item in aliases
+                if isinstance(item, str) and item not in known_source_ids
+            )
+    for record in _current_turn_records(all_records):
         if record["kind"] != "user" or not record.get("whole_user"):
             continue
         if record.get("authorization_invalid"):
@@ -610,6 +651,7 @@ def _current_operator_instruction(data: dict) -> tuple[str | None, bool, str | N
             source_id = record.get("source_id")
             source_line = record.get("source_line")
             source_timestamp = record.get("source_timestamp")
+            source_ids = []
             continue
         candidate = str(record.get("text") or "").strip()
         if not candidate or _is_automated_operator_text(candidate):
@@ -621,6 +663,7 @@ def _current_operator_instruction(data: dict) -> tuple[str | None, bool, str | N
             source_id = record.get("source_id")
             source_line = record.get("source_line")
             source_timestamp = record.get("source_timestamp")
+            source_ids = []
             continue
         sanitized = sanitized.strip()
         if sanitized:
@@ -629,7 +672,27 @@ def _current_operator_instruction(data: dict) -> tuple[str | None, bool, str | N
             source_id = record.get("source_id")
             source_line = record.get("source_line")
             source_timestamp = record.get("source_timestamp")
-    return text, invalid, source_id, source_line, source_timestamp
+            source_ids = [source_id] if isinstance(source_id, str) else []
+            aliases = record.get("source_alias_ids")
+            if isinstance(aliases, list):
+                source_ids.extend(item for item in aliases
+                                  if isinstance(item, str) and item not in source_ids)
+    return {
+        "text": text,
+        "invalid": invalid,
+        "source_id": source_id,
+        "source_line": source_line,
+        "source_timestamp": source_timestamp,
+        "source_ids": source_ids,
+        "known_source_ids": known_source_ids,
+    }
+
+
+def _current_operator_instruction(data: dict) -> tuple[str | None, bool, str | None, int | None, str | None]:
+    """Return the latest sanitized user message and stable transcript-row identity."""
+    snapshot = _current_operator_snapshot(data)
+    return (snapshot["text"], snapshot["invalid"], snapshot["source_id"],
+            snapshot["source_line"], snapshot["source_timestamp"])
 
 
 def _is_automated_operator_text(text: str) -> bool:
@@ -640,17 +703,8 @@ def _is_automated_operator_text(text: str) -> bool:
 
 def operator_message_ids(data: dict) -> list[str]:
     """Return stable and legacy identities for the current operator message, if available."""
-    _, invalid, source_id, _, _ = _current_operator_instruction(data)
-    if invalid or not source_id:
-        return []
-    ids = [source_id]
-    for record in current_turn(data.get("transcript_path") or ""):
-        if record.get("source_id") == source_id:
-            legacy_id = record.get("legacy_source_id")
-            if isinstance(legacy_id, str) and legacy_id not in ids:
-                ids.append(legacy_id)
-            break
-    return ids
+    snapshot = _current_operator_snapshot(data)
+    return [] if snapshot["invalid"] else list(snapshot["source_ids"])
 
 
 def current_operator_text(data: dict) -> str | None:
@@ -686,12 +740,21 @@ def operator_edit_authorization_id(data: dict) -> str | None:
 
 def operator_edit_authorization(data: dict) -> tuple[str | None, int | None, str | None, str | None]:
     """Stable identity, row, timestamp, and text of one current direct edit request."""
-    text, invalid, source_id, source_line, source_timestamp = _current_operator_instruction(data)
-    if invalid or not source_id or not text or _has_edit_cancellation(text):
+    snapshot = operator_edit_authorization_snapshot(data)
+    if snapshot is None:
         return None, None, None, None
-    if not _contains_direct_edit_request(text):
-        return None, None, None, None
-    return source_id, source_line, source_timestamp, text
+    return (snapshot["source_id"], snapshot["source_line"],
+            snapshot["source_timestamp"], snapshot["text"])
+
+
+def operator_edit_authorization_snapshot(data: dict) -> dict | None:
+    """One coherent transcript snapshot, including authorization text and row aliases."""
+    snapshot = _current_operator_snapshot(data)
+    text = snapshot["text"]
+    if (snapshot["invalid"] or not snapshot["source_id"] or not text
+            or _has_edit_cancellation(text) or not _contains_direct_edit_request(text)):
+        return None
+    return snapshot
 
 
 def operator_edit_authorization_line(data: dict) -> int | None:
