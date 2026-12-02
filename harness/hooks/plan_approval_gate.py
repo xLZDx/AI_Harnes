@@ -13,13 +13,12 @@ registered fleet (shell_policy_gate, decision_log_gate, codex_review_gate, gpt_r
 report_gate) matches only Bash|PowerShell.
 
 What this hook does: when permission_mode is bypassPermissions (the one mode where the dialog is
-provably not shown), ExitPlanMode is denied unless the current genuine operator message directly
-requests implementation of the proposed work and has not already authorized an exit, or a genuine
-operator-typed message containing only the literal GO or ГО has arrived since the last time this
-same check consumed one. "Genuine" reuses _report_common's own definition -- a real user-typed row, not a
-tool_result, not hook feedback, not a sidechain/subagent message, not a compaction boundary. Direct
-requests and GO share one consumed-row identity list under the marker lock; GO also advances a
-timestamp cursor. A single old authorization cannot silently reauthorize a later plan exit.
+provably not shown), ExitPlanMode is denied unless a fresh UserPromptSubmit event recorded the same
+direct operator request or literal GO/ГО as the latest genuine user transcript row. The event
+receipt is one-shot and is consumed under the same lock as the transcript-row identity. Rewriting a
+transcript row, even with different wording or metadata, cannot manufacture a new UserPromptSubmit
+event. "Genuine" transcript rows still use _report_common's definition -- not tool output, hook
+feedback, sidechain/subagent messages, or compaction boundaries.
 
 In every OTHER permission mode (default/plan/acceptEdits/anything else, including a missing or
 unrecognized field), the dialog is real and a click on it is real consent -- this hook allows
@@ -50,6 +49,7 @@ import json
 import hashlib
 import os
 import re
+import secrets
 import sys
 from pathlib import Path
 
@@ -90,8 +90,84 @@ def _authorization_text_digest(text: str) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
+def _exact_text_digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _transcript_digest(transcript_path: str) -> str:
+    canonical = os.path.normcase(os.path.abspath(os.path.expanduser(transcript_path)))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _prompt_receipt_matches(value: dict, data: dict, transcript_path: str,
+                            authorization_text: str) -> dict | None:
+    receipt = value.get("prompt_event")
+    session_id = data.get("session_id")
+    if (not isinstance(receipt, dict) or receipt.get("version") != 1
+            or receipt.get("consumed") is not False or receipt.get("eligible") is not True
+            or not isinstance(session_id, str) or not session_id.strip()
+            or receipt.get("session_id") != session_id
+            or receipt.get("transcript_digest") != _transcript_digest(transcript_path)
+            or receipt.get("prompt_digest") != _exact_text_digest(authorization_text)
+            or not isinstance(receipt.get("event_id"), str)
+            or not re.fullmatch(r"[0-9a-f]{32}", receipt["event_id"])):
+        return None
+    return receipt
+
+
+def record_prompt_event(data: dict) -> bool:
+    """Replace the pending one-shot receipt for every real UserPromptSubmit event."""
+    transcript_path = data.get("transcript_path")
+    session_id = data.get("session_id")
+    if (not isinstance(transcript_path, str) or not transcript_path.strip()
+            or not isinstance(session_id, str) or not session_id.strip()):
+        return False
+    path = marker_path(transcript_path)
+    if path is None:
+        return False
+    prompt = data.get("prompt")
+    if not isinstance(prompt, str):
+        prompt_digest = None
+        eligible = False
+    else:
+        try:
+            authorization_text = agentio._operator_instruction_text(prompt)
+            if authorization_text is None:
+                prompt_digest = None
+                eligible = False
+            else:
+                authorization_text = authorization_text.strip()
+                prompt_digest = _exact_text_digest(authorization_text)
+                eligible = bool(authorization_text and not agentio._has_edit_cancellation(authorization_text)
+                                and (agentio._contains_direct_edit_request(authorization_text)
+                                     or _is_explicit_go(authorization_text)))
+        except (UnicodeError, RecursionError):
+            prompt_digest = None
+            eligible = False
+    receipt = {
+        "version": 1,
+        "event_id": secrets.token_hex(16),
+        "session_id": session_id,
+        "transcript_digest": _transcript_digest(transcript_path),
+        "prompt_digest": prompt_digest,
+        "eligible": eligible,
+        "consumed": False,
+    }
+    try:
+        with agentio.file_lock(path, wait=0.5) as got:
+            if not got:
+                return False
+            value = _read_marker(path)
+            value["prompt_event"] = receipt
+            agentio.atomic_write_text(path, json.dumps(value))
+        return True
+    except Exception:
+        return False
+
+
 def _next_consumed_ids(value: dict, source_ids: list[str], known_source_ids: list[str],
-                       authorization_text: str) -> tuple[list[str], list[str], dict[str, str]] | None:
+                       authorization_text: str, *, fresh_operator_event: bool = False
+                       ) -> tuple[list[str], list[str], dict[str, str]] | None:
     if (not isinstance(source_ids, list) or not source_ids
             or any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item, re.I)
                    for item in source_ids)):
@@ -159,12 +235,12 @@ def _next_consumed_ids(value: dict, source_ids: list[str], known_source_ids: lis
     else:
         missing = [item.casefold() for item in (*consumed_ids, *legacy_consumed_ids)
                    if item.casefold() not in known]
-        current_text_digest = _authorization_text_digest(authorization_text)
+        if missing and not fresh_operator_event:
+            return None
         for item in missing:
-            consumed_text_digest = text_digests.get(item)
-            if not consumed_text_digest or consumed_text_digest == current_text_digest:
-                # Missing legacy identities without text provenance stay fail-closed;
-                # a known repeated request must never become reusable after rewrite.
+            if not text_digests.get(item):
+                # A missing legacy identity without text provenance stays fail-closed.
+                # Version 2 may reuse identical text only after a fresh prompt receipt.
                 return None
     if any(item.casefold() in requested for item in (*consumed_ids, *legacy_consumed_ids)):
         return None
@@ -180,7 +256,8 @@ def _next_consumed_ids(value: dict, source_ids: list[str], known_source_ids: lis
 
 def consume_operator_go(path: Path | None, transcript_path: str,
                         expected_hit: tuple[str, str, int] | None,
-                        expected_text: str | None = None) -> bool:
+                        expected_text: str | None = None,
+                        session_id: str | None = None) -> bool:
     """Atomically consume the latest genuine GO row; failures must deny plan exit."""
     if path is None or not transcript_path or not expected_hit:
         return False
@@ -198,18 +275,23 @@ def consume_operator_go(path: Path | None, transcript_path: str,
                 return False
             if expected_text is not None and snapshot["text"] != expected_text:
                 return False
+            receipt = _prompt_receipt_matches(value, {"session_id": session_id}, transcript_path,
+                                              snapshot["text"])
+            if receipt is None:
+                return False
             source_id, timestamp, _ = current_hit
             source_ids = snapshot["source_ids"]
             if not source_ids or source_ids[0] != source_id:
                 return False
             next_ids = _next_consumed_ids(value, source_ids, snapshot["known_source_ids"],
-                                          snapshot["text"])
+                                          snapshot["text"], fresh_operator_event=True)
             if next_ids is None:
                 return False
             (value["operator_message_ids"], value["operator_message_legacy_ids"],
              value["operator_message_text_digests"]) = next_ids
             value["identity_version"] = 2
             value["timestamp"] = timestamp
+            value["prompt_event"] = {**receipt, "consumed": True}
             value.pop("operator_message_line", None)
             value.pop("operator_message_id", None)
             agentio.atomic_write_text(path, json.dumps(value))
@@ -245,6 +327,9 @@ def consume_operator_message(path: Path | None, source_id: str | None, data: dic
             transcript_path = data.get("transcript_path")
             if not isinstance(transcript_path, str) or not transcript_path:
                 return False
+            receipt = _prompt_receipt_matches(value, data, transcript_path, current_text)
+            if receipt is None:
+                return False
             last_go = value.get("timestamp")
             if last_go is not None:
                 if not isinstance(last_go, str) or not last_go or not source_timestamp \
@@ -254,12 +339,13 @@ def consume_operator_message(path: Path | None, source_id: str | None, data: dic
             if not source_ids or source_ids[0] != source_id:
                 return False
             next_ids = _next_consumed_ids(value, source_ids, snapshot["known_source_ids"],
-                                          snapshot["text"])
+                                          snapshot["text"], fresh_operator_event=True)
             if next_ids is None:
                 return False
             (value["operator_message_ids"], value["operator_message_legacy_ids"],
              value["operator_message_text_digests"]) = next_ids
             value["identity_version"] = 2
+            value["prompt_event"] = {**receipt, "consumed": True}
             if _is_explicit_go(current_text):
                 if not source_timestamp:
                     return False
@@ -330,6 +416,8 @@ def allow():
 
 def deny(reason: str) -> None:
     print(json.dumps({
+        "decision": "block",
+        "reason": reason,
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
@@ -357,6 +445,18 @@ def main():
     if os.environ.get("CLAUDE_PLAN_APPROVAL_GATE", "").lower() == "off":
         allow()
 
+    if data.get("hook_event_name") == "UserPromptSubmit":
+        try:
+            recorded = record_prompt_event(data)
+        except Exception:
+            recorded = False
+        if recorded:
+            return
+        print(json.dumps({"decision": "block",
+                          "reason": "The operator prompt could not be recorded safely; it was not processed."},
+                         ensure_ascii=False))
+        return
+
     if data.get("tool_name", "ExitPlanMode") != "ExitPlanMode":  # Codex has no ExitPlanMode; never registered there
         allow()
         return
@@ -368,6 +468,10 @@ def main():
     transcript_path = data.get("transcript_path")
     if not transcript_path:
         deny("The current operator transcript is unavailable; plan exit is denied.")
+        return
+    session_id = data.get("session_id")
+    if not isinstance(session_id, str) or not session_id.strip():
+        deny("The current operator session identity is unavailable; plan exit is denied.")
         return
 
     try:
@@ -399,7 +503,7 @@ def main():
             return
 
         if consume_operator_go(mpath, transcript_path, go_snapshot["hit"],
-                               expected_text=go_snapshot["text"]):
+                               expected_text=go_snapshot["text"], session_id=session_id):
             allow()
             return
         deny("The operator GO could not be consumed safely; plan exit is denied.")

@@ -262,6 +262,13 @@
   },
   {
    "event": "UserPromptSubmit",
+   "script": "plan_approval_gate.py",
+   "timeout": 30,
+   "status": "plan authorization receipt",
+   "claude": ""
+  },
+  {
+   "event": "UserPromptSubmit",
    "script": "decision_log_reminder.py",
    "timeout": 30,
    "status": "decision log reminder",
