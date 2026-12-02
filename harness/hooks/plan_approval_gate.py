@@ -15,13 +15,14 @@ report_gate) matches only Bash|PowerShell.
 What this hook does: when permission_mode is bypassPermissions (the one mode where the dialog is
 provably not shown), ExitPlanMode is denied unless a fresh UserPromptSubmit event recorded the same
 direct operator request or literal GO/ГО as the latest genuine user transcript row. The receipt is
-bound to Claude's prompt_id UUID and must match the prompt_id on ExitPlanMode. Repeated deliveries of
-the same prompt_id are idempotent; a bounded set of seen IDs prevents a duplicate from resetting a
-consumed receipt, and the hook fails closed rather than evicting IDs when the set reaches its limit.
-Delayed events can replace the current slot only with a different prompt_id, so they cannot
-authorize the currently processed prompt. The receipt is one-shot and is consumed under
-the same lock as the transcript-row identity. Rewriting a transcript row cannot manufacture a new
-prompt_id. "Genuine" transcript rows still use _report_common's definition -- not tool output, hook
+bound to Claude's prompt_id UUID and that transcript row, and must match the prompt_id on
+ExitPlanMode. Repeated deliveries of the same prompt_id are idempotent; a bounded set of seen IDs
+prevents a duplicate from resetting a consumed receipt, and the hook fails closed rather than
+evicting IDs when the set reaches its limit. A transcript row already bound to one prompt ID cannot
+be rebound by a delayed event with another ID, even when the prompt text is identical. Every
+version-2 receipt must appear in a valid ID history at recording and consumption. The receipt is
+one-shot and is consumed under the same lock as the transcript-row identity. Rewriting a transcript
+row cannot manufacture a new prompt_id. "Genuine" transcript rows still use _report_common's definition -- not tool output, hook
 feedback, sidechain/subagent messages, or compaction boundaries.
 
 In every other recognized permission mode (default/plan/acceptEdits/auto/dontAsk), the dialog is
@@ -129,11 +130,58 @@ def _transcript_digest(transcript_path: str) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _prompt_event_history(value: dict) -> tuple[list[str], dict[str, str]] | None:
+    """Validate the v2 receipt/history invariant and its transcript-row bindings."""
+    receipt = value.get("prompt_event")
+    raw_seen = value.get("prompt_event_ids")
+    if receipt is None:
+        raw_seen = [] if raw_seen is None else raw_seen
+    elif (not isinstance(receipt, dict) or receipt.get("version") != 2
+          or raw_seen is None):
+        # A v2 receipt without its history cannot prove it was not replayed.
+        return None
+    if (not isinstance(raw_seen, list) or len(raw_seen) > MAX_SEEN_PROMPT_IDS
+            or any(not _valid_prompt_id(item) for item in raw_seen)):
+        return None
+    seen = [item.lower() for item in raw_seen]
+    if len(set(seen)) != len(seen):
+        return None
+    if isinstance(receipt, dict):
+        receipt_id = receipt.get("prompt_id")
+        if not _valid_prompt_id(receipt_id) or receipt_id.lower() not in seen:
+            return None
+
+    raw_rows = value.get("prompt_event_rows", {})
+    if (not isinstance(raw_rows, dict) or len(raw_rows) > MAX_SEEN_PROMPT_IDS):
+        return None
+    rows: dict[str, str] = {}
+    for source_id, prompt_id in raw_rows.items():
+        if (not isinstance(source_id, str) or not re.fullmatch(r"[0-9a-f]{64}", source_id, re.I)
+                or not _valid_prompt_id(prompt_id) or prompt_id.lower() not in seen):
+            return None
+        rows[source_id.lower()] = prompt_id.lower()
+    if isinstance(receipt, dict) and receipt.get("source_ids") is not None:
+        receipt_ids = receipt.get("source_ids")
+        if (not isinstance(receipt_ids, list) or not receipt_ids
+                or any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item, re.I)
+                       for item in receipt_ids)
+                or type(receipt.get("source_line")) is not int or receipt["source_line"] < 1
+                or any(rows.get(item.lower()) != receipt["prompt_id"].lower()
+                       for item in receipt_ids)):
+            return None
+    return seen, rows
+
+
 def _prompt_receipt_matches(value: dict, data: dict, transcript_path: str,
-                            authorization_text: str) -> dict | None:
+                            authorization_text: str, source_ids: list[str]) -> dict | None:
     receipt = value.get("prompt_event")
     session_id = data.get("session_id")
     prompt_id = data.get("prompt_id")
+    history = _prompt_event_history(value)
+    if history is None:
+        return None
+    seen, rows = history
+    receipt_ids = receipt.get("source_ids") if isinstance(receipt, dict) else None
     if (not isinstance(receipt, dict) or receipt.get("version") != 2
             or receipt.get("consumed") is not False or receipt.get("eligible") is not True
             or not isinstance(session_id, str) or not session_id.strip()
@@ -141,7 +189,18 @@ def _prompt_receipt_matches(value: dict, data: dict, transcript_path: str,
             or not _valid_prompt_id(prompt_id)
             or receipt.get("prompt_id") != prompt_id.lower()
             or receipt.get("transcript_digest") != _transcript_digest(transcript_path)
-            or receipt.get("prompt_digest") != _exact_text_digest(authorization_text)):
+            or receipt.get("prompt_digest") != _exact_text_digest(authorization_text)
+            or not isinstance(source_ids, list) or not source_ids
+            or any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item, re.I)
+                   for item in source_ids)
+            or not isinstance(receipt_ids, list) or not receipt_ids
+            or any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item, re.I)
+                   for item in receipt_ids)
+            or receipt_ids != source_ids
+            or type(receipt.get("source_line")) is not int or receipt["source_line"] < 1
+            or receipt.get("prompt_id", "").lower() not in seen
+            or any(rows.get(item.lower()) != receipt.get("prompt_id", "").lower()
+                   for item in source_ids)):
         return None
     return receipt
 
@@ -191,13 +250,29 @@ def record_prompt_event(data: dict) -> bool:
             if not got:
                 return False
             value = _read_marker(path)
-            seen = value.get("prompt_event_ids", [])
-            if (not isinstance(seen, list) or len(seen) > MAX_SEEN_PROMPT_IDS
-                    or any(not _valid_prompt_id(item) for item in seen)):
+            history = _prompt_event_history(value)
+            if history is None:
                 return False
-            seen = [item.lower() for item in seen]
-            if len(set(seen)) != len(seen):
-                return False
+            seen, rows = history
+            # Read the transcript under the marker lock so an event that waited behind
+            # a newer submission cannot overwrite it using an older pre-lock snapshot.
+            try:
+                snapshot = agentio._current_operator_snapshot({"transcript_path": transcript_path})
+            except Exception:
+                return True
+            source_ids = snapshot.get("source_ids")
+            source_line = snapshot.get("source_line")
+            snapshot_text = snapshot.get("text")
+            if (snapshot.get("invalid") or not isinstance(source_ids, list) or not source_ids
+                    or type(source_line) is not int or source_line < 1
+                    or not isinstance(snapshot_text, str)
+                    or _authorization_text_digest(snapshot_text) != _authorization_text_digest(
+                        authorization_text if isinstance(prompt, str) and prompt_digest else "")):
+                # The prompt is still accepted by Claude, but this event cannot authorize a
+                # later plan exit without a matching current transcript identity.
+                return True
+            receipt["source_ids"] = source_ids
+            receipt["source_line"] = source_line
             normalized_id = prompt_id.lower()
             existing = value.get("prompt_event")
             if normalized_id in seen:
@@ -212,8 +287,24 @@ def record_prompt_event(data: dict) -> bool:
             if len(seen) >= MAX_SEEN_PROMPT_IDS:
                 # Never evict an ID: forgetting one could make its replay look new.
                 return False
+            if (isinstance(existing, dict) and existing.get("version") == 2
+                    and existing.get("consumed") is False
+                    and existing.get("source_ids") is not None):
+                existing_line = existing.get("source_line")
+                if type(existing_line) is not int or source_line <= existing_line:
+                    # Without a provably later transcript row, an unseen UUID cannot
+                    # supersede the current unconsumed receipt.
+                    return True
+            if any(item.lower() in rows and rows[item.lower()] != normalized_id
+                   for item in source_ids):
+                # The transcript row is already associated with another prompt UUID.
+                # Treat this as a stale delivery; do not replace the live receipt.
+                return True
             seen.append(normalized_id)
+            for item in source_ids:
+                rows[item.lower()] = normalized_id
             value["prompt_event_ids"] = seen
+            value["prompt_event_rows"] = rows
             value["prompt_event"] = receipt
             agentio.atomic_write_text(path, json.dumps(value))
         return True
@@ -332,8 +423,8 @@ def consume_operator_go(path: Path | None, transcript_path: str,
                 return False
             if expected_text is not None and snapshot["text"] != expected_text:
                 return False
-            receipt = _prompt_receipt_matches(value, {"session_id": session_id, "prompt_id": prompt_id}, transcript_path,
-                                              snapshot["text"])
+            receipt = _prompt_receipt_matches(value, {"session_id": session_id, "prompt_id": prompt_id},
+                                              transcript_path, snapshot["text"], snapshot["source_ids"])
             if receipt is None:
                 return False
             source_id, timestamp, _ = current_hit
@@ -384,7 +475,8 @@ def consume_operator_message(path: Path | None, source_id: str | None, data: dic
             transcript_path = data.get("transcript_path")
             if not isinstance(transcript_path, str) or not transcript_path:
                 return False
-            receipt = _prompt_receipt_matches(value, data, transcript_path, current_text)
+            receipt = _prompt_receipt_matches(value, data, transcript_path, current_text,
+                                              snapshot["source_ids"])
             if receipt is None:
                 return False
             last_go = value.get("timestamp")

@@ -190,6 +190,19 @@ def _record_prompt_for_marker(gate, marker: Path, transcript: Path, prompt: str,
     return prompt_id
 
 
+def _version_two_prompt_receipt(gate, transcript: Path, session_id: str,
+                                prompt_id: str, text: str, *, consumed: bool) -> dict:
+    return {
+        "version": 2,
+        "prompt_id": prompt_id,
+        "session_id": session_id,
+        "transcript_digest": gate._transcript_digest(str(transcript)),
+        "prompt_digest": gate._exact_text_digest(text),
+        "eligible": True,
+        "consumed": consumed,
+    }
+
+
 def _consume_direct(gate, marker: Path, source_id: str, data: dict,
                     expected_text: str | None = None) -> bool:
     transcript = Path(data["transcript_path"])
@@ -362,12 +375,118 @@ def test_delayed_prompt_id_cannot_authorize_current_pretool_and_cannot_replace_r
     transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
     old_id, current_id = _new_prompt_id(), _new_prompt_id()
     assert _submit_prompt(box, transcript, "GO", prompt_id=old_id) == "allow"
+    _append_claude_user(transcript, "GO", "2026-12-01T12:00:01Z")
     assert _submit_prompt(box, transcript, "GO", prompt_id=current_id) == "allow"
     assert _submit_prompt(box, transcript, "GO", prompt_id=old_id) == "allow"
     saved = json.loads(next((box / "claude_state" / "claude_plan_approval").glob("*.json")).read_text(encoding="utf-8"))
     assert saved["prompt_event"]["prompt_id"] == current_id
     assert _plan_call(box, transcript, prompt_id=old_id) == "deny"
     assert _plan_call(box, transcript, prompt_id=current_id) == "allow"
+
+
+def test_unseen_delayed_different_prompt_cannot_replace_current_receipt():
+    box = _sandbox("plan_delayed_unseen_different_text")
+    text_a, text_b = "Create the old configuration file.", "Create the newer configuration file."
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": text_a}])
+    id_a, id_b = _new_prompt_id(), _new_prompt_id()
+    _append_claude_user(transcript, text_b, "2026-12-01T12:00:01Z")
+    assert _submit_prompt(box, transcript, text_b, prompt_id=id_b) == "allow"
+    # A's first event delivery arrives after B has become current.
+    assert _submit_prompt(box, transcript, text_a, prompt_id=id_a) == "allow"
+    marker = next((box / "claude_state" / "claude_plan_approval").glob("*.json"))
+    saved = json.loads(marker.read_text(encoding="utf-8"))
+    observed = (saved["prompt_event"]["prompt_id"],
+                _plan_call(box, transcript, prompt_id=id_a),
+                _plan_call(box, transcript, prompt_id=id_b))
+    assert observed == (id_b, "deny", "allow"), observed
+
+
+def test_unseen_delayed_same_text_prompt_cannot_replace_current_receipt():
+    box = _sandbox("plan_delayed_unseen_same_text")
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
+    id_a, id_b = _new_prompt_id(), _new_prompt_id()
+    _append_claude_user(transcript, "GO", "2026-12-01T12:00:01Z")
+    assert _submit_prompt(box, transcript, "GO", prompt_id=id_b) == "allow"
+    # A's first event delivery arrives after B has become current, with equal text.
+    assert _submit_prompt(box, transcript, "GO", prompt_id=id_a) == "allow"
+    marker = next((box / "claude_state" / "claude_plan_approval").glob("*.json"))
+    saved = json.loads(marker.read_text(encoding="utf-8"))
+    observed = (saved["prompt_event"]["prompt_id"],
+                _plan_call(box, transcript, prompt_id=id_a),
+                _plan_call(box, transcript, prompt_id=id_b))
+    assert observed == (id_b, "deny", "allow"), observed
+
+
+def test_version_two_consumed_receipt_without_prompt_history_rejects_new_event():
+    box = _sandbox("plan_consumed_receipt_missing_history")
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
+    gate = _plan_gate_module(box)
+    marker = box / "hook_state" / "missing-prompt-history.json"
+    consumed_id, new_id = _new_prompt_id(), _new_prompt_id()
+    original = {"prompt_event": _version_two_prompt_receipt(
+        gate, transcript, "s42-plan-test", consumed_id, "GO", consumed=True)}
+    marker.write_text(json.dumps(original), encoding="utf-8")
+    before = marker.read_bytes()
+    event = {"hook_event_name": "UserPromptSubmit", "session_id": "s42-plan-test",
+             "prompt_id": new_id, "transcript_path": str(transcript), "prompt": "GO"}
+    original_marker_path = gate.marker_path
+    gate.marker_path = lambda _transcript_path: marker
+    try:
+        recorded = gate.record_prompt_event(event)
+    finally:
+        gate.marker_path = original_marker_path
+    assert recorded is False
+    assert marker.read_bytes() == before
+
+
+def test_version_two_consumed_receipt_not_in_prompt_history_rejects_new_event():
+    box = _sandbox("plan_consumed_receipt_history_mismatch")
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
+    gate = _plan_gate_module(box)
+    marker = box / "hook_state" / "mismatched-prompt-history.json"
+    consumed_id, seen_id, new_id = _new_prompt_id(), _new_prompt_id(), _new_prompt_id()
+    original = {
+        "prompt_event": _version_two_prompt_receipt(
+            gate, transcript, "s42-plan-test", consumed_id, "GO", consumed=True),
+        "prompt_event_ids": [seen_id],
+    }
+    marker.write_text(json.dumps(original), encoding="utf-8")
+    before = marker.read_bytes()
+    event = {"hook_event_name": "UserPromptSubmit", "session_id": "s42-plan-test",
+             "prompt_id": new_id, "transcript_path": str(transcript), "prompt": "GO"}
+    original_marker_path = gate.marker_path
+    gate.marker_path = lambda _transcript_path: marker
+    try:
+        recorded = gate.record_prompt_event(event)
+    finally:
+        gate.marker_path = original_marker_path
+    assert recorded is False
+    assert marker.read_bytes() == before
+
+
+def test_prompt_event_without_current_prompt_id_rejects_without_rewriting_marker():
+    box = _sandbox("plan_missing_current_prompt_id")
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
+    gate = _plan_gate_module(box)
+    marker = box / "hook_state" / "missing-current-prompt.json"
+    current_id = _new_prompt_id()
+    original = {
+        "prompt_event": _version_two_prompt_receipt(
+            gate, transcript, "s42-plan-test", current_id, "GO", consumed=True),
+        "prompt_event_ids": [current_id],
+    }
+    marker.write_text(json.dumps(original), encoding="utf-8")
+    before = marker.read_bytes()
+    event = {"hook_event_name": "UserPromptSubmit", "session_id": "s42-plan-test",
+             "transcript_path": str(transcript), "prompt": "GO"}
+    original_marker_path = gate.marker_path
+    gate.marker_path = lambda _transcript_path: marker
+    try:
+        recorded = gate.record_prompt_event(event)
+    finally:
+        gate.marker_path = original_marker_path
+    assert recorded is False
+    assert marker.read_bytes() == before
 
 
 def test_valid_interactive_pretool_event_is_allowed():
@@ -1088,6 +1207,47 @@ def test_bypass_plan_exit_requires_matching_prompt_event_session_path_and_text()
 
     _rewrite_claude_user(transcript, "Create the replacement configuration file.", "2026-12-01T12:01:00Z")
     assert _plan_call(box, transcript) == "deny"
+
+
+def test_plan_exit_rejects_version_two_receipt_without_prompt_history():
+    box = _sandbox("plan_consume_missing_prompt_history")
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
+    gate = _plan_gate_module(box)
+    hit = gate.latest_genuine_go(str(transcript), None)
+    assert hit
+    session_id, prompt_id = "s42-plan-test", _new_prompt_id()
+    marker = box / "hook_state" / "consume-missing-prompt-history.json"
+    marker.write_text(json.dumps({"prompt_event": _version_two_prompt_receipt(
+        gate, transcript, session_id, prompt_id, "GO", consumed=False)}), encoding="utf-8")
+    before = marker.read_bytes()
+
+    accepted = gate.consume_operator_go(marker, str(transcript), hit,
+                                        session_id=session_id, prompt_id=prompt_id)
+
+    assert accepted is False
+    assert marker.read_bytes() == before
+
+
+def test_plan_exit_rejects_version_two_receipt_missing_from_prompt_history():
+    box = _sandbox("plan_consume_prompt_history_mismatch")
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
+    gate = _plan_gate_module(box)
+    hit = gate.latest_genuine_go(str(transcript), None)
+    assert hit
+    session_id, prompt_id, other_id = "s42-plan-test", _new_prompt_id(), _new_prompt_id()
+    marker = box / "hook_state" / "consume-mismatched-prompt-history.json"
+    marker.write_text(json.dumps({
+        "prompt_event": _version_two_prompt_receipt(
+            gate, transcript, session_id, prompt_id, "GO", consumed=False),
+        "prompt_event_ids": [other_id],
+    }), encoding="utf-8")
+    before = marker.read_bytes()
+
+    accepted = gate.consume_operator_go(marker, str(transcript), hit,
+                                        session_id=session_id, prompt_id=prompt_id)
+
+    assert accepted is False
+    assert marker.read_bytes() == before
 
 
 def test_sanitized_direct_request_matches_prompt_event_and_transcript():
