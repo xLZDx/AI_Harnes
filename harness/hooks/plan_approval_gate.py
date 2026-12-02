@@ -14,26 +14,30 @@ report_gate) matches only Bash|PowerShell.
 
 What this hook does: when permission_mode is bypassPermissions (the one mode where the dialog is
 provably not shown), ExitPlanMode is denied unless a fresh UserPromptSubmit event recorded the same
-direct operator request or literal GO/ГО as the latest genuine user transcript row. The event
-receipt is one-shot and is consumed under the same lock as the transcript-row identity. Rewriting a
-transcript row, even with different wording or metadata, cannot manufacture a new UserPromptSubmit
-event. "Genuine" transcript rows still use _report_common's definition -- not tool output, hook
+direct operator request or literal GO/ГО as the latest genuine user transcript row. The receipt is
+bound to Claude's prompt_id UUID and must match the prompt_id on ExitPlanMode. Repeated deliveries of
+the same prompt_id are idempotent; a bounded set of seen IDs prevents a duplicate from resetting a
+consumed receipt, and the hook fails closed rather than evicting IDs when the set reaches its limit.
+Delayed events can replace the current slot only with a different prompt_id, so they cannot
+authorize the currently processed prompt. The receipt is one-shot and is consumed under
+the same lock as the transcript-row identity. Rewriting a transcript row cannot manufacture a new
+prompt_id. "Genuine" transcript rows still use _report_common's definition -- not tool output, hook
 feedback, sidechain/subagent messages, or compaction boundaries.
 
-In every OTHER permission mode (default/plan/acceptEdits/anything else, including a missing or
-unrecognized field), the dialog is real and a click on it is real consent -- this hook allows
-unconditionally and does not touch normal interactive plan-mode UX at all.
+In every other recognized permission mode (default/plan/acceptEdits/auto/dontAsk), the dialog is
+real and a click on it is real consent -- this hook allows the valid PreToolUse event and does not
+touch normal interactive plan-mode UX at all. Missing or unrecognized event context and invalid
+permission-mode values are blocked before any unconditional allowance.
 
 Deliberately scoped to ExitPlanMode only, not to git commit/push or Edit/Write in general -- this
 fixes the specific mechanism that failed (a UI-consent channel silently defeated by a permission
 mode), not a general "was there ever a GO" audit, which is a much larger, separate question the
 operator did not ask for here.
 
-Missing or unrecognized hook input and permission modes other than bypassPermissions remain
-fail-open so this hook does not break sessions outside its proven target. Once bypassPermissions is
-confirmed, a missing transcript path and authorization, marker-read, or marker-write failures deny
-plan exit. This hook can only ever make plan-exit *stricter* than default Claude Code behavior; it
-can never grant a permission the harness itself would not have granted.
+The hook validates the event name and required event fields before any unconditional allowance.
+Once bypassPermissions is confirmed, a missing transcript path and authorization, marker-read, or
+marker-write failures deny plan exit. This hook can only ever make plan-exit *stricter* than default
+Claude Code behavior; it can never grant a permission the harness itself would not have granted.
 
 Kill switch: CLAUDE_PLAN_APPROVAL_GATE=off (session/process-level, set before this Claude Code
 process starts -- same convention as every other kill switch in this hook set).
@@ -49,7 +53,6 @@ import json
 import hashlib
 import os
 import re
-import secrets
 import sys
 from pathlib import Path
 
@@ -58,6 +61,33 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _agentio as agentio  # noqa: E402
 
 GO_RE = re.compile(r"^(?:GO|ГО)[.!?]?$", re.IGNORECASE)
+PROMPT_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+MAX_SEEN_PROMPT_IDS = 4096
+PERMISSION_MODES = frozenset({"default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions"})
+
+
+def _valid_prompt_id(value: object) -> bool:
+    return isinstance(value, str) and bool(PROMPT_ID_RE.fullmatch(value))
+
+
+def _valid_user_prompt_event(data: dict) -> bool:
+    return (data.get("hook_event_name") == "UserPromptSubmit"
+            and isinstance(data.get("session_id"), str) and bool(data["session_id"].strip())
+            and isinstance(data.get("transcript_path"), str) and bool(data["transcript_path"].strip())
+            and _valid_prompt_id(data.get("prompt_id"))
+            and isinstance(data.get("prompt"), str))
+
+
+def _valid_pretool_event(data: dict) -> bool:
+    mode = data.get("permission_mode")
+    return (data.get("hook_event_name") == "PreToolUse"
+            and isinstance(data.get("session_id"), str) and bool(data["session_id"].strip())
+            and isinstance(data.get("transcript_path"), str) and bool(data["transcript_path"].strip())
+            and _valid_prompt_id(data.get("prompt_id"))
+            and isinstance(mode, str) and mode in PERMISSION_MODES
+            and isinstance(data.get("tool_name"), str) and bool(data["tool_name"].strip())
+            and isinstance(data.get("tool_input"), dict)
+            and isinstance(data.get("tool_use_id"), str) and bool(data["tool_use_id"].strip()))
 
 
 def state_dir() -> Path:
@@ -103,24 +133,27 @@ def _prompt_receipt_matches(value: dict, data: dict, transcript_path: str,
                             authorization_text: str) -> dict | None:
     receipt = value.get("prompt_event")
     session_id = data.get("session_id")
-    if (not isinstance(receipt, dict) or receipt.get("version") != 1
+    prompt_id = data.get("prompt_id")
+    if (not isinstance(receipt, dict) or receipt.get("version") != 2
             or receipt.get("consumed") is not False or receipt.get("eligible") is not True
             or not isinstance(session_id, str) or not session_id.strip()
             or receipt.get("session_id") != session_id
+            or not _valid_prompt_id(prompt_id)
+            or receipt.get("prompt_id") != prompt_id.lower()
             or receipt.get("transcript_digest") != _transcript_digest(transcript_path)
-            or receipt.get("prompt_digest") != _exact_text_digest(authorization_text)
-            or not isinstance(receipt.get("event_id"), str)
-            or not re.fullmatch(r"[0-9a-f]{32}", receipt["event_id"])):
+            or receipt.get("prompt_digest") != _exact_text_digest(authorization_text)):
         return None
     return receipt
 
 
 def record_prompt_event(data: dict) -> bool:
-    """Replace the pending one-shot receipt for every real UserPromptSubmit event."""
+    """Record an idempotent one-shot receipt bound to Claude's current prompt UUID."""
     transcript_path = data.get("transcript_path")
     session_id = data.get("session_id")
+    prompt_id = data.get("prompt_id")
     if (not isinstance(transcript_path, str) or not transcript_path.strip()
-            or not isinstance(session_id, str) or not session_id.strip()):
+            or not isinstance(session_id, str) or not session_id.strip()
+            or not _valid_prompt_id(prompt_id)):
         return False
     path = marker_path(transcript_path)
     if path is None:
@@ -145,8 +178,8 @@ def record_prompt_event(data: dict) -> bool:
             prompt_digest = None
             eligible = False
     receipt = {
-        "version": 1,
-        "event_id": secrets.token_hex(16),
+        "version": 2,
+        "prompt_id": prompt_id.lower(),
         "session_id": session_id,
         "transcript_digest": _transcript_digest(transcript_path),
         "prompt_digest": prompt_digest,
@@ -158,6 +191,29 @@ def record_prompt_event(data: dict) -> bool:
             if not got:
                 return False
             value = _read_marker(path)
+            seen = value.get("prompt_event_ids", [])
+            if (not isinstance(seen, list) or len(seen) > MAX_SEEN_PROMPT_IDS
+                    or any(not _valid_prompt_id(item) for item in seen)):
+                return False
+            seen = [item.lower() for item in seen]
+            if len(set(seen)) != len(seen):
+                return False
+            normalized_id = prompt_id.lower()
+            existing = value.get("prompt_event")
+            if normalized_id in seen:
+                if isinstance(existing, dict) and existing.get("prompt_id") == normalized_id:
+                    if any(existing.get(field) != receipt[field] for field in
+                           ("version", "session_id", "transcript_digest", "prompt_digest", "eligible")):
+                        return False
+                    if type(existing.get("consumed")) is not bool:
+                        return False
+                # A duplicate or delayed delivery never overwrites the first receipt for this UUID.
+                return True
+            if len(seen) >= MAX_SEEN_PROMPT_IDS:
+                # Never evict an ID: forgetting one could make its replay look new.
+                return False
+            seen.append(normalized_id)
+            value["prompt_event_ids"] = seen
             value["prompt_event"] = receipt
             agentio.atomic_write_text(path, json.dumps(value))
         return True
@@ -257,7 +313,8 @@ def _next_consumed_ids(value: dict, source_ids: list[str], known_source_ids: lis
 def consume_operator_go(path: Path | None, transcript_path: str,
                         expected_hit: tuple[str, str, int] | None,
                         expected_text: str | None = None,
-                        session_id: str | None = None) -> bool:
+                        session_id: str | None = None,
+                        prompt_id: str | None = None) -> bool:
     """Atomically consume the latest genuine GO row; failures must deny plan exit."""
     if path is None or not transcript_path or not expected_hit:
         return False
@@ -275,7 +332,7 @@ def consume_operator_go(path: Path | None, transcript_path: str,
                 return False
             if expected_text is not None and snapshot["text"] != expected_text:
                 return False
-            receipt = _prompt_receipt_matches(value, {"session_id": session_id}, transcript_path,
+            receipt = _prompt_receipt_matches(value, {"session_id": session_id, "prompt_id": prompt_id}, transcript_path,
                                               snapshot["text"])
             if receipt is None:
                 return False
@@ -414,17 +471,20 @@ def allow():
     sys.exit(0)
 
 
-def deny(reason: str) -> None:
-    print(json.dumps({
-        "decision": "block",
-        "reason": reason,
-        "hookSpecificOutput": {
+def deny(reason: str, event_name: str | None = None) -> None:
+    if event_name == "PreToolUse":
+        print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": reason,
-        }
-    }, ensure_ascii=False))
-    sys.exit(0)
+        }}, ensure_ascii=False))
+        sys.exit(0)
+    if event_name == "UserPromptSubmit":
+        print(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False))
+        sys.exit(0)
+    # Exit code 2 blocks either event when the input does not identify which event fired.
+    print(reason, file=sys.stderr)
+    sys.exit(2)
 
 
 def main():
@@ -442,22 +502,34 @@ def main():
         deny("The plan-exit hook input must be a JSON object; plan exit is denied.")
         return
 
-    if os.environ.get("CLAUDE_PLAN_APPROVAL_GATE", "").lower() == "off":
-        allow()
+    event_name = data.get("hook_event_name")
+    if event_name not in {"UserPromptSubmit", "PreToolUse"}:
+        deny("The plan-approval hook input has no recognized event context.")
+        return
 
-    if data.get("hook_event_name") == "UserPromptSubmit":
+    if event_name == "UserPromptSubmit":
+        if not _valid_user_prompt_event(data):
+            deny("The UserPromptSubmit event is missing required event context; the prompt is blocked.", event_name)
+            return
+        if os.environ.get("CLAUDE_PLAN_APPROVAL_GATE", "").lower() == "off":
+            allow()
         try:
             recorded = record_prompt_event(data)
         except Exception:
             recorded = False
         if recorded:
             return
-        print(json.dumps({"decision": "block",
-                          "reason": "The operator prompt could not be recorded safely; it was not processed."},
-                         ensure_ascii=False))
+        deny("The operator prompt could not be recorded safely; it was not processed.", event_name)
         return
 
-    if data.get("tool_name", "ExitPlanMode") != "ExitPlanMode":  # Codex has no ExitPlanMode; never registered there
+    if not _valid_pretool_event(data):
+        deny("The PreToolUse event is missing required event context; the tool call is denied.", event_name)
+        return
+
+    if os.environ.get("CLAUDE_PLAN_APPROVAL_GATE", "").lower() == "off":
+        allow()
+
+    if data["tool_name"] != "ExitPlanMode":  # this hook is registered only for ExitPlanMode
         allow()
         return
 
@@ -467,16 +539,17 @@ def main():
 
     transcript_path = data.get("transcript_path")
     if not transcript_path:
-        deny("The current operator transcript is unavailable; plan exit is denied.")
+        deny("The current operator transcript is unavailable; plan exit is denied.", event_name)
         return
     session_id = data.get("session_id")
     if not isinstance(session_id, str) or not session_id.strip():
-        deny("The current operator session identity is unavailable; plan exit is denied.")
+        deny("The current operator session identity is unavailable; plan exit is denied.", event_name)
         return
 
     try:
         if agentio.operator_forbids_edit(data):
-            deny("The latest genuine operator message prohibits edits; the plan cannot proceed to implementation.")
+            deny("The latest genuine operator message prohibits edits; the plan cannot proceed to implementation.",
+                 event_name)
             return
 
         mpath = marker_path(transcript_path)
@@ -485,7 +558,8 @@ def main():
             if consume_operator_message(mpath, direct_id, data, expected_text=direct_text):
                 allow()
                 return
-            deny("This direct operator authorization was already consumed or was superseded by a newer message.")
+            deny("This direct operator authorization was already consumed or was superseded by a newer message.",
+                 event_name)
             return
 
         after = None
@@ -494,21 +568,22 @@ def main():
                 marker_value = _read_marker(mpath)
                 after = marker_value.get("timestamp")
             except (OSError, ValueError):
-                deny("The saved plan approval state could not be read; plan exit is denied.")
+                deny("The saved plan approval state could not be read; plan exit is denied.", event_name)
                 return
 
         go_snapshot = _latest_genuine_go_snapshot(transcript_path, after)
         if go_snapshot is None:
-            deny(REASON)
+            deny(REASON, event_name)
             return
 
         if consume_operator_go(mpath, transcript_path, go_snapshot["hit"],
-                               expected_text=go_snapshot["text"], session_id=session_id):
+                               expected_text=go_snapshot["text"], session_id=session_id,
+                               prompt_id=data["prompt_id"]):
             allow()
             return
-        deny("The operator GO could not be consumed safely; plan exit is denied.")
+        deny("The operator GO could not be consumed safely; plan exit is denied.", event_name)
     except Exception:
-        deny("The operator authorization could not be verified; plan exit is denied.")
+        deny("The operator authorization could not be verified; plan exit is denied.", event_name)
 
 
 if __name__ == "__main__":

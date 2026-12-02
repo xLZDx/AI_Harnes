@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from itertools import count
 from pathlib import Path
 from threading import Barrier
 
@@ -18,6 +19,13 @@ import hv2 as h  # noqa: E402
 HOOKS = ROOT / "harness" / "hooks"
 GO_GATE = HOOKS / "go_gate.py"
 PLAN_GATE = HOOKS / "plan_approval_gate.py"
+_PROMPT_SEQUENCE = count(1)
+_LAST_PROMPT_BY_TRANSCRIPT: dict[str, tuple[str, str]] = {}
+
+
+def _new_prompt_id() -> str:
+    suffix = next(_PROMPT_SEQUENCE)
+    return f"00000000-0000-4000-8000-{suffix:012x}"
 
 
 def _sandbox(name: str) -> Path:
@@ -92,6 +100,9 @@ def _call_hook_raw_output(script: Path, raw_input: str, cwd: Path,
         cwd=str(cwd),
         timeout=60,
     )
+    if cp.returncode == 2:
+        assert not cp.stdout.strip(), cp.stdout
+        return {"__exit_code__": 2, "stderr": cp.stderr}
     assert cp.returncode == 0, f"hook exited {cp.returncode}: {cp.stdout}\n{cp.stderr}"
     if not cp.stdout.strip():
         return None
@@ -104,6 +115,8 @@ def _call_hook_raw(script: Path, raw_input: str, cwd: Path, env: dict[str, str],
     result = _call_hook_raw_output(script, raw_input, cwd, env, client)
     if result is None:
         return "allow"
+    if result.get("__exit_code__") == 2:
+        return "deny"
     permission = result.get("hookSpecificOutput", {}).get("permissionDecision")
     if permission in ("allow", "deny"):
         return permission
@@ -145,10 +158,14 @@ def _plan_decision(rows: list[dict]) -> str:
 
 
 def _submit_prompt(box: Path, transcript: Path, prompt: str,
-                   session_id: str = "s42-plan-test", env: dict[str, str] | None = None) -> str:
+                   session_id: str = "s42-plan-test", env: dict[str, str] | None = None,
+                   prompt_id: str | None = None) -> str:
+    prompt_id = prompt_id or _new_prompt_id()
+    _LAST_PROMPT_BY_TRANSCRIPT[str(transcript)] = (session_id, prompt_id)
     payload = {
         "hook_event_name": "UserPromptSubmit",
         "session_id": session_id,
+        "prompt_id": prompt_id,
         "transcript_path": str(transcript),
         "prompt": prompt,
     }
@@ -156,29 +173,37 @@ def _submit_prompt(box: Path, transcript: Path, prompt: str,
 
 
 def _record_prompt_for_marker(gate, marker: Path, transcript: Path, prompt: str,
-                              session_id: str = "s42-unit-session") -> None:
+                              session_id: str = "s42-unit-session", *,
+                              prompt_id: str | None = None, data: dict | None = None) -> str:
+    prompt_id = prompt_id or _new_prompt_id()
+    _LAST_PROMPT_BY_TRANSCRIPT[str(transcript)] = (session_id, prompt_id)
+    if data is not None:
+        data["prompt_id"] = prompt_id
     event = {"hook_event_name": "UserPromptSubmit", "session_id": session_id,
-             "transcript_path": str(transcript), "prompt": prompt}
+             "prompt_id": prompt_id, "transcript_path": str(transcript), "prompt": prompt}
     original_marker_path = gate.marker_path
     gate.marker_path = lambda _transcript_path: marker
     try:
         assert gate.record_prompt_event(event) is True
     finally:
         gate.marker_path = original_marker_path
+    return prompt_id
 
 
 def _consume_direct(gate, marker: Path, source_id: str, data: dict,
                     expected_text: str | None = None) -> bool:
     transcript = Path(data["transcript_path"])
     text = expected_text or _latest_transcript_text(transcript)
-    _record_prompt_for_marker(gate, marker, transcript, text, data["session_id"])
+    _record_prompt_for_marker(gate, marker, transcript, text, data["session_id"], data=data)
     return gate.consume_operator_message(marker, source_id, data, expected_text=expected_text)
 
 
 def _consume_go(gate, marker: Path, transcript: Path, expected_hit,
                 session_id: str = "s42-unit-session") -> bool:
-    _record_prompt_for_marker(gate, marker, transcript, _latest_transcript_text(transcript), session_id)
-    return gate.consume_operator_go(marker, str(transcript), expected_hit, session_id=session_id)
+    prompt_id = _record_prompt_for_marker(
+        gate, marker, transcript, _latest_transcript_text(transcript), session_id)
+    return gate.consume_operator_go(marker, str(transcript), expected_hit,
+                                    session_id=session_id, prompt_id=prompt_id)
 
 
 def _latest_transcript_text(transcript: Path) -> str:
@@ -197,11 +222,19 @@ def _latest_transcript_text(transcript: Path) -> str:
     raise AssertionError(f"transcript has no simple user prompt: {transcript}")
 
 
-def _plan_call(box: Path, transcript: Path, session_id: str = "s42-plan-test") -> str:
+def _plan_call(box: Path, transcript: Path, session_id: str = "s42-plan-test",
+               prompt_id: str | None = None) -> str:
+    recent = _LAST_PROMPT_BY_TRANSCRIPT.get(str(transcript))
+    if prompt_id is None:
+        prompt_id = recent[1] if recent and recent[0] == session_id else _new_prompt_id()
     payload = {
+        "hook_event_name": "PreToolUse",
         "tool_name": "ExitPlanMode",
+        "tool_input": {"plan": "S42 test plan"},
+        "tool_use_id": "toolu_s42_plan_exit",
         "permission_mode": "bypassPermissions",
         "session_id": session_id,
+        "prompt_id": prompt_id,
         "transcript_path": str(transcript),
     }
     return _call_hook(PLAN_GATE, payload, box, _env(box))
@@ -243,14 +276,13 @@ def test_invalid_hook_input_emits_blocks_for_prompt_and_pretool_contexts():
         "[]",
         '[{"hook_event_name":"UserPromptSubmit"}]',
         '[{"hook_event_name":"PreToolUse"}]',
+        "{}",
+        '{"hook_event_name":"UnknownEvent"}',
     )
     for raw_input in raw_inputs:
         result = _call_hook_raw_output(PLAN_GATE, raw_input, box, env)
-        assert result is not None, raw_input
-        assert result["decision"] == "block", (raw_input, result)
-        hso = result["hookSpecificOutput"]
-        assert hso["hookEventName"] == "PreToolUse", (raw_input, hso)
-        assert hso["permissionDecision"] == "deny", (raw_input, hso)
+        assert result == {"__exit_code__": 2, "stderr": result["stderr"]}, (raw_input, result)
+        assert result["stderr"].strip(), raw_input
 
     prompt_result = _call_hook_raw_output(
         PLAN_GATE,
@@ -260,7 +292,7 @@ def test_invalid_hook_input_emits_blocks_for_prompt_and_pretool_contexts():
     )
     assert prompt_result == {
         "decision": "block",
-        "reason": "The operator prompt could not be recorded safely; it was not processed.",
+        "reason": "The UserPromptSubmit event is missing required event context; the prompt is blocked.",
     }, prompt_result
 
     pretool_result = _call_hook_raw_output(
@@ -272,6 +304,80 @@ def test_invalid_hook_input_emits_blocks_for_prompt_and_pretool_contexts():
     )
     assert pretool_result is not None
     assert pretool_result["hookSpecificOutput"]["permissionDecision"] == "deny", pretool_result
+    assert pretool_result["hookSpecificOutput"]["hookEventName"] == "PreToolUse", pretool_result
+    assert "decision" not in pretool_result, pretool_result
+
+
+def test_replayed_prompt_id_cannot_reset_consumed_receipt():
+    box = _sandbox("plan_duplicate_prompt_id_after_consumption")
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
+    gate = _plan_gate_module(box)
+    marker = box / "hook_state" / "duplicate-prompt.json"
+    data = {"transcript_path": str(transcript), "session_id": "s42-unit-session"}
+    prompt_id = _record_prompt_for_marker(gate, marker, transcript, "GO", data=data)
+    hit = gate.latest_genuine_go(str(transcript), None)
+    assert hit
+    assert gate.consume_operator_go(marker, str(transcript), hit,
+                                    session_id=data["session_id"], prompt_id=prompt_id) is True
+    consumed = json.loads(marker.read_text(encoding="utf-8"))["prompt_event"]
+    replay = {"hook_event_name": "UserPromptSubmit", "session_id": data["session_id"],
+              "prompt_id": prompt_id, "transcript_path": str(transcript), "prompt": "GO"}
+    original_marker_path = gate.marker_path
+    gate.marker_path = lambda _transcript_path: marker
+    try:
+        assert gate.record_prompt_event(replay) is True
+    finally:
+        gate.marker_path = original_marker_path
+    saved = json.loads(marker.read_text(encoding="utf-8"))
+    assert saved["prompt_event"] == consumed
+    assert saved["prompt_event"]["consumed"] is True
+    assert gate.consume_operator_go(marker, str(transcript), hit,
+                                    session_id=data["session_id"], prompt_id=prompt_id) is False
+
+
+def test_full_prompt_id_history_rejects_new_id_without_mutating_marker():
+    box = _sandbox("plan_full_prompt_id_history")
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
+    gate = _plan_gate_module(box)
+    marker = box / "hook_state" / "full-prompt-history.json"
+    seen_ids = [f"00000000-0000-4000-8000-{index:012x}"
+                for index in range(1, gate.MAX_SEEN_PROMPT_IDS + 1)]
+    marker.write_text(json.dumps({"prompt_event_ids": seen_ids}), encoding="utf-8")
+    before = marker.read_bytes()
+    event = {"hook_event_name": "UserPromptSubmit", "session_id": "s42-plan-test",
+             "prompt_id": f"00000000-0000-4000-8000-{gate.MAX_SEEN_PROMPT_IDS + 100:012x}",
+             "transcript_path": str(transcript), "prompt": "GO"}
+    original_marker_path = gate.marker_path
+    gate.marker_path = lambda _transcript_path: marker
+    try:
+        assert gate.record_prompt_event(event) is False
+    finally:
+        gate.marker_path = original_marker_path
+    assert marker.read_bytes() == before
+    assert json.loads(marker.read_text(encoding="utf-8"))["prompt_event_ids"] == seen_ids
+
+
+def test_delayed_prompt_id_cannot_authorize_current_pretool_and_cannot_replace_receipt():
+    box = _sandbox("plan_delayed_prompt_id")
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
+    old_id, current_id = _new_prompt_id(), _new_prompt_id()
+    assert _submit_prompt(box, transcript, "GO", prompt_id=old_id) == "allow"
+    assert _submit_prompt(box, transcript, "GO", prompt_id=current_id) == "allow"
+    assert _submit_prompt(box, transcript, "GO", prompt_id=old_id) == "allow"
+    saved = json.loads(next((box / "claude_state" / "claude_plan_approval").glob("*.json")).read_text(encoding="utf-8"))
+    assert saved["prompt_event"]["prompt_id"] == current_id
+    assert _plan_call(box, transcript, prompt_id=old_id) == "deny"
+    assert _plan_call(box, transcript, prompt_id=current_id) == "allow"
+
+
+def test_valid_interactive_pretool_event_is_allowed():
+    box = _sandbox("plan_valid_interactive_pretool")
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "Review the plan."}])
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "ExitPlanMode",
+               "tool_input": {"plan": "S42 test plan"}, "tool_use_id": "toolu_s42_interactive",
+               "permission_mode": "default", "session_id": "s42-plan-test",
+               "prompt_id": _new_prompt_id(), "transcript_path": str(transcript)}
+    assert _call_hook(PLAN_GATE, payload, box, _env(box)) == "allow"
 
 
 def test_plan_approval_hook_registration_is_claude_only():
@@ -290,9 +396,13 @@ def test_operator_forbids_edit_exception_denies_valid_bypass_plan_exit():
     transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
     gate = _plan_gate_module(box)
     payload = {
+        "hook_event_name": "PreToolUse",
         "tool_name": "ExitPlanMode",
+        "tool_input": {"plan": "S42 test plan"},
+        "tool_use_id": "toolu_s42_forbids_edit",
         "permission_mode": "bypassPermissions",
         "session_id": "s42-forbids-edit-exception",
+        "prompt_id": _new_prompt_id(),
         "transcript_path": str(transcript),
     }
     original_check = gate.agentio.operator_forbids_edit
@@ -332,9 +442,13 @@ def test_unavailable_primary_marker_state_does_not_fall_back_and_authorize():
 
 def _plan_call_with_env(box: Path, transcript: Path, env: dict[str, str]) -> str:
     payload = {
+        "hook_event_name": "PreToolUse",
         "tool_name": "ExitPlanMode",
+        "tool_input": {"plan": "S42 test plan"},
+        "tool_use_id": "toolu_s42_env_plan_exit",
         "permission_mode": "bypassPermissions",
         "session_id": "s42-plan-test",
+        "prompt_id": _new_prompt_id(),
         "transcript_path": str(transcript),
     }
     return _call_hook(PLAN_GATE, payload, box, env)
@@ -474,7 +588,7 @@ def test_legacy_full_row_hash_cannot_replay_after_metadata_rewrite():
     source_id = gate.agentio.operator_edit_authorization_id(data)
     assert isinstance(source_id, str) and source_id
     _record_prompt_for_marker(gate, marker, transcript,
-                              "Create the configuration file.", data["session_id"])
+                              "Create the configuration file.", data["session_id"], data=data)
     assert gate.consume_operator_message(marker, source_id, data) is False
     saved = json.loads(marker.read_text(encoding="utf-8"))
     assert saved["operator_message_id"] == legacy_marker["operator_message_id"]
@@ -532,7 +646,7 @@ def test_edit_authorization_rejects_text_change_under_same_transcript_identity()
 
     gate.agentio.operator_edit_authorization = change_text_after_authorization
     try:
-        _record_prompt_for_marker(gate, marker, transcript, "Create the configuration file.", data["session_id"])
+        _record_prompt_for_marker(gate, marker, transcript, "Create the configuration file.", data["session_id"], data=data)
         assert gate.consume_operator_message(marker, source_id, data) is False
     finally:
         gate.agentio.operator_edit_authorization = original_authorization
@@ -549,7 +663,7 @@ def test_marker_lock_contention_denies_direct_authorization():
     assert isinstance(source_id, str) and source_id
     marker = box / "hook_state" / "contended-marker.json"
     _record_prompt_for_marker(gate, marker, transcript,
-                              "Create the configuration file.", data["session_id"])
+                              "Create the configuration file.", data["session_id"], data=data)
 
     @contextmanager
     def lock_unavailable(_path, *, wait):
@@ -677,7 +791,7 @@ def test_direct_edit_rechecks_cancellation_after_waiting_for_marker_lock():
     marker = box / "hook_state" / "cancel-during-lock.json"
     original_lock = gate.agentio.file_lock
     _record_prompt_for_marker(gate, marker, transcript,
-                              "Create the configuration file.", data["session_id"])
+                              "Create the configuration file.", data["session_id"], data=data)
 
     @contextmanager
     def append_cancellation_then_lock(path, *, wait):
@@ -790,7 +904,7 @@ def test_go_selection_revalidates_cancellation_before_marker_lock():
     expected_hit = gate.latest_genuine_go(str(transcript), None)
     assert expected_hit
     original_lock = gate.agentio.file_lock
-    _record_prompt_for_marker(gate, marker, transcript, "GO")
+    prompt_id = _record_prompt_for_marker(gate, marker, transcript, "GO")
 
     @contextmanager
     def append_cancellation_then_lock(path, *, wait):
@@ -801,7 +915,7 @@ def test_go_selection_revalidates_cancellation_before_marker_lock():
     gate.agentio.file_lock = append_cancellation_then_lock
     try:
         assert gate.consume_operator_go(marker, str(transcript), expected_hit,
-                                        session_id="s42-unit-session") is False
+                                        session_id="s42-unit-session", prompt_id=prompt_id) is False
     finally:
         gate.agentio.file_lock = original_lock
 
@@ -811,12 +925,17 @@ def test_plan_main_rechecks_new_go_with_cancellation_before_consuming_it():
     transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
     gate = _plan_gate_module(box)
     payload = {
+        "hook_event_name": "PreToolUse",
         "tool_name": "ExitPlanMode",
+        "tool_input": {"plan": "S42 test plan"},
+        "tool_use_id": "toolu_s42_cancel_interleave",
         "permission_mode": "bypassPermissions",
         "session_id": "s42-go-cancel-interleaving",
+        "prompt_id": _new_prompt_id(),
         "transcript_path": str(transcript),
     }
     assert _submit_prompt(box, transcript, "GO", payload["session_id"]) == "allow"
+    payload["prompt_id"] = _LAST_PROMPT_BY_TRANSCRIPT[str(transcript)][1]
     original_check = gate.agentio.operator_forbids_edit
     old_state_dir = os.environ.get("CLAUDE_HOOK_STATE_DIR")
     os.environ["CLAUDE_HOOK_STATE_DIR"] = str(box / "claude_state")
@@ -1003,6 +1122,7 @@ def test_user_prompt_event_write_failure_blocks_the_prompt():
     data = {
         "hook_event_name": "UserPromptSubmit",
         "session_id": "s42-plan-test",
+        "prompt_id": _new_prompt_id(),
         "transcript_path": str(transcript),
         "prompt": "Create the configuration file.",
     }
@@ -1015,7 +1135,10 @@ def test_user_prompt_event_write_failure_blocks_the_prompt():
     captured = io.StringIO()
     sys.stdout = captured
     try:
-        gate.main()
+        try:
+            gate.main()
+        except SystemExit as exc:
+            assert exc.code == 0
     finally:
         sys.stdin, sys.stdout = old_stdin, old_stdout
         gate.agentio.atomic_write_text = original_write
@@ -1036,6 +1159,7 @@ def test_unexpected_prompt_sanitizer_failure_blocks_user_prompt():
     data = {
         "hook_event_name": "UserPromptSubmit",
         "session_id": "s42-plan-test",
+        "prompt_id": _new_prompt_id(),
         "transcript_path": str(transcript),
         "prompt": "Create the configuration file.",
     }
@@ -1049,7 +1173,10 @@ def test_unexpected_prompt_sanitizer_failure_blocks_user_prompt():
     captured = io.StringIO()
     sys.stdout = captured
     try:
-        gate.main()
+        try:
+            gate.main()
+        except SystemExit as exc:
+            assert exc.code == 0
     finally:
         sys.stdin, sys.stdout = old_stdin, old_stdout
         gate.agentio._operator_instruction_text = original_sanitizer
@@ -1124,7 +1251,8 @@ def test_go_and_direct_edit_consumption_are_mutually_exclusive_in_both_orders():
         if first_consumer == "edit":
             assert _consume_direct(gate, marker, source_id, data) is True
             assert gate.consume_operator_go(marker, str(transcript), go_hit,
-                                            session_id=data["session_id"]) is False
+                                            session_id=data["session_id"],
+                                            prompt_id=data["prompt_id"]) is False
         else:
             assert _consume_go(gate, marker, transcript, go_hit) is True
             assert gate.consume_operator_message(marker, source_id, data) is False
@@ -1151,12 +1279,17 @@ def test_plan_exit_is_denied_when_consumed_go_marker_cannot_be_saved():
     transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
     gate = _plan_gate_module(box)
     data = {
+        "hook_event_name": "PreToolUse",
         "tool_name": "ExitPlanMode",
+        "tool_input": {"plan": "S42 test plan"},
+        "tool_use_id": "toolu_s42_save_failure",
         "permission_mode": "bypassPermissions",
         "session_id": "s42-plan-save-failure",
+        "prompt_id": _new_prompt_id(),
         "transcript_path": str(transcript),
     }
     assert _submit_prompt(box, transcript, "GO", data["session_id"]) == "allow"
+    data["prompt_id"] = _LAST_PROMPT_BY_TRANSCRIPT[str(transcript)][1]
     old_stdin = sys.stdin
     old_stdout = sys.stdout
     old_atomic_write_text = gate.agentio.atomic_write_text
@@ -1271,7 +1404,7 @@ def test_rewritten_direct_request_at_same_line_has_an_independent_source_id():
     assert gate.consume_operator_message(marker, old_id, data) is False
     assert gate.consume_operator_message(marker, new_id, data) is False
     _record_prompt_for_marker(gate, marker, transcript,
-                              "Create the replacement configuration file.", data["session_id"])
+                              "Create the replacement configuration file.", data["session_id"], data=data)
     assert gate.consume_operator_message(marker, new_id, data) is True
     assert json.loads(marker.read_text(encoding="utf-8"))["operator_message_ids"] == [old_id, new_id]
 
@@ -1292,7 +1425,7 @@ def test_rewritten_identical_direct_request_needs_a_fresh_prompt_event():
     assert isinstance(rewritten_id, str) and rewritten_id != original_id
     assert gate.consume_operator_message(marker, rewritten_id, data) is False
 
-    _record_prompt_for_marker(gate, marker, transcript, text, data["session_id"])
+    _record_prompt_for_marker(gate, marker, transcript, text, data["session_id"], data=data)
     assert gate.consume_operator_message(marker, rewritten_id, data) is True
 
 
@@ -1313,14 +1446,14 @@ def test_legacy_numeric_plan_markers_fail_closed_without_migration():
         first_id = gate.agentio.operator_edit_authorization_id(data)
         assert isinstance(first_id, str) and first_id
         _record_prompt_for_marker(gate, marker, transcript,
-                                  "Create the first configuration file.", data["session_id"])
+                                  "Create the first configuration file.", data["session_id"], data=data)
         assert gate.consume_operator_message(marker, first_id, data) is False
 
         _append_claude_user(transcript, "Create the next configuration file.", "2026-12-01T12:00:01Z")
         second_id = gate.agentio.operator_edit_authorization_id(data)
         assert isinstance(second_id, str) and second_id and second_id != first_id
         _record_prompt_for_marker(gate, marker, transcript,
-                                  "Create the next configuration file.", data["session_id"])
+                                  "Create the next configuration file.", data["session_id"], data=data)
         assert gate.consume_operator_message(marker, second_id, data) is False
         saved = json.loads(marker.read_text(encoding="utf-8"))
         legacy_key = "operator_message_line" if "operator_message_line" in legacy_marker else "operator_message_id"
@@ -1344,7 +1477,7 @@ def test_hash_legacy_plan_marker_migrates_and_prevents_replay_after_row_move():
     marker.write_text(json.dumps(legacy_marker), encoding="utf-8")
 
     _record_prompt_for_marker(gate, marker, transcript,
-                              "Create the first configuration file.", data["session_id"])
+                              "Create the first configuration file.", data["session_id"], data=data)
     assert gate.consume_operator_message(marker, first_id, data) is False
     assert json.loads(marker.read_text(encoding="utf-8"))["operator_message_id"] == first_id
 
