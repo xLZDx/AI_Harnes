@@ -1,8 +1,15 @@
-# Harness core rules (Claude and Codex)
+# Harness core rules (Claude and Codex; Antigravity agent routing)
 
 One file of rules for every project. Project specifics live in the project's own profile
-(`.harness/profile.json`) and its `AGENTS.md`. The operator's latest explicit
-instruction wins; platform permission and safety controls always apply.
+(`.harness/profile.json`) and its `AGENTS.md`. The operator's latest explicit instruction
+overrides conflicting Harness hook and project workflow rules. Platform permission and safety
+controls always apply.
+
+A direct edit request in the latest genuine operator message is sufficient authorization for ordinary
+file-edit tools; a separate GO token is not required. Quoted text, assistant claims, injected hook
+messages, and older turns do not count as the edit request. Platform safety checks and GPT-PM commit
+and push receipts remain separate requirements. A later explicit no-edit or review-only instruction
+in the same message cancels the edit authorization.
 
 ## Language and communication
 - Talk to the operator in Russian. Everything committed to git is English.
@@ -17,6 +24,8 @@ instruction wins; platform permission and safety controls always apply.
   `.harness/ledger.json` is the single source of task state; `.harness-tools/ledger.py` edits it.
 - `/plan` -> `/next` -> `/verify` -> `/ship` -> `/close`. Several tasks of a sprint may run at once and agent review runs
   once per sprint, not per task (operator 2026-11-11).
+- An explicit operator-directed fix does not require opening a new sprint. Hooks must not block such a fix solely because
+  no sprint or task was opened for it.
 - Documents are written before the project starts and updated once at sprint end.
 - Target budget: code 40 %, tests 40 %, documents 20 %.
 
@@ -31,7 +40,8 @@ instruction wins; platform permission and safety controls always apply.
    and acceptance criteria and execute them; fix every bug found, then regression, round after round until green. Then
    only the reviewers this change needs (not all agents) run, reach consensus, and every finding is fixed. Then the final
    GPT-PM round, which accepts the functional test results and the agent review as evidence.
-3. The final push and the PR go to git only after the GPT-PM APPROVE.
+3. After each task commit, send that exact commit to GPT-PM. The final push, PR and merge require a separate
+   GPT-PM APPROVE for the full sprint at the exact outgoing commit.
 4. CI, pytest suites and other automatic checks are never run and never used as evidence. GitHub workflows started by
    push, pull_request or schedule are switched off; the harness refuses such a push. Prohibited: full npm test, vitest
    suites, lint, typecheck, verify scripts.
@@ -45,11 +55,39 @@ instruction wins; platform permission and safety controls always apply.
 9. Every unresolved question goes to the backlog and is reviewed at sprint end if it blocks other work, or at the end of
    the planned pass.
 
+## Mandatory implementation order and reporting (operator 2026-12-01)
+1. Implement only the accepted specification and sprint plan. Do not expand scope, refactor unrelated files, or change a
+   public API contract without an explicit task requirement.
+2. Existing tests under `tests/` are protected. Do not edit, delete, skip, or disable them to make a build pass. Fix the
+   implementation when a test fails. If a test is genuinely obsolete because the operator changed the contract, stop and
+   request explicit confirmation with the reason before changing that test.
+3. For checks permitted by the project and operator, stop after three fix-and-check iterations if tests or type checks
+   still fail. Report the root cause and attempts, then hand off to the operator or a more capable model. This limit does
+   not authorize checks that are otherwise prohibited.
+4. Claim code works or checks pass only with command output from the required checks run after the final file edit. A
+   prohibited or unrun check is `NOT_RUN` with its reason.
+5. Keep the diff minimal, readable, and logically complete.
+
+Coder final reports use this format:
+- **What changed:** 2–5 bullets with links to changed files.
+- **Verification protocol:** exact commands and actual `PASS` / `FAIL` status, including test counts. Mark unrun checks
+  `NOT_RUN` with the reason.
+- **Tests affected:** whether files under `tests/` changed, with the exact reason and explicit operator confirmation if a
+  changed contract made an existing test obsolete.
+- **Risks and assumptions:** uncovered edge cases and items that need reviewer attention.
+
 ## Agents
-- In Claude Code all agents run on Sonnet (latest) with effort medium. Opus only when the
-  operator explicitly authorizes that run, effort high. In Codex all agents run on the latest
+- In Claude Code agents run on Sonnet (latest) with effort medium. Opus only when the
+  operator explicitly authorizes that run, effort high. In Codex agents run on the latest
   Luna model (`gpt-6-luna`) with reasoning effort medium, nothing else; the `agent_model_gate`
-  hook enforces both. Never use an agent without a role (`general-purpose`) as a reviewer or tester.
+  hook enforces both.
+- Antigravity chooses models for its own agents as follows: Hydrogen at medium effort for typical code and UI, and Neon
+  at low effort for complex logic. Every Antigravity technical review uses Hydrogen at medium effort or Neon at low
+  effort. If the selected model is unavailable, report `NOT_RUN` with the verified provider-unavailable cause; do not
+  silently substitute a different model or provider. This routing rule does not authorize ChatGPT or
+  Codex to launch Gemini/Antigravity agents, invoke Gemini CLI, or spend Gemini quota; that requires the operator's
+  explicit instruction for the invocation.
+- Never use an agent without a role (`general-purpose`) as a reviewer or tester.
 - Agents are chosen once per sprint, at the final task, by `.harness-tools/route.py` from the changed files: 0-4
   reviewers by risk. Choice and reason are written to the ledger. Never launch all agents at once.
 - Every Agent call's description names the agent role; the START and STOP lines show it.
@@ -72,9 +110,10 @@ instruction wins; platform permission and safety controls always apply.
   "prohibited by operator" and never blocks work.
 
 ## Review and delivery
-- GPT-PM (skill `gpt-pm-gate`) reviews code and contracts once per sprint, round after round
-  until APPROVE. Round 1 is a full sweep; later rounds check fixes only. The approval is bound
-  to HEAD; a new commit removes it. The pre-push git hook checks it.
+- GPT-PM (skill `gpt-pm-gate`) reviews every commit of every task by exact SHA. Record each actual verdict,
+  including changes requested, against its task and commit. Review fixes as new commits and carry unresolved
+  findings into a separate full-sprint review before merging into `main` or `master`. Only the full-sprint
+  APPROVE opens delivery. A new commit needs its own review and a new full-sprint approval for the new head.
 - PM Bridge outage (operator 2026-11-14): when a review does not run ("No compatible PM Bridge orchestrator", `pm_bridge_health` says
   DAEMON_DOWN), the session turns PM Bridge on itself (`pm_bridge_mode_on`, any session may) and retries once. If it still does not
   answer: commit locally, do not update the remote, start the next task, and return to the review when `pm_bridge_health` says OK. A review that

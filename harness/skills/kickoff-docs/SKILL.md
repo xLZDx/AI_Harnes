@@ -18,7 +18,7 @@ Two planning levels only: sprint and tasks. Epics are labels that group tasks, n
 1. Split requirements into tasks small enough for one commit and one test run, each tracing to `REQ` ids. An optional epic label groups related tasks.
 2. Give every task numbered Given/When/Then criteria `AC-n` that a test can falsify. These are what `/verify` tests are written from.
 3. Definition of Ready: requirement traced, criteria testable, design inputs available, dependencies known.
-4. Definition of Done: code committed with a `Task: <ID>` line, the task's own tests green (written by the test agents), reviewer consensus, GPT-PM APPROVE for the HEAD once per sprint, documents updated at `/close`.
+4. Definition of Done: commits carry `Task: <ID>` and each gets a GPT-PM review, the task's own tests are green, internal reviewers reach consensus, the separate full-sprint GPT-PM review approves the exact merge head, and documents are updated at `/close`.
 5. Order tasks by value, risk and dependency and state the rule. One sprint goal; one PR per sprint.
 6. Enter the sprint and tasks into the ledger with `python .harness-tools/ledger.py` (see `harness-flow`).
 

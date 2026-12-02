@@ -11,6 +11,7 @@ Hooks call these helpers instead of reading the raw fields. Stdlib only; never r
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -153,14 +154,132 @@ def _text_of(content) -> str:
     return ""
 
 
+_AUTOMATED_STATUS_TEXT_RE = re.compile(r"^tools?\s+loaded\.?$", re.I)
+
+
+def _untrusted_origin(source: dict) -> bool:
+    """Reject explicitly supplied origins unless they identify a human operator."""
+    if not isinstance(source, dict) or "origin" not in source:
+        return False  # Older transcripts omit origin entirely.
+    origin = source["origin"]
+    if isinstance(origin, dict):
+        kind = origin.get("kind")
+    elif isinstance(origin, str):
+        kind = origin
+    else:
+        return True
+    return not isinstance(kind, str) or kind.casefold() not in ("human", "user")
+
+
+def _transcript_row_ids(obj: dict, timestamp: str | None) -> tuple[str | None, list[str] | None]:
+    """Return a stable primary ID plus identity aliases, including the prior full-row hash."""
+    sources = [obj]
+    message = obj.get("message")
+    payload = obj.get("payload")
+    if isinstance(message, dict):
+        sources.append(message)
+    if isinstance(payload, dict):
+        sources.append(payload)
+        nested_message = payload.get("message")
+        if isinstance(nested_message, dict):
+            sources.append(nested_message)
+
+    def digest(value: object) -> str | None:
+        try:
+            return hashlib.sha256(json.dumps(
+                value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")).hexdigest()
+        except (TypeError, ValueError, UnicodeError, RecursionError):
+            return None
+
+    message_values = sorted({
+        value.strip()
+        for source in sources
+        for key in ("uuid", "message_id", "messageId")
+        if isinstance(source, dict)
+        and isinstance(value := source.get(key), str)
+        and value.strip()
+    })
+    timestamp_id = digest({"version": 1, "timestamp": timestamp}) \
+        if isinstance(timestamp, str) and timestamp.strip() else None
+    message_ids = [
+        value_id for value in message_values
+        if (value_id := digest({"version": 1, "message_identity": value})) is not None
+    ]
+    legacy_identity_ids = []
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        for key in ("uuid", "message_id", "messageId"):
+            value = source.get(key)
+            if isinstance(value, str) and value.strip():
+                identity_id = digest({
+                    "version": 1, "identity_key": key, "identity_value": value.strip(),
+                })
+                if identity_id:
+                    legacy_identity_ids.append(identity_id)
+    if timestamp_id:
+        # Keep the timestamp as the primary identity even when richer identity metadata appears later.
+        stable_id = timestamp_id
+        aliases = [*message_ids, *legacy_identity_ids]
+    elif message_ids:
+        stable_id = message_ids[0]
+        aliases = [*message_ids[1:], *legacy_identity_ids]
+    else:
+        return None, None
+
+    legacy_id = digest(obj)
+    if not legacy_id:
+        return None, None
+    if legacy_id != stable_id and legacy_id not in aliases:
+        aliases.append(legacy_id)
+    return stable_id, list(dict.fromkeys(alias for alias in aliases if alias != stable_id))
+
+
 def _claude_records(obj: dict):
     t = obj.get("type")
+    if t == "attachment":
+        # Keep a turn boundary even when the attachment is not trusted as operator text.
+        yield {"kind": "user_boundary", "text": ""}
+        if obj.get("isCompactSummary") or obj.get("isMeta") or obj.get("isSidechain"):
+            return
+        attachment = obj.get("attachment") or {}
+        origin = attachment.get("origin") if isinstance(attachment, dict) else None
+        if (not isinstance(attachment, dict) or attachment.get("type") != "queued_command"
+                or not isinstance(origin, dict) or origin.get("kind") != "human"):
+            return
+        prompt = attachment.get("prompt")
+        if isinstance(prompt, list):
+            text = "".join(b.get("text", "") for b in prompt
+                           if isinstance(b, dict) and b.get("type") == "text")
+            if text.strip():
+                yield {"kind": "user", "text": text, "whole_user": True}
+        return
     if t not in ("user", "assistant"):
         return
     msg = obj.get("message") or {}
     if not isinstance(msg, dict):
+        if t == "user":
+            yield {"kind": "user_boundary", "text": ""}
         return
     content = msg.get("content")
+    if t == "user":
+        tool_results_only = isinstance(content, list) and bool(content) and all(
+            isinstance(b, dict) and b.get("type") == "tool_result" for b in content
+        )
+        status_text = content if isinstance(content, str) else (
+            "\n".join(b.get("text", "") for b in content)
+            if isinstance(content, list) and all(isinstance(b, dict) and b.get("type") == "text" for b in content)
+            else ""
+        )
+        if not tool_results_only and not _AUTOMATED_STATUS_TEXT_RE.fullmatch(status_text.strip()):
+            # A rejected or injected user row must invalidate stale authorization; tool outputs and
+            # the exact automated status row do not begin a new operator turn.
+            yield {"kind": "user_boundary", "text": ""}
+    if obj.get("isCompactSummary") or obj.get("isMeta") or obj.get("isSidechain"):
+        return
+    if _untrusted_origin(obj):
+        return
     if isinstance(content, str):
         yield {"kind": t, "text": content, "whole_user": t == "user"}
         return
@@ -195,12 +314,29 @@ def _codex_records(obj: dict):
     if pt == "message":
         role = p.get("role")
         text = _text_of(p.get("content"))
+        automated_status = role == "user" and _AUTOMATED_STATUS_TEXT_RE.fullmatch(text.strip())
+        if role == "user" and not automated_status:
+            # A rejected/injected newest user row must prevent stale-message authorization.
+            yield {"kind": "user_boundary", "text": ""}
+        if any(source.get(flag) for source in (obj, p) for flag in ("isCompactSummary", "isMeta", "isSidechain")):
+            return
+        if any(_untrusted_origin(source) for source in (obj, p)):
+            return
         valid_user = role == "user" and isinstance(p.get("content"), list) and all(
             isinstance(b, dict) and b.get("type") == "input_text" and isinstance(b.get("text"), str)
             for b in p["content"]
         )
-        if valid_user and not CODEX_INJECTED_RE.search(text):
-            yield {"kind": "user", "text": text, "whole_user": True}
+        if valid_user:
+            operator_text = _operator_instruction_text(text)
+            if operator_text is None:
+                yield {
+                    "kind": "user",
+                    "text": "",
+                    "whole_user": True,
+                    "authorization_invalid": True,
+                }
+            elif operator_text.strip():
+                yield {"kind": "user", "text": operator_text, "whole_user": True}
         elif role == "assistant":
             yield {"kind": "assistant", "text": text}
     elif pt in ("function_call", "custom_tool_call", "local_shell_call"):
@@ -216,35 +352,438 @@ def _codex_records(obj: dict):
 
 
 def records(transcript_path) -> list[dict]:
-    """Every record of a transcript as {kind: user|assistant|tool_use|tool_result, text|name|input}.
+    """Transcript records with their source row identity for single-use authorization checks.
     A Claude user message that only carries tool results is not a 'user' record."""
     out: list[dict] = []
     try:
         path = Path(transcript_path)
         with path.open(encoding="utf-8", errors="replace") as fh:
-            for line in fh:
+            for source_line, line in enumerate(fh, start=1):
+                if not line.strip():
+                    continue
                 try:
                     obj = json.loads(line)
                 except ValueError:
+                    out.append({"kind": "user", "text": "", "whole_user": True,
+                                "authorization_invalid": True, "source_line": source_line})
                     continue
                 if not isinstance(obj, dict):
+                    out.append({"kind": "user", "text": "", "whole_user": True,
+                                "authorization_invalid": True, "source_line": source_line})
                     continue
+                source_timestamp = obj.get("timestamp")
+                if not isinstance(source_timestamp, str):
+                    source_timestamp = None
+                # Only an explicit top-level transcript-row field can correlate a
+                # host prompt event with this row. Never infer it from row UUIDs.
+                transcript_prompt_id = obj.get("prompt_id")
+                if not isinstance(transcript_prompt_id, str):
+                    transcript_prompt_id = None
+                payload = obj.get("payload") if obj.get("type") == "response_item" else None
+                message = obj.get("message")
+                user_like = (
+                    obj.get("type") == "user" or obj.get("role") == "user"
+                    or (isinstance(message, dict) and message.get("role") == "user")
+                    or (isinstance(payload, dict) and payload.get("role") == "user")
+                )
+                attachment = obj.get("attachment")
+                origin_sources = (obj, payload, attachment)
+                untrusted_origin = any(
+                    source.get(flag) for source in origin_sources if isinstance(source, dict)
+                    for flag in ("isCompactSummary", "isMeta", "isSidechain")
+                ) or any(_untrusted_origin(source) for source in origin_sources)
                 try:
-                    out.extend(_codex_records(obj) if obj.get("type") == "response_item" else _claude_records(obj))
-                except (AttributeError, TypeError, ValueError):
+                    row_records = (_codex_records(obj) if obj.get("type") == "response_item"
+                                   else _claude_records(obj))
+                    emitted_user = False
+                    emitted_tool_result = False
+                    for record in row_records:
+                        if record.get("kind") == "user_boundary":
+                            # Preserve the turn boundary before any later adapter failure.
+                            out.append(record)
+                        elif record.get("kind") == "user" and record.get("whole_user"):
+                            emitted_user = True
+                            if untrusted_origin:
+                                continue
+                            source_id, source_alias_ids = _transcript_row_ids(obj, source_timestamp)
+                            if source_id and source_alias_ids is not None:
+                                out.append({**record, "source_id": source_id,
+                                            "source_alias_ids": source_alias_ids,
+                                            "source_line": source_line,
+                                            "source_timestamp": source_timestamp,
+                                            "prompt_id": transcript_prompt_id})
+                            else:
+                                out.append({**record, "authorization_invalid": True})
+                        else:
+                            emitted_tool_result |= record.get("kind") == "tool_result"
+                            out.append(record)
+                except Exception:
+                    if user_like and not untrusted_origin:
+                        out.append({"kind": "user", "text": "", "whole_user": True,
+                                    "authorization_invalid": True, "source_line": source_line})
                     continue  # one malformed row must not hide the rest of the transcript
+                if user_like and not untrusted_origin and not emitted_user and not emitted_tool_result:
+                    out.append({"kind": "user", "text": "", "whole_user": True,
+                                "authorization_invalid": True, "source_line": source_line})
     except (OSError, TypeError, ValueError):
         return []
     return out
 
 
-def current_turn(transcript_path) -> list[dict]:
-    """Records after the last genuine user message (the user message itself included first)."""
-    recs = records(transcript_path)
+def _current_turn_records(recs: list[dict]) -> list[dict]:
+    """Records after the latest user-row boundary, including rejected/injected rows."""
     for i in range(len(recs) - 1, -1, -1):
-        if recs[i]["kind"] == "user" and recs[i].get("text", "").strip():
+        if recs[i]["kind"] == "user_boundary":
             return recs[i:]
     return recs
+
+
+def current_turn(transcript_path) -> list[dict]:
+    return _current_turn_records(records(transcript_path))
+
+
+_INJECTED_XML_TAG_RE = re.compile(
+    r"<(\/)?(environment_context|user_instructions|turn_aborted|subagent_notification|"
+    r"codex_internal_context|hook_prompt)\b[^>]*>", re.I,
+)
+_INJECTED_XML_PREFIX_RE = re.compile(
+    r"<\s*\/?\s*(environment_context|user_instructions|turn_aborted|subagent_notification|"
+    r"codex_internal_context|hook_prompt)\b[^>]*\Z",
+    re.I | re.S,
+)
+_AGENTS_CONTEXT_RE = re.compile(r"^\s*#\s*AGENTS\.md instructions\b.*\Z", re.I | re.M | re.S)
+_EDIT_VERBS_EN = r"fix|update|change|edit|add|implement|modify|write|create|configure"
+_EDIT_VERBS_RU = r"редактир\w*|меня\w*|прав\w*|поправ\w*|измен\w*|добав\w*|внос\w*|исправ\w*|реализ\w*|пиш\w*|напиш\w*|созда\w*|настрой\w*|настраива\w*|обнов\w*|конфигур\w*"
+_DIRECT_EDIT_VERBS_RU = (
+    r"редактируй|редактируйте|меняй|меняйте|правь|правьте|поправь|поправьте|"
+    r"изменяй|изменяйте|измени|измените|добавляй|добавляйте|добавь|добавьте|"
+    r"вноси|вносите|внеси|внесите|исправляй|исправляйте|исправь|исправьте|"
+    r"реализуй|реализуйте|пиши|пишите|напиши|напишите|создавай|создавайте|"
+    r"создай|создайте|настраивай|настраивайте|настрой|настройте|"
+    r"обновляй|обновляйте|обнови|обновите|конфигурируй|конфигурируйте"
+)
+_QUESTION_EDIT_VERBS_RU = (
+    r"редактировать|менять|править|поправить|изменить|добавить|внести|исправить|"
+    r"реализовать|писать|написать|создать|настроить|настраивать|обновить|обновлять|"
+    r"конфигурировать"
+)
+_DIRECT_EDIT_VERBS = rf"(?:{_EDIT_VERBS_EN}|{_DIRECT_EDIT_VERBS_RU})"
+_DIRECT_EDIT_RE = re.compile(
+    rf"^(?:(?:please|kindly|пожалуйста)\s+)?{_DIRECT_EDIT_VERBS}\b"
+    r"(?!\s+(?:is|was|means|refers\s+to|describes|names|labels|is\s+called)\b)",
+    re.I,
+)
+_DESCRIPTIVE_EDIT_RE = re.compile(
+    rf"^(?:{_EDIT_VERBS_EN})\s+(?:[\w'-]+\s+){{1,6}}(?:is|are|was|were|remain|remains|means|refers\s+to|describes|names|labels)\b",
+    re.I,
+)
+_QUESTION_EDIT_RE = re.compile(
+    rf"^(?:(?:can|could|would)\s+you\s+(?:please\s+)?(?:{_EDIT_VERBS_EN})|"
+    rf"(?:можешь|можете|могли\s+бы)\s+(?:пожалуйста\s+)?(?:{_QUESTION_EDIT_VERBS_RU}))\b",
+    re.I,
+)
+_INFORMATIONAL_EDIT_QUESTION_RE = re.compile(
+    r"^(?:can|could|would)\s+you\s+(?:please\s+)?(?:update|change)\s+me\b|"
+    r"^(?:can|could|would)\s+you\s+(?:please\s+)?(?:write|give|provide|summarize|explain|describe)\s+"
+    r"(?:me\s+)?(?:a\s+)?(?:summary|overview|explanation|description|status|progress)\b",
+    re.I,
+)
+_EDIT_CANCELLATION_RE = re.compile(
+    rf"(?:\b(?:do\s+not|don't|never|must\s+not|mustn't|should\s+not|shouldn't)\s+(?:{_EDIT_VERBS_EN})\b|"
+    rf"\b(?:do\s+not|don't|never)\s+(?:want|need|intend)\s+to\s+(?:{_EDIT_VERBS_EN})\b|"
+    r"\b(?:do not|don't)\s+(?:make|apply)\s+(?:any\s+)?(?:code\s+)?(?:edits?|changes?|updates?|modifications?)\b|"
+    r"\b(?:must not|mustn't|should not|shouldn't)\s+(?:make|apply)\s+(?:any\s+)?(?:code\s+)?(?:edits?|changes?|updates?|modifications?)\b|"
+    r"\b(?:do not|don't|must not|mustn't|should not|shouldn't)\s+touch\s+(?:any\s+)?(?:code|files?|source)\b|"
+    r"\b(?:do not|don't)\s+want\s+(?:any\s+)?(?:code\s+)?(?:edits?|changes?|updates?|modifications?)\b|"
+    r"\bstop\s+(?:editing|changing|making changes)\b|"
+    r"\bno\s+(?:(?:code|file|new|config(?:uration)?)\s+)*(?:edits?|editing|files?|changes?|updates?|modifications?|creations?|additions?)\b|"
+    r"\bno\s+(?:new\s+)?files?\s+(?:(?:should|may|must)\s+not\s+be\s+|(?:should|may|must)\s+be\s+)(?:created|written|changed|updated|modified)\b|"
+    r"\b(?:code|files?)\s+(?:should|may|must)\s+not\s+be\s+(?:edited|changed|modified|written|updated)\b|"
+    r"\b(?:review|read)[ -]only\b|\b(?:only|just)\s+(?:review|read|inspect)\b|"
+    rf"\bне\s+(?:надо|нужно)\s+(?:{_EDIT_VERBS_RU}|редактировать|менять|править|изменять|добавлять|вносить|исправлять|реализовывать|писать|создавать|настраивать|обновлять|конфигурировать)\b|"
+    rf"\bне\s+(?:хочу|буду|стану)\s+(?:{_EDIT_VERBS_RU})\b|"
+    rf"\bне\s+(?:(?:{_EDIT_VERBS_RU})|трогай|трогать)\b|"
+    r"\bничего\s+не\s+(?:меняй|редактируй|правь|создавай|настраивай|трогай)\b|"
+    r"\bникаких\s+(?:правок|изменений|добавлений|файлов)\b|"
+    r"\bне\s+(?:надо|нужно)\s+никаких\s+(?:правок|изменений|добавлений|файлов)\b|"
+    r"\bне\s+(?:надо|нужно)\s+ничего\s+(?:менять|править|редактировать|добавлять|создавать)\b|"
+    r"\bтолько\s+(?:ревью|проверка|просмотр|посмотри|проверь)\b|\bбез\s+правок\b)",
+    re.I,
+)
+
+
+def _operator_instruction_text(text: str) -> str | None:
+    """Remove quoted examples, code blocks, block quotes, and embedded injected context."""
+    lines = []
+    fence = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(("```", "~~~")):
+            marker = stripped[:3]
+            fence = None if fence == marker else (marker if fence is None else fence)
+            continue
+        if fence or stripped.startswith(">"):
+            continue
+        lines.append(line)
+    clean = _strip_quoted_spans("\n".join(lines))
+    if clean is None:
+        return None
+    clean = _strip_injected_xml(clean)
+    if clean is None:
+        return None
+    clean = _AGENTS_CONTEXT_RE.sub(" ", clean)
+    return clean
+
+
+def _strip_quoted_spans(text: str) -> str | None:
+    """Blank balanced quote spans while preserving line boundaries; reject unmatched delimiters."""
+    pairs = {"`": "`", '"': '"', "'": "'", "“": "”", "‘": "’", "«": "»"}
+    curly_closers = {closer: opener for opener, closer in pairs.items() if opener != closer}
+    stack = []
+    spans = []
+
+    def escaped_at(index: int) -> bool:
+        slashes = 0
+        index -= 1
+        while index >= 0 and text[index] == "\\":
+            slashes += 1
+            index -= 1
+        return slashes % 2 == 1
+
+    def word_char(char: str) -> bool:
+        return bool(char) and (char.isalnum() or char == "_")
+
+    for index, char in enumerate(text):
+        if escaped_at(index):
+            continue
+
+        previous = text[index - 1] if index else ""
+        following = text[index + 1] if index + 1 < len(text) else ""
+        matching_ascii_single = bool(stack and stack[-1][1] == "'")
+        matching_curly_single = bool(stack and stack[-1][1] == "’")
+        if char == "'" and not matching_ascii_single and word_char(previous) and not word_char(following):
+            continue  # trailing possessive apostrophe, such as developers' directory
+        if char == "’" and not matching_curly_single and word_char(previous) and not word_char(following):
+            continue  # trailing typographic possessive apostrophe
+        if char in ("'", "’") and word_char(previous) and word_char(following):
+            continue  # apostrophe inside a word, such as don't or operator’s
+
+        if char in pairs:
+            if char in ("'", '"', "`") and stack and stack[-1][1] == char:
+                opener, closer, start = stack.pop()
+                if not stack:
+                    spans.append((start, index))
+                continue
+            if char == "’":
+                return None  # unmatched closing typographic quote
+            if not stack:
+                start = index
+            else:
+                start = stack[0][2]
+            stack.append((char, pairs[char], start))
+            continue
+
+        if char in curly_closers:
+            if not stack or stack[-1][1] != char:
+                return None  # unmatched or mismatched closing quotation mark
+            opener, closer, start = stack.pop()
+            if not stack:
+                spans.append((start, index))
+
+    if stack:
+        return None
+
+    chars = list(text)
+    for start, end in spans:
+        for index in range(start, end + 1):
+            if chars[index] not in "\r\n":
+                chars[index] = " "
+    return "".join(chars)
+
+
+def _strip_injected_xml(text: str) -> str | None:
+    """Remove nested injected blocks; reject malformed or mismatched tag boundaries."""
+    if _INJECTED_XML_PREFIX_RE.search(text):
+        return None
+    kept = []
+    stack = []
+    cursor = 0
+    for match in _INJECTED_XML_TAG_RE.finditer(text):
+        if not stack:
+            kept.append(text[cursor:match.start()])
+        closing, raw_name = match.groups()
+        name = raw_name.casefold()
+        if closing:
+            if not stack or stack[-1] != name:
+                return None
+            stack.pop()
+        elif not match.group(0).rstrip().endswith("/>"):
+            stack.append(name)
+        cursor = match.end()
+    if stack:
+        return None
+    kept.append(text[cursor:])
+    return "".join(kept)
+
+
+def _current_operator_snapshot(data: dict) -> dict:
+    """Read the transcript once and bind instruction text to its row IDs and aliases."""
+    all_records = records(data.get("transcript_path") or "")
+    text = None
+    invalid = False
+    source_id = None
+    prompt_id = None
+    source_line = None
+    source_timestamp = None
+    source_ids: list[str] = []
+    known_source_ids: list[str] = []
+    for record in all_records:
+        if record.get("kind") != "user" or not record.get("whole_user"):
+            continue
+        record_id = record.get("source_id")
+        if isinstance(record_id, str) and record_id not in known_source_ids:
+            known_source_ids.append(record_id)
+        aliases = record.get("source_alias_ids")
+        if isinstance(aliases, list):
+            known_source_ids.extend(
+                item for item in aliases
+                if isinstance(item, str) and item not in known_source_ids
+            )
+    for record in _current_turn_records(all_records):
+        if record["kind"] != "user" or not record.get("whole_user"):
+            continue
+        if record.get("authorization_invalid"):
+            text = None
+            invalid = True
+            source_id = record.get("source_id")
+            prompt_id = None
+            source_line = record.get("source_line")
+            source_timestamp = record.get("source_timestamp")
+            source_ids = []
+            continue
+        candidate = str(record.get("text") or "").strip()
+        if not candidate or _is_automated_operator_text(candidate):
+            continue
+        sanitized = _operator_instruction_text(candidate)
+        if sanitized is None:
+            text = None
+            invalid = True
+            source_id = record.get("source_id")
+            prompt_id = None
+            source_line = record.get("source_line")
+            source_timestamp = record.get("source_timestamp")
+            source_ids = []
+            continue
+        sanitized = sanitized.strip()
+        if sanitized:
+            text = sanitized
+            invalid = False
+            source_id = record.get("source_id")
+            prompt_id = record.get("prompt_id")
+            source_line = record.get("source_line")
+            source_timestamp = record.get("source_timestamp")
+            source_ids = [source_id] if isinstance(source_id, str) else []
+            aliases = record.get("source_alias_ids")
+            if isinstance(aliases, list):
+                source_ids.extend(item for item in aliases
+                                  if isinstance(item, str) and item not in source_ids)
+    return {
+        "text": text,
+        "invalid": invalid,
+        "source_id": source_id,
+        "prompt_id": prompt_id,
+        "source_line": source_line,
+        "source_timestamp": source_timestamp,
+        "source_ids": source_ids,
+        "known_source_ids": known_source_ids,
+    }
+
+
+def _current_operator_instruction(data: dict) -> tuple[str | None, bool, str | None, int | None, str | None]:
+    """Return the latest sanitized user message and stable transcript-row identity."""
+    snapshot = _current_operator_snapshot(data)
+    return (snapshot["text"], snapshot["invalid"], snapshot["source_id"],
+            snapshot["source_line"], snapshot["source_timestamp"])
+
+
+def _is_automated_operator_text(text: str) -> bool:
+    candidate = text.strip()
+    return (candidate.casefold().startswith("stop hook feedback:")
+            or bool(_AUTOMATED_STATUS_TEXT_RE.fullmatch(candidate)))
+
+
+def operator_message_ids(data: dict) -> list[str]:
+    """Return stable and legacy identities for the current operator message, if available."""
+    snapshot = _current_operator_snapshot(data)
+    return [] if snapshot["invalid"] else list(snapshot["source_ids"])
+
+
+def current_operator_text(data: dict) -> str | None:
+    """Return only the latest genuine, unambiguous user message in the current turn."""
+    text, invalid, _, _, _ = _current_operator_instruction(data)
+    return None if invalid else text
+
+
+def operator_forbids_edit(data: dict) -> bool:
+    """A current no-edit instruction or ambiguous operator text forbids file edits."""
+    text, invalid, _, _, _ = _current_operator_instruction(data)
+    return invalid or bool(text and _has_edit_cancellation(text))
+
+
+def _has_edit_cancellation(text: str) -> bool:
+    """Normalize typographic apostrophes only for matching negative edit instructions."""
+    return bool(_EDIT_CANCELLATION_RE.search(text.replace("’", "'")))
+
+
+def operator_directly_requests_edit(data: dict) -> bool:
+    """Recognize an explicit edit command in the latest genuine operator message in this turn only."""
+    text, invalid, _, _, _ = _current_operator_instruction(data)
+    if invalid or not text or _has_edit_cancellation(text):
+        return False
+    return _contains_direct_edit_request(text)
+
+
+def operator_edit_authorization_id(data: dict) -> str | None:
+    """Identity of the genuine transcript row that explicitly authorizes edits, if any."""
+    source_id, _, _, _ = operator_edit_authorization(data)
+    return source_id
+
+
+def operator_edit_authorization(data: dict) -> tuple[str | None, int | None, str | None, str | None]:
+    """Stable identity, row, timestamp, and text of one current direct edit request."""
+    snapshot = operator_edit_authorization_snapshot(data)
+    if snapshot is None:
+        return None, None, None, None
+    return (snapshot["source_id"], snapshot["source_line"],
+            snapshot["source_timestamp"], snapshot["text"])
+
+
+def operator_edit_authorization_snapshot(data: dict) -> dict | None:
+    """One coherent transcript snapshot, including authorization text and row aliases."""
+    snapshot = _current_operator_snapshot(data)
+    text = snapshot["text"]
+    if (snapshot["invalid"] or not snapshot["source_id"] or not text
+            or _has_edit_cancellation(text) or not _contains_direct_edit_request(text)):
+        return None
+    return snapshot
+
+
+def operator_edit_authorization_line(data: dict) -> int | None:
+    """Physical transcript row number used only to safely migrate old marker formats."""
+    _, source_line, _, _ = operator_edit_authorization(data)
+    return source_line
+
+
+def _contains_direct_edit_request(text: str) -> bool:
+    for line in text.splitlines():
+        visible = line.strip()
+        visible = re.sub(r"^[\\*_#-]+\s*", "", visible)
+        for sentence in re.split(r"(?<=[.!?;])\s+", visible):
+            if _DESCRIPTIVE_EDIT_RE.match(sentence) or _INFORMATIONAL_EDIT_QUESTION_RE.match(sentence):
+                continue
+            if _DIRECT_EDIT_RE.match(sentence) or _QUESTION_EDIT_RE.match(sentence):
+                return True
+    return False
 
 
 def turn_tool_output(transcript_path) -> str:
@@ -268,7 +807,7 @@ _RESUME_COMMANDS = {"продолжай", "возобнови", "возобно�
 
 
 def operator_paused(data: dict) -> bool:
-    """Honor the last explicit session-control command from a genuine user message."""
+    """Honor the latest complete genuine user control command; ignore mixed/injected records."""
     for record in reversed(records(data.get("transcript_path") or "")):
         if record["kind"] != "user" or not record.get("whole_user"):
             continue

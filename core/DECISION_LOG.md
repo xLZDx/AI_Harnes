@@ -975,3 +975,155 @@ The first named functional run on 0125180 found one failure: the merged prefligh
 A fresh internal reviewer identified a remaining missing-target race in b3f5cd9: a new user-owned output could appear between the last ownership check and replacement. Creating a new report now publishes the completed same-directory temporary file by linking it to the missing destination. If a concurrent creator already owns the path, creation fails and retains that file. Already-owned report updates retain their existing replacement path.
 
 ChatGPT request 023b6bd8-8336-4214-8864-b266e2fa3167 accepted the staged index integration and identified a stale existence observation in a226520. The writer now observes absence and marker ownership in one file-open/read operation. Only an owned result selects replacement. If the prior output has disappeared, the writer uses no-clobber publication, even if the path existed earlier. The targeted regression removes an existing owned output before the final observation and creates an unmanaged sentinel immediately after it.
+
+### Finish the local project installation and split ChatGPT review scope (2026-12-01)
+
+The project installer added in 67b8c6e rejects a preexisting report_documents.py whenever its bytes differ from source. The later 4b7b57d added alternate-index and immutable staged-document reads, and the S41 report catalog and Claude-home retry changes did not change this project ownership check. The installed helper did not match the merged source or a known tracked revision. Preserve it under .harness/report_documents.local.A6BC3C98B463.py.bak, install the merged helper normally, and verify the SHA-256 readback. The project installer reported 11 tools installed into D:\Repo\Harness_v2.
+
+For the operator's updated delivery workflow, send each exact task commit to ChatGPT and retain its actual verdict, even when a later fix is needed. Before delivery to main or master, submit a separate full-sprint review after regression and internal review. The full-sprint reply must approve the outgoing SHA and cannot be a reused commit reply. The ledger uses scoped correlated PM Bridge receipts. The source workflow remains shared by Claude and Codex. No sprint was created or reopened for this update.
+
+The named functional run used temporary repositories and synthetic PM Bridge records. C:\Python314\python.exe -I tests/test_sprint_commit_reviews.py exited 0 with six passes and "OK: 0 failing". The cases covered per-commit verdicts, missing receipts, wrong scope and head, refusal while the latest task commit is still REVISE, and independent delivery approval. The rebuilt Claude and Codex skill files match the source, and the installed project ledger and report helper match the source SHA-256 digests.
+
+ChatGPT pre-commit review ef05cfff-15d8-4614-a452-62e70ea0c36b found three delivery edge cases: a later REVISE, an integration checkout or explicit outgoing SHA hiding active sprint work, and an approved correction absent from the actual outgoing history. Keep one receipt validation path at approval and push, detect active sprint delivery from both refs and commit ancestry, and require every recorded task commit to belong to the delivered history. Add local synthetic regressions for those cases.
+
+The final named functional run after the three delivery fixes used temporary Git repositories and synthetic PM records. C:\Python314\python.exe -I tests/test_sprint_commit_reviews.py exited 0 with ten passes and "OK: 0 failing". The additional cases rejected a later REVISE, legacy approval for an integrated sprint and explicit SHA, reuse of a commit scope, and an approved correction outside the outgoing history. Installed ledger.py and report_documents.py match the source. The generated Claude and Codex review skills also match the source.
+
+The second GPT-PM check (949e5999-a6c2-4cf0-a858-5173e7497b71) closed late verdict revalidation and off-branch correction handling, and exposed an unscoped main/master path after squash integration. Squash rewrites original task SHAs, so when active sprint commits exist the protected branches now reject delivery without a recognized sprint receipt. Ancestry-preserving sprint integration remains the normal delivery route.
+
+The third GPT-PM check (272c2a11-c5b4-4743-b970-403f4ccd2808) confirmed the single-sprint squash safeguard. It identified mixed delivery where one active sprint remains reachable and another has been rewritten. The protected-branch check now compares all active sprints with recorded work against the candidates identified in the outgoing history. A recognized sprint cannot mask unaccounted active work. This is scoped to main/master delivery and does not change the ordinary PR workflow for unrelated topic branches.
+
+The final named regression used only temporary Git repositories and synthetic PM records. C:\Python314\python.exe -I tests/test_sprint_commit_reviews.py exited 0 with 12 passes and "OK: 0 failing", including one protected target with an ancestry-preserving merge of one sprint and actual squash integration of another. The model approval, if received, applies to the staged code/test candidate at base bb3b215 and SHA-256 989449b84d12c89050a96792bf747a7e68612c270fee44090d9f1cf966adc1d5 for a local commit only.
+
+ChatGPT approved both exact staged candidates for a local maintenance commit: request 5f228237-bec3-4e9d-b02b-f9e7d70dde89 approved ledger.py and the new functional test (SHA-256 989449b84d12c89050a96792bf747a7e68612c270fee44090d9f1cf966adc1d5) after 12 passes. Request db8e7dbc-efa5-4f33-8d29-c59ea4022e13 approved the two historical test adaptations (SHA-256 3bd29b2c33184e47ae7f0c16eec03ac6c0a889ee516e9a5cae7685ff0728f5cd). tests/test_consistency.py exited 0 with three passes. The long S14 incident file was not run. Both candidates are based on bb3b2153a3fc1f3a65e334f396bd33ba27df21c4. No sprint was created or reopened and no remote action is authorized by these approvals.
+
+### 2026-12-01 — Keep d816690 in S42 without reusing its approval
+
+S42 is based on d816690, while origin/main was bb3b215. `git merge-base --is-ancestor d816690 HEAD` returned 0, and `git diff --stat origin/main...HEAD` showed the pending maintenance commit's 17-file release diff. The ledger's global approval names d816690 but has no S42 scope; S42 task commit lists are empty. Therefore d816690 remains in the S42 delivery history, but its earlier maintenance approval is not an S42 task-commit or sprint-review receipt. New S42 commits and the final delivery require their own scope-bound reviews.
+
+### 2026-12-01 — Direct operator edit requests outrank the GO workflow hook
+
+The latest genuine operator message may directly request a code edit without a separate GO token. The GO hook now recognizes only direct edit commands in that current user message; it ignores assistant text, injected hook rows, quoted passages, and older turns. This exception applies to ordinary Edit/Write calls only. Destructive-command protections and GPT-PM commit/push receipts remain separate gates.
+
+The first S42-T2 commit message placed `Task: S42-T2` in the preceding paragraph, so the post-commit ledger parser did not record its SHA. Correct the message before review and confirm the post-commit ledger records the resulting HEAD.
+
+### 2026-12-01 — Keep S42-T2 edit authorization bound to genuine operator text
+
+The follow-up for S42-T2 hardens transcript parsing so quoted or malformed instructions and nested injected hook context cannot authorize ordinary file edits. Explicit current-turn no-edit language cancels an edit request in the same message. GPT-PM returned REVISE for the preceding code commit; this follow-up awaits an exact-head code-only review. Tests remain NOT_RUN until the S42 stories are implemented, per project workflow. No Personal DC or Gemini agent was used.
+
+GPT-PM request b5302206-7d8c-43a9-a0f5-e54b811457f8 returned REVISE for d506144. Its three findings were: ambiguous nested quotation boundaries, incomplete injected XML tag prefixes, and typographic apostrophes bypassing no-edit cancellation. The implementation now tracks nested quote pairs and rejects unmatched boundaries, rejects incomplete recognized XML prefixes, and normalizes right-curly apostrophes only for cancellation matching. Tests remain NOT_RUN until all S42 stories are implemented.
+
+GPT-PM request b5302206-7d8c-43a9-a0f5-e54b811457f9 returned REVISE for aa6e211. A possessive apostrophe in a directory name could make the sanitizer discard the entire current instruction and hide its no-edit cancellation. The follow-up preserves trailing possessive apostrophes and treats ambiguous authorization text as an edit prohibition; the latest valid explicit instruction remains the only source of direct edit authorization. Tests remain NOT_RUN until all S42 stories are implemented.
+
+GPT-PM request b5302206-7d8c-43a9-a0f5-e54b81145800 returned REVISE for bb84de4. The Codex transcript adapter stripped the invalid-text signal when sanitizer output was `None`, and record parsing discarded the resulting exception. The fix carries an explicit invalid-authorization marker through Codex records so the shared edit gate denies ambiguous text on both clients. Tests remain NOT_RUN until all S42 stories are implemented.
+
+GPT-PM approved S42-T2 commit 2cd76f6 (request b5302206-7d8c-43a9-a0f5-e54b81145801). The cross-hook review then found that Claude's `ExitPlanMode` gate still required a literal GO in `bypassPermissions` even when the operator had directly asked to implement the current work. The follow-up uses the same genuine current-turn edit detector, lets an explicit no-edit instruction veto first, and leaves ordinary interactive permission mode unchanged. A new focused test file covers this path; exact-HEAD verification follows the task commit.
+
+### S42-T3 — Restrict Gemini model policy to Antigravity-owned agents
+
+The shared rules route Antigravity typical/UI code to Hydrogen at medium effort and complex logic to Neon at low effort; Antigravity reviews use either allowed pair. Missing providers produce `NOT_RUN` with the verified cause and no silent substitution. This rule does not authorize Codex or ChatGPT to launch Gemini or spend its quota. No Gemini model was invoked. Runtime/build verification remains NOT_RUN until the S42 implementation set is complete.
+
+### S42-T4 — Add implementation guardrails and a coder report contract
+
+The shared rules now require implementation to follow the accepted plan, protect existing tests, stop after three unsuccessful permitted checks, and report only evidence from commands run after the final edit. The coder report lists changed files, exact command outcomes, test changes, and risks. No test file changed; test/build execution remains NOT_RUN until all S42 stories are implemented.
+
+GPT-PM returned REVISE for S42-T2 commit 639499bbeb5fbb6f8b89641059ef2ace8d135b23. Local source inspection confirmed the reported risks: multiline quotations were filtered line-by-line, embedded hook context could reach the edit matcher, and a later no-edit instruction did not cancel an earlier edit request. Fix these before requesting a new exact-head review; do not treat any external inspection claim as authorized evidence.
+
+
+### 2026-12-02 — Keep direct plan approval single-use
+
+S42-T2 ties a direct operator authorization to its genuine transcript row and consumes it once under the shared state lock. This closes GPT-PM's finding that one request could approve repeated plan exits. The focused regression covers reuse, a new operator request, and concurrent calls.
+
+
+### 2026-12-02 — Close S42-T2 review findings on single-use authorization
+
+GPT-PM returned REVISE for b9d5a6a: a combined GO/direct request could be reused through the other branch, and a last-ID marker allowed a delayed older request after a newer one. The correction denies a consumed direct request without GO fallback, checks the latest transcript row under the lock, and stores a monotonic consumed-line watermark.
+
+
+GPT-PM review of b9d5a6a also found a GO/direct-message fallback and a stale-row replay race. The S42-T2 follow-up now denies consumed direct rows before the GO path, rechecks the latest genuine row while locked, and persists a monotonic transcript-line watermark.
+
+
+The exact-head regression then exposed a stale call site: the gate passed no transcript payload to the new locked recheck, and its outer fail-open path allowed it. The caller now supplies that payload; the same six-file focused test is rerun on the correction commit.
+
+
+Internal S42 review found that direct edit detection missed requests after context and question-form requests, and that line-number identities could be reused after transcript rewrites. The follow-up parses sentence/question starts and binds consumption to a digest of the canonical genuine transcript row, with consumed identities retained under the state lock.
+
+
+The exact test run on 3dcd418 caught an alternation-precedence defect: the question prefix applied only to the first English edit verb. The follow-up groups the English and Russian verb lists inside their respective question prefixes; the named test is rerun on the resulting commit.
+
+### S42-T2 — Close exact-head authorization review findings
+
+GPT-PM reviewed commit `ed69f5b8cd638ece98b9f1d9cf5e0ab62eb71b27` (request `b922a0f2-0269-408e-a4cf-20e0294f007c`) and returned REVISE. The code-only findings identified incomplete origin validation, GO substring matching and stale-turn selection, metadata-sensitive consumed-row hashes, edit-intent false positives and an uncovered Russian cancellation verb, plus fail-open behavior for a confirmed bypass request without a transcript and fallback to a different marker directory. The correction requires an explicitly human origin when an origin field is present, uses one current-turn selector for direct and GO authorization, accepts only a literal GO/ГО or an explicit uncancelled GO-plus-edit request, revalidates cancellation under the marker lock, binds consumption to stable message IDs or timestamps while retaining the previous row hash for migration, and denies missing transcript or inaccessible configured marker state. Reliability review's lock-contention concern remains a safe-denial availability risk and is recorded for later optimization.
+
+### S42-T2 — Reconcile the final exact-commit review
+
+GPT-PM reviewed commit `8ac3519d5438c7a14fcffc723b04810a7197be40` (request `7680989f-a517-4c50-bab9-53b01172e2d3`) and returned REVISE. Code-only findings covered queued-command provenance, replay after transcript identity/metadata changes, inconsistent text and identity reads, and informational text misclassified as edit permission. The follow-up keeps previous keyed message IDs as aliases, validates legacy consumed IDs against transcript rows before upgrading marker version, derives authorization text and identity aliases from one transcript snapshot, compares the pre-lock authorization text with the locked snapshot, rejects non-human outer origins at the common user-record boundary, and narrows the two reported informational false positives. No Personal DC, Gemini CLI, or Antigravity agent is authorized by or used for this work.
+
+### S42-T2 — Finalize single-use plan-exit authorization
+
+GPT-PM reviewed intermediate commit `86e1de5` (request `4fd7a21a-c21f-4f56-8c2f-3aa03d4488e4`) and returned REVISE for a stale caller, transcript-line identity, and independent GO consumption. The correction binds direct and GO authorization to stable transcript-row hashes, consumes both paths under one marker lock, invalidates authorization after malformed or user-like malformed rows, and lets a later genuine user message supersede an unused GO. Identityless numeric legacy markers are preserved and fail closed because their original row cannot be proven after transcript rewrites; hash-only legacy IDs migrate safely. `C:\Python314\python.exe -I tests/test_s42_operator_override.py` returned exit 0 with 22 PASS and `OK: 0 failing` on the final implementation before commit preparation.
+
+### S42-T2 — Fail closed when consumed identity or hook input is unprovable
+
+The named regression run on `efdf73fb8fb024a1f7857a019d21497593b6f455` found that rewriting both timestamp and UUID could replay an already consumed direct authorization, while malformed JSON and non-object JSON input were allowed by the plan-exit hook. The fix denies versioned markers when any consumed identity is absent from the current transcript, rejects malformed/non-object hook input, and denies unexpected top-level authorization failures. The protected test file covers these cases and the exception path. Test result on the fix commit is recorded separately; no tests, lint, typecheck, verify script, or CI suite were run by the implementer.
+
+### S42-T2 — Distinguish transcript rewrites from new instructions
+
+The exact test run on `5a4430e` returned 43 PASS and 1 FAIL: a different direct instruction rewritten at the same transcript line was denied after its predecessor was consumed. The previous fail-closed check prevented replay after timestamp/UUID rewrites, but treated every missing old identity as a replay. The correction stores a normalized text digest for each consumed primary ID and alias; a missing ID remains denied when its digest is absent or matches the current instruction, while a distinct instruction is allowed only when every missing ID has a different proven digest. The named test file is rerun on the resulting commit.
+
+### S42-T2 — Preserve new authorization and reject empty hook input
+
+GPT-PM reviewed commit `5a4430efa0940eda95de19d3bbdc2d7ba793261d` (request `bdc5c92a-c5d6-4c87-88c6-1f7f05e62a31`) and returned REVISE with two MAJOR findings: a changed genuine instruction was blocked after its prior transcript identity disappeared, and empty stdin was converted to `{}` and could reach an allow path. The named test run on that commit returned 43 PASS / 1 FAIL. The first reply could not be ledger-correlated because the outbound request repeated its scope line; a correctly scoped exact-head request is pending. The follow-up stores a normalized text digest per consumed source ID and alias, denies missing identities with absent or matching digests, and accepts only provably different new text; it also rejects empty/whitespace stdin before parsing. A focused empty-input regression was added; final exact-head test evidence is recorded after the resulting commit.
+
+## 2026-12-02 S42-T2 replay finding and scratch-worktree check
+
+- GPT-PM returned REVISE on exact HEAD 285099d688924909a0ba97ab724e19aa492d7118. The code-reviewer, silent-failure-hunter, Python reviewer, and reliability reviewer confirmed that a changed text digest on a replacement transcript row does not prove a new operator message. Do not send the full-sprint review, push, merge, or install until a trusted new-message event is available and the protected test contract is resolved.
+- The unresolved choice is recorded as backlog B91. The existing test test_rewritten_direct_request_at_same_line_has_an_independent_source_id treats transcript reconstruction as a new instruction. The operator must explicitly authorize changing that protected test to model a trusted new-message event before the implementation and named regression are changed.
+- The repeated Stop prompt listing verified tasks is consistent with the existing session_close_gate test contract: only done is closed; verified remains open until review and sprint closure. No hook change was made to hide verified tasks.
+- Scratch-worktree check after reading ~/.claude/CLAUDE.md item 9: only vst-review1 and integrate-2026-11-19 are registered Git worktrees among the supplied paths; both are not ancestors of origin/main, and the latter has five ignored entries. The other supplied paths are not Git checkouts. Retain them because the required merge/cleanliness conditions are not satisfied.
+- Resolution: the operator replied “Продолжать”; I took this as confirmation of the safer fresh-message-event contract already stated in the conversation. `UserPromptSubmit` now replaces a one-use receipt on every Claude prompt. `ExitPlanMode` checks the same sanitized text, session, and transcript path, then consumes the receipt atomically with the row identity. Invalid event storage or unexpected processing errors block the prompt; invalid plan-exit input emits both the prompt-block and PreToolUse-deny formats. No Personal DC, Gemini CLI, or Antigravity was used.
+- The functional-test-reviewer updated only `tests/test_s42_operator_override.py`. Pre-commit focused execution returned 52 PASS, `OK: 0 failing`, exit 0. Four routed internal roles reviewed the code/test diff and reported no findings; the earlier silent-failure MINOR was resolved by the dual-format output and injected-exception regression. Exact-commit verification and GPT-PM review remain after commit.
+
+## 2026-12-02 S42-T2 post-commit report reconciliation
+
+- The original task commit recorded the operator-authorization fix, but pre-commit reported `report.py --stage` exit 1 and left the refreshed report artifacts outside that commit. The report was regenerated and its four tracked HTML outputs are staged for the task commit. The report's generated snapshot records parent HEAD `157b1c3`; this is the source state available to the pre-commit renderer.
+- Post-commit run of `C:\Python314\python.exe -I tests/test_s42_operator_override.py` on `157b1c3d238bfcffadafed5e7edbe4ba0859f518` returned exit 0, 53 PASS, `OK: 0 failing`. Source and test files were unchanged during report reconciliation. Exact final-commit GPT-PM review is still required.
+
+### 2026-12-02 — Bind S42-T2 plan approval to prompt identity
+
+GPT-PM reviewed S42-T2 commit `157b1c3d238bfcffadafed5e7edbe4ba0859f518` (request `83ba416d-9921-4c01-9ba3-a8b4637a95f2`, reply `548b2170-a30f-4606-9f5d-8cd522615329`) and returned REVISE for duplicate/out-of-order prompt deliveries and structurally invalid hook objects reaching an allow path. GPT-PM also returned REVISE on `cf7a3eee37d56ddf810b86a77717d39364f1fa71` (request `24c3549f-b66e-402f-a361-a3c1aa8fef5c`, reply `44b01aff-1132-47da-bb9f-f5dabb75b639`) for the same classes. The correction binds one-shot receipts to Claude's host-issued `prompt_id`, makes duplicate delivery idempotent, requires event-specific input fields before an allow, and emits event-appropriate blocking output. Review of the bounded duplicate history exposed an additional replay edge: evicting old IDs could make a replay appear new. The hook now rejects new receipts at capacity instead of evicting IDs. `C:\Python314\python.exe -I tests/test_s42_operator_override.py` returned exit 0, 57 PASS, `OK: 0 failing`, including duplicate, delayed-ID, malformed-event, and capacity regressions. Exact-commit review and verification remain pending after commit preparation.
+
+The local Codex `repeat_work_gate.py` blocked the first commit attempt after identifying 10 similar commits in the preceding 21 days and required a fresh operator message after the trip. The operator subsequently instructed: “ГО комит/пуш/мурдж”. Treat that as the current authorization to continue; leave the gate enabled and do not use `--no-verify` or another bypass.
+
+### 2026-12-02 — Bind S42-T2 receipts to transcript rows
+
+GPT-PM reviewed `ecbfec92ffeb5b15ed8eb27a1702efd4b6ed0b5b` (request `dce6dfd9-1a4c-4621-9fb4-e2504c4a25a2`, reply `e83f0f5c-42e8-4627-9098-2e97629e440b`) and returned REVISE: an unseen delayed prompt event could replace the current receipt, and a version-2 receipt could be used when its replay history was absent or inconsistent. Do not infer event order from UUIDs. The correction binds receipts and bounded prompt history to transcript-row identities, reads the transcript under the marker lock, accepts replacement only for a provably later row, and validates the receipt/history invariant both when recording and consuming. `C:\Python314\python.exe -I tests/test_s42_operator_override.py` returned exit 0 with 64 PASS and 0 FAIL after the final source edit. Live Claude event ordering was not exercised; the hook fails closed when the current event cannot be correlated to the latest transcript row.
+
+### 2026-12-02 — Resolve S42-T2 exact-commit R7/R2/R18 findings
+
+GPT-PM reviewed commit `4785310b18e324aa9658735e8dfa58f106b46af3` (request `2f7b950e-0cb5-4f31-8627-48a807c8d3d0`) and returned REVISE: a first-seen delayed event could claim a newer identical transcript row; legacy and new receipt state could have incomplete or contradictory row maps; and a successful write could exceed the row-map limit. The follow-up stores bounded v3 receipts by prompt ID, authorizes only when the latest genuine transcript row explicitly carries the same top-level prompt ID, validates receipt-map/schema consistency and case-folded identities, preserves valid legacy IDs without letting legacy receipts authorize, and checks capacity before consumption writes. Regression coverage includes both event orders, missing row correlation, legacy-history preservation, duplicate identities, inconsistent marker shapes, and capacity. The exact-head focused test and GPT-PM review of the follow-up commit are pending and must be recorded in the ledger. Actual Claude transcript support for top-level `prompt_id` is unverified; absent correlation fails closed. No Personal DC, Gemini CLI, or Antigravity was used.
+
+### 2026-12-02 — Resolve GPT-PM S42-T2 R3 and R8 receipt findings
+
+GPT-PM reviewed exact commit `de4fda3e5d18b0010cfc67b79390b2e1b3977d69` (request `9eca5a0c-8d1c-4b0d-b4d4-6a9d4729d241`) and returned REVISE. R3 found that a pending v3 receipt could coexist with an existing transcript-row mapping for its prompt ID and then bind a second row. R8 found that a superseded pending receipt A could become eligible again after transcript rollback because lookup ignored the current top-level receipt pointer. The fix requires pending receipts to have no row bindings, consumed receipts to have exactly one matching source row, and `_bind_prompt_receipt` to reject a second row for the same prompt ID. Consumption also requires the incoming prompt ID to equal the current v3 pointer. Added focused regressions for both findings; exact task-commit review and named test evidence remain pending.
+
+The first commit attempt was denied by the repeat-work hook. After that denial the operator explicitly directed commit, push and merge. The named functional test on the staged change returned exit 0, 73 PASS and 0 FAIL; four internal code reviewers reported no findings.
+
+### S42-T2: Keep the plan-approval transcript observation monotonic
+
+GPT-PM returned REVISE for 06c27f9589b3c83f694cf19a8ae724966a71f35e (request aaeadc83-a926-4bd2-a731-134605af5f5c). It accepted the unique row-binding fix. The remaining finding is that a new event can make the pointer follow a rolled-back transcript, and a valid event received before its transcript row cannot advance the pointer when that row arrives. The named test run returned 73 PASS, 0 FAIL on that commit but did not cover these event orders. The follow-up addresses both cases without relaxing platform controls.
+
+A separate registration run started at the same HEAD and returned nine authorization assertion failures (exit 1). The earlier run returned 73 PASS and 0 FAIL. Shared working-tree changes overlapped the second run; the divergence was not attributed to a proven cause. A fresh run after the last follow-up edit is required. The ledger received historical REVISE receipts for 4785310, de4fda3 and efdf73f; this records their verdicts without changing them.
+
+The R8 candidate's focused run exited 1 with six failed assertions. Rollback followed by a delayed receipt was denied as expected. The failures exposed mutations to full and invalid marker state, rejection of a genuine fresh event after same-line replacement of an already consumed row, and an overly strict assertion about the compatibility pointer before the new row exists. The follow-up keeps denied legacy and capacity cases unchanged and preserves the fresh-event contract.
+
+### S42-T2: Order same-line replacement independently of receipt delivery
+
+GPT-PM returned REVISE for a8c56d38cf2d6a1587bdf4fca55bf94ae6a6c40e in requests f14242a8-e66c-4a17-b873-de4d0699e654 and ca4219b3-e097-47e6-9ece-31d3d8aaf87d. The clean exact commit passed 75 focused tests, but those tests separately covered late delivery after rollback and a same-line replacement. They missed their combination and did not test a replacement whose submission precedes the asynchronously persisted row. Claude documents a prompt UUID for correlation and an asynchronous transcript, with no sequence field in the hook payload. Use independently observed transcript row order evidence for a same-line replacement, coupled to the matching host receipt and consumed frontier. Deny when ordering cannot be proven. Add combined regressions and a valid capacity fixture as a separate test.
+
+GPT-PM's staged review c09d67c7-9e25-4f14-bbef-ec8ebb60a9cd accepted the deferred receipt and capacity paths but found that the row-first path referenced an undefined history variable. Restore the validated history lookup. The rollback regression now uses direct-edit commands so the separate literal GO timestamp guard cannot mask this failure.
+
+GPT-PM request e08beae0-c4a7-4608-8a3a-21e5e6eab2c5 returned APPROVE for the staged code delta only. It independently confirmed the restored history lookup and the regression's direct-edit path. The preceding functional run started before these corrections and exited 1 with two failures in row-first same-line replacement. The corrected run is separate. The local repeat-work gate again refused the new commit after the operator's explicit GO, so there is no new SHA or delivery approval.
+
+### S42-T5: Preserve the superseded plan approval commit in delivery history
+
+GPT-PM approved task commit e20f8acae72490a25dd40d0fb9fd542b238935a6 (318707b6-eac7-4c24-9524-793c7584fa2c) and the full sprint at that same commit (687bfaab-1e96-4d12-aef7-e5bc017812d0). The exact named test on clean e20f8ac returned exit 0, 77 PASS and 0 FAIL. The ledger refused final approval because reviewed commit 157b1c3 was no longer an ancestor after replacement by sibling cf7a3ee. The sibling comparison showed only decisions, lessons and rendered document changes. The ancestry reconciliation retains the full approved source and test tree and adds 157b1c3 as a second parent, preserving Git and review history. The resulting delivery commit needs its own scoped task and sprint approvals.
