@@ -154,6 +154,11 @@ def test_malformed_json_on_bypass_plan_exit_is_denied():
     assert _call_hook_raw(PLAN_GATE, raw_input, box, _env(box)) == "deny"
 
 
+def test_empty_stdin_on_plan_exit_is_denied():
+    box = _sandbox("plan_empty_stdin")
+    assert _call_hook_raw(PLAN_GATE, "", box, _env(box)) == "deny"
+
+
 def test_non_object_json_on_bypass_plan_exit_is_denied():
     box = _sandbox("plan_non_object_json_input")
     assert _call_hook_raw(PLAN_GATE, "[]", box, _env(box)) == "deny"

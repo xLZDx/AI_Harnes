@@ -340,11 +340,12 @@ def deny(reason: str) -> None:
 
 
 def main():
-    if os.environ.get("CLAUDE_PLAN_APPROVAL_GATE", "").lower() == "off":
-        allow()
-
+    raw_input = sys.stdin.read()
+    if not raw_input.strip():
+        deny("The plan-exit hook input is empty; plan exit is denied.")
+        return
     try:
-        data = json.loads(sys.stdin.read() or "{}")
+        data = json.loads(raw_input)
     except ValueError:
         deny("The plan-exit hook input is malformed; plan exit is denied.")
         return
@@ -352,6 +353,9 @@ def main():
     if not isinstance(data, dict):
         deny("The plan-exit hook input must be a JSON object; plan exit is denied.")
         return
+
+    if os.environ.get("CLAUDE_PLAN_APPROVAL_GATE", "").lower() == "off":
+        allow()
 
     if data.get("tool_name", "ExitPlanMode") != "ExitPlanMode":  # Codex has no ExitPlanMode; never registered there
         allow()
