@@ -56,7 +56,7 @@ def _pre_tool_use(payload: Any) -> dict[str, Any]:
     command = args.get("CommandLine")
     cwd = payload.get("cwd")
     if (not isinstance(command, str) or not command.strip() or "\x00" in command
-            or not isinstance(cwd, str) or not cwd.strip() or not Path(cwd).is_absolute()):
+            or not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir()):
         return _tool_denial(MALFORMED_COMMAND)
 
     # Antigravity does not supply the host tools' session or agent role. Only
@@ -103,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
 
     event = args[0]
     try:
-        payload = json.load(sys.stdin)
+        payload = json.load(sys.stdin.buffer)
         result = adapt(event, payload)
     except Exception:
         # Return the host-native blocking response; never fail open on bad JSON

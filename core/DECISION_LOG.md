@@ -1137,3 +1137,7 @@ The deployment evidence review confirmed byte-for-byte SHA-256 parity for all 21
 ### Add a project-local Antigravity bundle
 
 The operator requested rules, skills and a hook adapter for Antigravity without running Antigravity or Gemini. Generate this bundle from the shared rules and skills and provide an explicit workspace export that refuses to replace an existing `.agents` directory. Adapt the documented shell-command and model-invocation events to the shared command checks and model allowlist without treating Antigravity metadata as Claude or Codex transcript evidence. Repository Git hooks retain the authoritative delivery check. The initial adapter does not port client-specific plan approval or agent lifecycle hooks.
+
+The committed code review found that an interrupted copy could leave an incomplete .agents directory and block retries. Stage the full tree on the same volume, then publish it only once complete. Keep the destination exclusive, including on POSIX where rename can replace an empty directory.
+
+GPT-PM request c80792e1-e503-4ffe-a78c-5e479bd76e8f returned REVISE for the first commit: force UTF-8 in the generated command and reject nonexistent working directories before delegating. Decode JSON from raw bytes so Windows default text encodings cannot silently change a repository path.

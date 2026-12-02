@@ -20,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -499,6 +500,8 @@ def copytree(src: Path, dst: Path) -> None:
 def emit_antigravity(target: Path, core: str, python: str) -> None:
     """Create a new project-local .agents tree. Never replace workspace settings."""
     agents = target / ".agents"
+    if agents.exists() or agents.is_symlink():
+        raise FileExistsError(f"Antigravity workspace already exists: {agents}")
     runtime = agents / "harness-hooks"
     script = posix(runtime / "antigravity_adapter.py")
     interpreter = python if Path(python).is_absolute() else shutil.which(python)
@@ -513,21 +516,32 @@ def emit_antigravity(target: Path, core: str, python: str) -> None:
         raise ValueError("Antigravity truncates rule files over 24,000 bytes")
 
     def handler(event: str) -> dict:
-        args = [interpreter, "-I", script, event]
+        args = [interpreter, "-I", "-X", "utf8", script, event]
         return {"type": "command", "command": cmdline(args) if os.name == "nt" else shlex.join(args),
                 "timeout": 45}
 
     config = {"harness-v2": {"PreToolUse": [{"matcher": "^run_command$", "hooks": [handler("PreToolUse")]}],
                              "PreInvocation": [handler("PreInvocation")]}}
-    agents.mkdir()  # Exclusive creation protects existing .agents trees, including links.
-    (agents / "rules").mkdir()
-    (agents / "rules" / "harness.md").write_text(rule, encoding="utf-8", newline="\n")
-    shutil.copytree(SRC / "skills", agents / "skills")
-    runtime.mkdir()
-    for name in ("antigravity_adapter.py", "_agentio.py", "rules_gate.py"):
-        shutil.copy2(SRC / "hooks" / name, runtime / name)
-    # Publish the hook config only after its dependencies are present.
-    _write_atomic(agents / "hooks.json", json.dumps(config, indent=2) + "\n")
+    with tempfile.TemporaryDirectory(prefix=".harness-antigravity-", dir=target) as temp:
+        staged = Path(temp) / ".agents"
+        (staged / "rules").mkdir(parents=True)
+        (staged / "rules" / "harness.md").write_text(rule, encoding="utf-8", newline="\n")
+        shutil.copytree(SRC / "skills", staged / "skills")
+        (staged / runtime.name).mkdir()
+        for name in ("antigravity_adapter.py", "_agentio.py", "rules_gate.py"):
+            shutil.copy2(SRC / "hooks" / name, staged / runtime.name / name)
+        _write_atomic(staged / "hooks.json", json.dumps(config, indent=2) + "\n")
+        if os.name == "nt":
+            # Windows rename refuses any existing destination, including empty directories.
+            staged.rename(agents)
+        else:
+            # POSIX rename can replace an empty directory. Reserve our destination first.
+            agents.mkdir()
+            try:
+                staged.replace(agents)
+            except OSError:
+                agents.rmdir()  # Remove only our empty reservation, never a configured tree.
+                raise
 
 
 def build(python: str = "") -> int:
