@@ -157,6 +157,68 @@ def _text_of(content) -> str:
 _AUTOMATED_STATUS_TEXT_RE = re.compile(r"^tools?\s+loaded\.?$", re.I)
 
 
+def _untrusted_origin(source: dict) -> bool:
+    """Reject explicitly supplied origins unless they identify a human operator."""
+    if not isinstance(source, dict) or "origin" not in source:
+        return False  # Older transcripts omit origin entirely.
+    origin = source["origin"]
+    if isinstance(origin, dict):
+        kind = origin.get("kind")
+    elif isinstance(origin, str):
+        kind = origin
+    else:
+        return True
+    return not isinstance(kind, str) or kind.casefold() not in ("human", "user")
+
+
+def _transcript_row_ids(obj: dict, timestamp: str | None) -> tuple[str | None, str | None]:
+    """Return a metadata-stable consumption ID and the prior full-row hash for migration."""
+    sources = [obj]
+    message = obj.get("message")
+    payload = obj.get("payload")
+    if isinstance(message, dict):
+        sources.append(message)
+    if isinstance(payload, dict):
+        sources.append(payload)
+        nested_message = payload.get("message")
+        if isinstance(nested_message, dict):
+            sources.append(nested_message)
+
+    message_identity = None
+    for key in ("uuid", "message_id", "messageId"):
+        values = {
+            value.strip()
+            for source in sources
+            if isinstance(source, dict)
+            and isinstance(value := source.get(key), str)
+            and value.strip()
+        }
+        if values:
+            if len(values) != 1:
+                return None, None
+            message_identity = {"version": 1, "identity_key": key, "identity_value": next(iter(values))}
+            break
+    identity = message_identity or (
+        {"version": 1, "timestamp": timestamp} if isinstance(timestamp, str) and timestamp.strip() else None
+    )
+    if identity is None:
+        return None, None
+
+    try:
+        stable_id = hashlib.sha256(json.dumps(
+            identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")).hexdigest()
+    except (TypeError, ValueError, UnicodeError, RecursionError):
+        stable_id = None
+    try:
+        legacy_id = hashlib.sha256(json.dumps(
+            obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")).hexdigest()
+    except (TypeError, ValueError, UnicodeError, RecursionError):
+        legacy_id = None
+    return stable_id, legacy_id
+
+
 def _claude_records(obj: dict):
     t = obj.get("type")
     if t == "attachment":
@@ -199,8 +261,7 @@ def _claude_records(obj: dict):
             yield {"kind": "user_boundary", "text": ""}
     if obj.get("isCompactSummary") or obj.get("isMeta") or obj.get("isSidechain"):
         return
-    origin = obj.get("origin")
-    if isinstance(origin, dict) and origin.get("kind") not in (None, "human"):
+    if _untrusted_origin(obj):
         return
     if isinstance(content, str):
         yield {"kind": t, "text": content, "whole_user": t == "user"}
@@ -242,16 +303,8 @@ def _codex_records(obj: dict):
             yield {"kind": "user_boundary", "text": ""}
         if any(source.get(flag) for source in (obj, p) for flag in ("isCompactSummary", "isMeta", "isSidechain")):
             return
-        for source in (obj, p):
-            if "origin" not in source:
-                continue
-            origin = source["origin"]
-            if isinstance(origin, dict):
-                kind = origin.get("kind")
-                if kind not in (None, "human", "user"):
-                    return
-            elif origin is not None and str(origin).casefold() not in ("human", "user"):
-                return
+        if any(_untrusted_origin(source) for source in (obj, p)):
+            return
         valid_user = role == "user" and isinstance(p.get("content"), list) and all(
             isinstance(b, dict) and b.get("type") == "input_text" and isinstance(b.get("text"), str)
             for b in p["content"]
@@ -314,23 +367,8 @@ def records(transcript_path) -> list[dict]:
                 untrusted_origin = any(
                     source.get(flag) for source in (obj, payload) if isinstance(source, dict)
                     for flag in ("isCompactSummary", "isMeta", "isSidechain")
-                )
-                for source in (obj, payload):
-                    if not isinstance(source, dict) or "origin" not in source:
-                        continue
-                    origin = source.get("origin")
-                    if isinstance(origin, dict) and origin.get("kind") not in (None, "human", "user"):
-                        untrusted_origin = True
-                    elif origin is not None and not isinstance(origin, dict) \
-                            and str(origin).casefold() not in ("human", "user"):
-                        untrusted_origin = True
+                ) or any(_untrusted_origin(source) for source in (obj, payload))
                 try:
-                    try:
-                        source_id = hashlib.sha256(json.dumps(
-                            obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-                        ).encode("utf-8")).hexdigest()
-                    except (TypeError, ValueError, UnicodeError, RecursionError):
-                        source_id = None
                     row_records = (_codex_records(obj) if obj.get("type") == "response_item"
                                    else _claude_records(obj))
                     emitted_user = False
@@ -341,8 +379,11 @@ def records(transcript_path) -> list[dict]:
                             out.append(record)
                         elif record.get("kind") == "user" and record.get("whole_user"):
                             emitted_user = True
-                            if source_id:
-                                out.append({**record, "source_id": source_id, "source_line": source_line,
+                            source_id, legacy_source_id = _transcript_row_ids(obj, source_timestamp)
+                            if source_id and legacy_source_id:
+                                out.append({**record, "source_id": source_id,
+                                            "legacy_source_id": legacy_source_id,
+                                            "source_line": source_line,
                                             "source_timestamp": source_timestamp})
                             else:
                                 out.append({**record, "authorization_invalid": True})
@@ -382,7 +423,7 @@ _INJECTED_XML_PREFIX_RE = re.compile(
 )
 _AGENTS_CONTEXT_RE = re.compile(r"^\s*#\s*AGENTS\.md instructions\b.*\Z", re.I | re.M | re.S)
 _EDIT_VERBS_EN = r"fix|update|change|edit|add|implement|modify|write|create|configure"
-_EDIT_VERBS_RU = r"редактир\w*|меня\w*|прав\w*|поправ\w*|измен\w*|добав\w*|внос\w*|исправ\w*|реализ\w*|пиш\w*|напиш\w*|созда\w*|настрой\w*|настраива\w*|обнов\w*"
+_EDIT_VERBS_RU = r"редактир\w*|меня\w*|прав\w*|поправ\w*|измен\w*|добав\w*|внос\w*|исправ\w*|реализ\w*|пиш\w*|напиш\w*|созда\w*|настрой\w*|настраива\w*|обнов\w*|конфигур\w*"
 _DIRECT_EDIT_VERBS_RU = (
     r"редактируй|редактируйте|меняй|меняйте|правь|правьте|поправь|поправьте|"
     r"изменяй|изменяйте|измени|измените|добавляй|добавляйте|добавь|добавьте|"
@@ -402,9 +443,17 @@ _DIRECT_EDIT_RE = re.compile(
     r"(?!\s+(?:is|was|means|refers\s+to|describes|names|labels|is\s+called)\b)",
     re.I,
 )
+_DESCRIPTIVE_EDIT_RE = re.compile(
+    rf"^(?:{_EDIT_VERBS_EN})\s+(?:[\w'-]+\s+){{1,6}}(?:is|are|was|were|means|refers\s+to|describes|names|labels)\b",
+    re.I,
+)
 _QUESTION_EDIT_RE = re.compile(
     rf"^(?:(?:can|could|would)\s+you\s+(?:please\s+)?(?:{_EDIT_VERBS_EN})|"
     rf"(?:можешь|можете|могли\s+бы)\s+(?:пожалуйста\s+)?(?:{_QUESTION_EDIT_VERBS_RU}))\b",
+    re.I,
+)
+_INFORMATIONAL_EDIT_QUESTION_RE = re.compile(
+    r"^(?:can|could|would)\s+you\s+(?:please\s+)?(?:update|change)\s+me\b",
     re.I,
 )
 _EDIT_CANCELLATION_RE = re.compile(
@@ -419,7 +468,7 @@ _EDIT_CANCELLATION_RE = re.compile(
     r"\bno\s+(?:new\s+)?files?\s+(?:(?:should|may|must)\s+not\s+be\s+|(?:should|may|must)\s+be\s+)(?:created|written|changed|updated|modified)\b|"
     r"\b(?:code|files?)\s+(?:should|may|must)\s+not\s+be\s+(?:edited|changed|modified|written|updated)\b|"
     r"\b(?:review|read)[ -]only\b|\b(?:only|just)\s+(?:review|read|inspect)\b|"
-    rf"\bне\s+(?:надо|нужно)\s+(?:{_EDIT_VERBS_RU}|редактировать|менять|править|изменять|добавлять|вносить|исправлять|реализовывать|писать|создавать|настраивать|обновлять)\b|"
+    rf"\bне\s+(?:надо|нужно)\s+(?:{_EDIT_VERBS_RU}|редактировать|менять|править|изменять|добавлять|вносить|исправлять|реализовывать|писать|создавать|настраивать|обновлять|конфигурировать)\b|"
     rf"\bне\s+(?:хочу|буду|стану)\s+(?:{_EDIT_VERBS_RU})\b|"
     rf"\bне\s+(?:(?:{_EDIT_VERBS_RU})|трогай|трогать)\b|"
     r"\bничего\s+не\s+(?:меняй|редактируй|правь|создавай|настраивай|трогай)\b|"
@@ -563,7 +612,7 @@ def _current_operator_instruction(data: dict) -> tuple[str | None, bool, str | N
             source_timestamp = record.get("source_timestamp")
             continue
         candidate = str(record.get("text") or "").strip()
-        if not candidate or candidate.startswith("Stop hook feedback:") or _AUTOMATED_STATUS_TEXT_RE.match(candidate):
+        if not candidate or _is_automated_operator_text(candidate):
             continue
         sanitized = _operator_instruction_text(candidate)
         if sanitized is None:
@@ -581,6 +630,27 @@ def _current_operator_instruction(data: dict) -> tuple[str | None, bool, str | N
             source_line = record.get("source_line")
             source_timestamp = record.get("source_timestamp")
     return text, invalid, source_id, source_line, source_timestamp
+
+
+def _is_automated_operator_text(text: str) -> bool:
+    candidate = text.strip()
+    return (candidate.casefold().startswith("stop hook feedback:")
+            or bool(_AUTOMATED_STATUS_TEXT_RE.fullmatch(candidate)))
+
+
+def operator_message_ids(data: dict) -> list[str]:
+    """Return stable and legacy identities for the current operator message, if available."""
+    _, invalid, source_id, _, _ = _current_operator_instruction(data)
+    if invalid or not source_id:
+        return []
+    ids = [source_id]
+    for record in current_turn(data.get("transcript_path") or ""):
+        if record.get("source_id") == source_id:
+            legacy_id = record.get("legacy_source_id")
+            if isinstance(legacy_id, str) and legacy_id not in ids:
+                ids.append(legacy_id)
+            break
+    return ids
 
 
 def current_operator_text(data: dict) -> str | None:
@@ -635,6 +705,8 @@ def _contains_direct_edit_request(text: str) -> bool:
         visible = line.strip()
         visible = re.sub(r"^[\\*_#-]+\s*", "", visible)
         for sentence in re.split(r"(?<=[.!?;])\s+", visible):
+            if _DESCRIPTIVE_EDIT_RE.match(sentence) or _INFORMATIONAL_EDIT_QUESTION_RE.match(sentence):
+                continue
             if _DIRECT_EDIT_RE.match(sentence) or _QUESTION_EDIT_RE.match(sentence):
                 return True
     return False

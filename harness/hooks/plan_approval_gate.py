@@ -15,8 +15,8 @@ report_gate) matches only Bash|PowerShell.
 What this hook does: when permission_mode is bypassPermissions (the one mode where the dialog is
 provably not shown), ExitPlanMode is denied unless the current genuine operator message directly
 requests implementation of the proposed work and has not already authorized an exit, or a genuine
-operator-typed message containing a literal GO or ГО has arrived since the last time this same check
-consumed one. "Genuine" reuses _report_common's own definition -- a real user-typed row, not a
+operator-typed message containing only the literal GO or ГО has arrived since the last time this
+same check consumed one. "Genuine" reuses _report_common's own definition -- a real user-typed row, not a
 tool_result, not hook feedback, not a sidechain/subagent message, not a compaction boundary. Direct
 requests and GO share one consumed-row identity list under the marker lock; GO also advances a
 timestamp cursor. A single old authorization cannot silently reauthorize a later plan exit.
@@ -30,11 +30,11 @@ fixes the specific mechanism that failed (a UI-consent channel silently defeated
 mode), not a general "was there ever a GO" audit, which is a much larger, separate question the
 operator did not ask for here.
 
-Missing or unrecognized hook input and a missing transcript path remain fail-open so this hook
-does not break sessions outside its proven target. Once bypassPermissions and a transcript are
-present, authorization, marker-read, or marker-write failures deny plan exit. This hook can only
-ever make plan-exit *stricter* than default Claude Code behavior; it can never grant a permission
-the harness itself would not have granted.
+Missing or unrecognized hook input and permission modes other than bypassPermissions remain
+fail-open so this hook does not break sessions outside its proven target. Once bypassPermissions is
+confirmed, a missing transcript path and authorization, marker-read, or marker-write failures deny
+plan exit. This hook can only ever make plan-exit *stricter* than default Claude Code behavior; it
+can never grant a permission the harness itself would not have granted.
 
 Kill switch: CLAUDE_PLAN_APPROVAL_GATE=off (session/process-level, set before this Claude Code
 process starts -- same convention as every other kill switch in this hook set).
@@ -56,18 +56,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _agentio as agentio  # noqa: E402
 
-GO_RE = re.compile(r"\bGO\b|\bГО\b", re.IGNORECASE)
+GO_RE = re.compile(r"^(?:GO|ГО)[.!?]?$", re.IGNORECASE)
 
 
 def state_dir() -> Path:
     override = os.environ.get("CLAUDE_HOOK_STATE_DIR")
     if override:
-        try:
-            target = Path(override) / "claude_plan_approval"
-            target.mkdir(parents=True, exist_ok=True)
-            return target
-        except OSError:
-            pass
+        target = Path(override) / "claude_plan_approval"
+        target.mkdir(parents=True, exist_ok=True)
+        return target
     return agentio.state_dir("plan_approval")
 
 
@@ -87,9 +84,19 @@ def _read_marker(path: Path) -> dict:
     return value
 
 
-def _next_consumed_ids(value: dict, source_id: str) -> list[str] | None:
+def _next_consumed_ids(value: dict, source_ids: list[str]) -> tuple[list[str], list[str]] | None:
+    if (not isinstance(source_ids, list) or not source_ids
+            or any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item, re.I)
+                   for item in source_ids)):
+        return None
+    requested = {item.casefold() for item in source_ids}
     consumed_ids = value.get("operator_message_ids", [])
     if not isinstance(consumed_ids, list) or any(not isinstance(item, str) for item in consumed_ids):
+        return None
+    legacy_consumed_ids = value.get("operator_message_legacy_ids", [])
+    if (not isinstance(legacy_consumed_ids, list)
+            or any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item, re.I)
+                   for item in legacy_consumed_ids)):
         return None
     if value.get("operator_message_line") is not None:
         # A line-only marker has no content identity, so transcript rewrites cannot be
@@ -104,15 +111,17 @@ def _next_consumed_ids(value: dict, source_id: str) -> list[str] | None:
             return None
         elif re.fullmatch(r"[0-9a-f]{64}", legacy_id, re.I):
             legacy_id = legacy_id.casefold()
-            if legacy_id.casefold() == source_id.casefold():
+            if legacy_id.casefold() in requested:
                 return None
             if not any(item.casefold() == legacy_id for item in consumed_ids):
                 consumed_ids.append(legacy_id)
         else:
             return None
-    if any(item.casefold() == source_id.casefold() for item in consumed_ids):
+    if any(item.casefold() in requested for item in (*consumed_ids, *legacy_consumed_ids)):
         return None
-    return [*consumed_ids, source_id]
+    existing = {item.casefold() for item in legacy_consumed_ids}
+    return ([*consumed_ids, source_ids[0]],
+            [*legacy_consumed_ids, *(item for item in source_ids[1:] if item.casefold() not in existing)])
 
 
 def consume_operator_go(path: Path | None, transcript_path: str,
@@ -132,10 +141,13 @@ def consume_operator_go(path: Path | None, transcript_path: str,
             if current_hit != expected_hit:
                 return False
             source_id, timestamp, _ = current_hit
-            consumed_ids = _next_consumed_ids(value, source_id)
-            if consumed_ids is None:
+            source_ids = agentio.operator_message_ids({"transcript_path": transcript_path})
+            if not source_ids or source_ids[0] != source_id:
                 return False
-            value["operator_message_ids"] = consumed_ids
+            next_ids = _next_consumed_ids(value, source_ids)
+            if next_ids is None:
+                return False
+            value["operator_message_ids"], value["operator_message_legacy_ids"] = next_ids
             value["timestamp"] = timestamp
             value.pop("operator_message_line", None)
             value.pop("operator_message_id", None)
@@ -167,11 +179,14 @@ def consume_operator_message(path: Path | None, source_id: str | None, data: dic
                 if not isinstance(last_go, str) or not last_go or not source_timestamp \
                         or source_timestamp <= last_go:
                     return False
-            consumed_ids = _next_consumed_ids(value, source_id)
-            if consumed_ids is None:
+            source_ids = agentio.operator_message_ids(data)
+            if not source_ids or source_ids[0] != current_id:
                 return False
-            value["operator_message_ids"] = consumed_ids
-            if GO_RE.search(current_text):
+            next_ids = _next_consumed_ids(value, source_ids)
+            if next_ids is None:
+                return False
+            value["operator_message_ids"], value["operator_message_legacy_ids"] = next_ids
+            if _is_explicit_go(current_text):
                 if not source_timestamp:
                     return False
                 if last_go is None or source_timestamp > last_go:
@@ -184,32 +199,27 @@ def consume_operator_message(path: Path | None, source_id: str | None, data: dic
         return False
 
 
+def _is_explicit_go(text: str) -> bool:
+    candidate = text.strip()
+    if GO_RE.fullmatch(candidate):
+        return True
+    if (re.match(r"^(?:GO|ГО)[.!?](?:\s+|\r?\n)", candidate, re.IGNORECASE)
+            and not agentio._has_edit_cancellation(candidate)
+            and agentio._contains_direct_edit_request(candidate)):
+        return True
+    return False
+
+
 def latest_genuine_go(transcript_path: str, after: str | None) -> tuple[str, str, int] | None:
-    """Identity, timestamp and line of the latest genuine GO row after `after`, else None."""
-    best: tuple[str, str, int] | None = None
-    for row in agentio.records(transcript_path):
-        if row.get("authorization_invalid"):
-            best = None
-            continue
-        if row.get("kind") != "user" or not row.get("whole_user"):
-            continue
-        # A newer genuine operator row supersedes an older unconsumed GO.
-        best = None
-        source_id = row.get("source_id")
-        source_line = row.get("source_line")
-        timestamp = row.get("source_timestamp")
-        if not isinstance(source_id, str) or not isinstance(source_line, int) or not isinstance(timestamp, str):
-            continue
-        if after and timestamp <= after:
-            continue
-        text = agentio._operator_instruction_text(row.get("text") or "")
-        if text is None:
-            continue
-        if text and GO_RE.search(text):
-            candidate = (source_id, timestamp, source_line)
-            if best is None or (timestamp, source_line) > (best[1], best[2]):
-                best = candidate
-    return best
+    """Identity, timestamp and line of the current genuine literal GO/ГО, else None."""
+    text, invalid, source_id, source_line, timestamp = agentio._current_operator_instruction(
+        {"transcript_path": transcript_path}
+    )
+    if (invalid or not text or not isinstance(source_id, str) or not isinstance(source_line, int)
+            or not isinstance(timestamp, str) or not timestamp or (after and timestamp <= after)
+            or agentio._has_edit_cancellation(text) or not _is_explicit_go(text)):
+        return None
+    return source_id, timestamp, source_line
 
 
 REASON = (
@@ -262,7 +272,7 @@ def main():
 
     transcript_path = data.get("transcript_path")
     if not transcript_path:
-        allow()
+        deny("The current operator transcript is unavailable; plan exit is denied.")
         return
 
     try:
