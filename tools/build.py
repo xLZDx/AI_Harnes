@@ -1,6 +1,7 @@
-"""Build the harness for Claude Code and Codex from one source (harness/).
+"""Build the harness for Claude Code, Codex and Antigravity from one source (harness/).
 
-  python tools/build.py                      -> out/claude/ and out/codex/ (nothing installed)
+  python tools/build.py                      -> out/claude/, out/codex/ and out/antigravity/ (nothing installed)
+  python tools/build.py --antigravity-project D -> create D/.agents for Antigravity
   python tools/build.py --codex-project D --backup B
                                              -> D/.codex/agents/*.toml from D/.claude/agents/*.md;
                                                 replaced and stale TOML files go to B/<project>/
@@ -14,6 +15,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -475,6 +477,8 @@ def emit_hooks(manifest: dict, client_dir: Path, client: str, home_dir: Path, py
     hooks_out = client_dir / "hooks"
     hooks_out.mkdir(parents=True, exist_ok=True)
     for f in sorted((SRC / "hooks").glob("*.py")):
+        if f.name == "antigravity_adapter.py":
+            continue
         shutil.copy2(f, hooks_out / f.name)
     (hooks_out / "codex_policy.json").write_text(json.dumps({"model": CODEX_MODEL, "effort": CODEX_EFFORT}) + "\n",
                                                  encoding="utf-8", newline="\n")
@@ -490,6 +494,40 @@ def copytree(src: Path, dst: Path) -> None:
     if dst.exists():
         shutil.rmtree(dst, onexc=_rm_readonly)
     shutil.copytree(src, dst)
+
+
+def emit_antigravity(target: Path, core: str, python: str) -> None:
+    """Create a new project-local .agents tree. Never replace workspace settings."""
+    agents = target / ".agents"
+    runtime = agents / "harness-hooks"
+    script = posix(runtime / "antigravity_adapter.py")
+    interpreter = python if Path(python).is_absolute() else shutil.which(python)
+    if not interpreter:
+        raise ValueError(f"Antigravity hook interpreter is not on PATH: {python}")
+    interpreter = posix(interpreter)
+    if os.name == "nt" and any(re.search(r'[\x00-\x1f"%!?*^&|<>;$`]', p)
+                               for p in (interpreter, script)):
+        raise ValueError("Antigravity hook paths contain Windows shell metacharacters")
+    rule = '---\ntrigger: always_on\ndescription: "Harness project workflow and model policy"\n---\n\n' + core
+    if len(rule.encode("utf-8")) > 24000:
+        raise ValueError("Antigravity truncates rule files over 24,000 bytes")
+
+    def handler(event: str) -> dict:
+        args = [interpreter, "-I", script, event]
+        return {"type": "command", "command": cmdline(args) if os.name == "nt" else shlex.join(args),
+                "timeout": 45}
+
+    config = {"harness-v2": {"PreToolUse": [{"matcher": "^run_command$", "hooks": [handler("PreToolUse")]}],
+                             "PreInvocation": [handler("PreInvocation")]}}
+    agents.mkdir()  # Exclusive creation protects existing .agents trees, including links.
+    (agents / "rules").mkdir()
+    (agents / "rules" / "harness.md").write_text(rule, encoding="utf-8", newline="\n")
+    shutil.copytree(SRC / "skills", agents / "skills")
+    runtime.mkdir()
+    for name in ("antigravity_adapter.py", "_agentio.py", "rules_gate.py"):
+        shutil.copy2(SRC / "hooks" / name, runtime / name)
+    # Publish the hook config only after its dependencies are present.
+    _write_atomic(agents / "hooks.json", json.dumps(config, indent=2) + "\n")
 
 
 def build(python: str = "") -> int:
@@ -526,8 +564,16 @@ def build(python: str = "") -> int:
     home = Path.home()
     emit_hooks(manifest, c, "claude", home / ".claude", python)
     emit_hooks(manifest, x, "codex", home / ".codex", python)
+    a = OUT / "antigravity"
+    if a.resolve() != a:
+        raise ValueError(f"Antigravity build output must not be redirected: {a}")
+    if a.exists():
+        shutil.rmtree(a, onexc=_rm_readonly)
+    a.mkdir(parents=True)
+    emit_antigravity(a, core, python)
     n_a, n_s = len(manifest["agents"]), len(manifest["skills"])
     print(f"built out/claude and out/codex: {n_a} agents, {n_s} skills, {len(list((SRC / 'commands').glob('*.md')))} commands")
+    print(f"built out/antigravity/.agents: rules, {n_s} skills, shell and model hooks")
     return 0
 
 
@@ -612,11 +658,12 @@ def main(argv=None) -> int:
     ap.add_argument("--force", action="store_true", help="with --install-project: replace an existing hooks setup")
     ap.add_argument("--check", action="store_true", help="only validate the source")
     ap.add_argument("--codex-project", type=Path, help="write D/.codex/agents/*.toml from D/.claude/agents/*.md")
+    ap.add_argument("--antigravity-project", type=Path, help="create .agents in an existing project directory")
     ap.add_argument("--backup", type=Path, help="with --codex-project: folder for replaced and stale TOML files")
     ap.add_argument("--python", default="", help="interpreter written into the hook configs (default: this one)")
     a = ap.parse_args(argv)
-    if sum(map(bool, (a.codex_project, a.install_project, a.check))) > 1:
-        ap.error("--codex-project, --install-project and --check cannot be combined")
+    if sum(map(bool, (a.codex_project, a.antigravity_project, a.install_project, a.check))) > 1:
+        ap.error("--codex-project, --antigravity-project, --install-project and --check cannot be combined")
     if a.backup and not a.codex_project:
         ap.error("--backup is only used with --codex-project")
     if a.force and not a.install_project:
@@ -631,6 +678,16 @@ def main(argv=None) -> int:
         return 1 if errs else 0
     if a.install_project:
         return install_project(a.install_project.resolve(), a.force)
+    if a.antigravity_project:
+        try:
+            core = (SRC / "rules" / "CORE.md").read_text(encoding="utf-8")
+            target = a.antigravity_project.resolve(strict=True)
+            emit_antigravity(target, core, a.python or sys.executable)
+        except (OSError, ValueError) as e:
+            print(f"Antigravity export stopped: {e}", file=sys.stderr)
+            return 1
+        print(f"Antigravity workspace created in {target / '.agents'}")
+        return 0
     return build(a.python)
 
 
