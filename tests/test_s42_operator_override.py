@@ -499,6 +499,33 @@ def test_first_seen_identical_prompt_events_only_authorize_their_explicit_rows()
                                         session_id="s42-unit-session", prompt_id=id_a) is False
 
 
+def test_newer_receipt_stays_authoritative_after_transcript_rolls_back_to_older_row():
+    box = _sandbox("plan_newer_receipt_transcript_rollback")
+    id_a, id_b = _new_prompt_id(), _new_prompt_id()
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user", "text": "GO", "outer": {"prompt_id": id_a},
+    }])
+    original_transcript = transcript.read_bytes()
+    gate = _plan_gate_module(box)
+    marker = box / "hook_state" / "newer-receipt-transcript-rollback.json"
+
+    assert _record_event_for_marker(gate, marker, transcript, id_a) is True
+    _append_claude_user(transcript, "GO", "2026-12-01T12:00:01Z", prompt_id=id_b)
+    assert _record_event_for_marker(gate, marker, transcript, id_b) is True
+    assert json.loads(marker.read_text(encoding="utf-8"))["prompt_event"]["prompt_id"] == id_b
+
+    # Restore A's exact transcript bytes while keeping B as the newer stored receipt.
+    transcript.write_bytes(original_transcript)
+    before = marker.read_bytes()
+    hit = gate.latest_genuine_go(str(transcript), None)
+    assert hit
+    accepted = gate.consume_operator_go(marker, str(transcript), hit,
+                                        session_id="s42-unit-session", prompt_id=id_a)
+
+    assert accepted is False
+    assert marker.read_bytes() == before
+
+
 def test_prompt_event_without_explicit_transcript_row_id_cannot_be_consumed():
     box = _sandbox("plan_missing_row_prompt_id")
     transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
@@ -619,6 +646,39 @@ def test_v3_receipt_map_requires_matching_v3_top_level_receipt():
         assert marker.read_bytes() == before
 
 
+def test_pending_prompt_receipt_cannot_bind_a_second_transcript_row():
+    box = _sandbox("plan_pending_prompt_cannot_bind_second_row")
+    prompt_id = _new_prompt_id()
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user", "text": "GO", "outer": {"prompt_id": prompt_id},
+    }])
+    gate = _plan_gate_module(box)
+    first_snapshot = gate.agentio._current_operator_snapshot({"transcript_path": str(transcript)})
+    _append_claude_user(transcript, "GO", "2026-12-01T12:00:01Z", prompt_id=prompt_id)
+    latest_snapshot = gate.agentio._current_operator_snapshot({"transcript_path": str(transcript)})
+    assert first_snapshot["source_id"] != latest_snapshot["source_id"]
+
+    marker = box / "hook_state" / "pending-prompt-second-row.json"
+    pending = _v3_prompt_receipt(gate, transcript, prompt_id)
+    marker.write_text(json.dumps({
+        "prompt_event": pending,
+        "prompt_event_ids": [prompt_id],
+        "prompt_event_rows": {
+            source_id.lower(): prompt_id for source_id in first_snapshot["source_ids"]
+        },
+        "prompt_event_receipts": {prompt_id: pending},
+    }), encoding="utf-8")
+    before = marker.read_bytes()
+    hit = gate.latest_genuine_go(str(transcript), None)
+    assert hit
+
+    accepted = gate.consume_operator_go(marker, str(transcript), hit,
+                                        session_id="s42-unit-session", prompt_id=prompt_id)
+
+    assert accepted is False
+    assert marker.read_bytes() == before
+
+
 def test_row_binding_capacity_rejects_consumption_before_marker_write():
     box = _sandbox("plan_prompt_row_binding_capacity")
     current_id = _new_prompt_id()
@@ -627,8 +687,8 @@ def test_row_binding_capacity_rejects_consumption_before_marker_write():
     }])
     gate = _plan_gate_module(box)
     marker = box / "hook_state" / "row-binding-capacity.json"
-    existing_id = _new_prompt_id()
-    existing = _v3_prompt_receipt(gate, transcript, existing_id)
+    legacy_id = _new_prompt_id()
+    current_receipt = _v3_prompt_receipt(gate, transcript, current_id)
     snapshot = gate.agentio._current_operator_snapshot({"transcript_path": str(transcript)})
     rows = {}
     source_value = 1
@@ -636,21 +696,20 @@ def test_row_binding_capacity_rejects_consumption_before_marker_write():
         source_id = f"{source_value:064x}"
         source_value += 1
         if source_id != snapshot["source_id"]:
-            rows[source_id] = existing_id
+            rows[source_id] = legacy_id
     marker.write_text(json.dumps({
-        "prompt_event": existing,
-        "prompt_event_ids": [existing_id],
-        "prompt_event_rows": rows,
-        "prompt_event_receipts": {existing_id: existing},
+        "prompt_event": current_receipt,
+        "prompt_event_ids": [legacy_id, current_id],
+        "prompt_event_rows": {source_id: legacy_id for source_id in rows},
+        "prompt_event_receipts": {current_id: current_receipt},
     }), encoding="utf-8")
 
-    assert _record_event_for_marker(gate, marker, transcript, current_id) is True
-    before_consumption = marker.read_bytes()
+    before = marker.read_bytes()
     hit = gate.latest_genuine_go(str(transcript), None)
     assert hit
     assert gate.consume_operator_go(marker, str(transcript), hit,
                                     session_id="s42-unit-session", prompt_id=current_id) is False
-    assert marker.read_bytes() == before_consumption
+    assert marker.read_bytes() == before
 
 
 def test_version_two_consumed_receipt_without_prompt_history_rejects_new_event():

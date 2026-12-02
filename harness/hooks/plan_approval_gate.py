@@ -205,16 +205,17 @@ def _prompt_event_history(value: dict) -> tuple[list[str], dict[str, str]] | Non
                 return None
             normalized_receipt_ids.add(normalized_event_id)
             source_id = event_receipt.get("source_id")
+            mapped_sources = [key for key, mapped_id in rows.items()
+                              if mapped_id == normalized_event_id]
             if event_receipt["consumed"]:
                 if (not isinstance(source_id, str)
                         or not re.fullmatch(r"[0-9a-f]{64}", source_id, re.I)
-                        or rows.get(source_id.lower()) != event_id.lower()):
+                        or rows.get(source_id.lower()) != normalized_event_id
+                        or mapped_sources != [source_id.lower()]):
                     return None
-            elif source_id is not None:
-                if (not isinstance(source_id, str)
-                        or not re.fullmatch(r"[0-9a-f]{64}", source_id, re.I)
-                        or rows.get(source_id.lower()) != event_id.lower()):
-                    return None
+            elif source_id is not None or mapped_sources:
+                # Pending events have no row binding; the transcript may lag.
+                return None
         receipt_id = receipt.get("prompt_id")
         if (not _valid_prompt_id(receipt_id) or receipt_id.lower() not in raw_receipts
                 or receipt != raw_receipts[receipt_id.lower()]):
@@ -234,7 +235,12 @@ def _prompt_receipt_matches(value: dict, data: dict, transcript_path: str,
     history = _prompt_event_history(value)
     if history is None:
         return None
-    seen, _ = history
+    seen, rows = history
+    pointer = value.get("prompt_event")
+    if (not isinstance(pointer, dict) or pointer.get("version") != 3
+            or not _valid_prompt_id(prompt_id)
+            or pointer.get("prompt_id") != prompt_id.lower()):
+        return None
     receipts = value.get("prompt_event_receipts")
     if isinstance(receipts, dict) and _valid_prompt_id(prompt_id):
         receipt = receipts.get(prompt_id.lower())
@@ -249,6 +255,8 @@ def _prompt_receipt_matches(value: dict, data: dict, transcript_path: str,
             or not isinstance(source_id, str) or not re.fullmatch(r"[0-9a-f]{64}", source_id, re.I)
             or not _valid_prompt_id(transcript_prompt_id)
             or transcript_prompt_id.lower() != prompt_id.lower()
+            or receipt.get("source_id") is not None
+            or source_id.lower() in rows
             or receipt.get("prompt_id", "").lower() not in seen):
         return None
     event_receipt = value.get("prompt_event_receipts", {}).get(prompt_id.lower())
@@ -273,6 +281,9 @@ def _bind_prompt_receipt(value: dict, receipt: dict, source_id: str | None) -> b
         return False
     _, rows = history
     if source_id in rows and rows[source_id] != prompt_id.lower():
+        return False
+    if any(mapped_id == prompt_id.lower() and mapped_source != source_id
+           for mapped_source, mapped_id in rows.items()):
         return False
     next_rows = dict(rows)
     next_rows[source_id] = prompt_id.lower()
