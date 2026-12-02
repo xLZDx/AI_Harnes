@@ -134,6 +134,12 @@ def _next_consumed_ids(value: dict, source_ids: list[str],
             # An unversioned full-row hash can only migrate if it still names a row
             # in the transcript; otherwise metadata changes could turn a replay into a new ID.
             return None
+    else:
+        known = {item.casefold() for item in known_source_ids}
+        if any(item.casefold() not in known for item in (*consumed_ids, *legacy_consumed_ids)):
+            # Versioned markers are valid only while every consumed identity remains
+            # provable in the current transcript; rewritten rows must not free an ID.
+            return None
     if any(item.casefold() in requested for item in (*consumed_ids, *legacy_consumed_ids)):
         return None
     existing = {item.casefold() for item in legacy_consumed_ids}
@@ -305,7 +311,11 @@ def main():
     try:
         data = json.loads(sys.stdin.read() or "{}")
     except ValueError:
-        allow()
+        deny("The plan-exit hook input is malformed; plan exit is denied.")
+        return
+
+    if not isinstance(data, dict):
+        deny("The plan-exit hook input must be a JSON object; plan exit is denied.")
         return
 
     if data.get("tool_name", "ExitPlanMode") != "ExitPlanMode":  # Codex has no ExitPlanMode; never registered there
@@ -364,5 +374,4 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception:
-        # A safety hook must never be the thing that breaks a session.
-        allow()
+        deny("The operator authorization could not be verified; plan exit is denied.")

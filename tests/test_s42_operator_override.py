@@ -76,9 +76,13 @@ def _write_transcript(box: Path, client: str, rows: list[dict]) -> Path:
 
 
 def _call_hook(script: Path, payload: dict, cwd: Path, env: dict[str, str], client: str = "claude") -> str:
+    return _call_hook_raw(script, json.dumps(payload), cwd, env, client)
+
+
+def _call_hook_raw(script: Path, raw_input: str, cwd: Path, env: dict[str, str], client: str = "claude") -> str:
     cp = subprocess.run(
         [sys.executable, "-I", str(script), f"--harness-client={client}"],
-        input=json.dumps(payload),
+        input=raw_input,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -142,6 +146,52 @@ def test_bypass_plan_exit_without_transcript_is_denied():
         "session_id": "s42-no-transcript",
     }
     assert _call_hook(PLAN_GATE, payload, box, _env(box)) == "deny"
+
+
+def test_malformed_json_on_bypass_plan_exit_is_denied():
+    box = _sandbox("plan_malformed_json_input")
+    raw_input = '{"tool_name":"ExitPlanMode","permission_mode":"bypassPermissions"'
+    assert _call_hook_raw(PLAN_GATE, raw_input, box, _env(box)) == "deny"
+
+
+def test_non_object_json_on_bypass_plan_exit_is_denied():
+    box = _sandbox("plan_non_object_json_input")
+    assert _call_hook_raw(PLAN_GATE, "[]", box, _env(box)) == "deny"
+
+
+def test_operator_forbids_edit_exception_denies_valid_bypass_plan_exit():
+    box = _sandbox("plan_forbids_edit_exception")
+    transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
+    gate = _plan_gate_module(box)
+    payload = {
+        "tool_name": "ExitPlanMode",
+        "permission_mode": "bypassPermissions",
+        "session_id": "s42-forbids-edit-exception",
+        "transcript_path": str(transcript),
+    }
+    original_check = gate.agentio.operator_forbids_edit
+    old_state_dir = os.environ.get("CLAUDE_HOOK_STATE_DIR")
+    os.environ["CLAUDE_HOOK_STATE_DIR"] = str(box / "claude_state")
+    gate.agentio.operator_forbids_edit = lambda _data: (_ for _ in ()).throw(RuntimeError("injected failure"))
+    old_stdin, old_stdout = sys.stdin, sys.stdout
+    sys.stdin = io.StringIO(json.dumps(payload))
+    captured = io.StringIO()
+    sys.stdout = captured
+    try:
+        try:
+            gate.main()
+        except SystemExit:
+            pass
+    finally:
+        sys.stdin, sys.stdout = old_stdin, old_stdout
+        gate.agentio.operator_forbids_edit = original_check
+        if old_state_dir is None:
+            os.environ.pop("CLAUDE_HOOK_STATE_DIR", None)
+        else:
+            os.environ["CLAUDE_HOOK_STATE_DIR"] = old_state_dir
+
+    result = json.loads(captured.getvalue())
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny", result
 
 
 def test_unavailable_primary_marker_state_does_not_fall_back_and_authorize():
@@ -450,6 +500,33 @@ def test_unversioned_marker_migrates_prior_v1_uuid_identity_digest():
     assert migrated["identity_version"] == 2, migrated
     assert legacy_prior_id in migrated["operator_message_ids"], migrated
     assert current_id in migrated["operator_message_ids"], migrated
+
+
+def test_rewritten_timestamp_and_uuid_cannot_replay_consumed_direct_authorization():
+    box = _sandbox("plan_rewrite_timestamp_and_uuid_replay")
+    text = "Create the configuration file."
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user",
+        "text": text,
+        "outer": {"uuid": "original-direct-request-uuid"},
+    }])
+    gate = _plan_gate_module(box)
+    data = {"transcript_path": str(transcript)}
+    original_id = gate.agentio.operator_edit_authorization_id(data)
+    assert isinstance(original_id, str) and original_id
+    marker = box / "hook_state" / "timestamp-and-uuid-rewrite.json"
+    assert gate.consume_operator_message(marker, original_id, data) is True
+
+    row = json.loads(transcript.read_text(encoding="utf-8"))
+    original_text = row["message"]["content"]
+    row["timestamp"] = "2026-12-01T12:00:01Z"
+    row["uuid"] = "rewritten-direct-request-uuid"
+    transcript.write_text(json.dumps(row) + "\n", encoding="utf-8", newline="\n")
+    assert row["message"]["content"] == original_text == text
+
+    rewritten_id = gate.agentio.operator_edit_authorization_id(data)
+    assert isinstance(rewritten_id, str) and rewritten_id and rewritten_id != original_id
+    assert gate.consume_operator_message(marker, rewritten_id, data) is False
 
 
 def test_direct_edit_rechecks_cancellation_after_waiting_for_marker_lock():
