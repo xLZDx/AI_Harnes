@@ -526,6 +526,62 @@ def test_newer_receipt_stays_authoritative_after_transcript_rolls_back_to_older_
     assert marker.read_bytes() == before
 
 
+def test_unseen_delayed_receipt_after_rollback_does_not_lower_authority():
+    box = _sandbox("plan_unseen_delayed_receipt_after_rollback")
+    id_a, id_b, id_c = _new_prompt_id(), _new_prompt_id(), _new_prompt_id()
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user", "text": "GO", "outer": {"prompt_id": id_a},
+    }])
+    transcript_a = transcript.read_bytes()
+    gate = _plan_gate_module(box)
+    marker = box / "hook_state" / "delayed-receipt-after-rollback.json"
+
+    assert _record_event_for_marker(gate, marker, transcript, id_a) is True
+    _append_claude_user(transcript, "GO", "2026-12-01T12:00:01Z", prompt_id=id_b)
+    assert _record_event_for_marker(gate, marker, transcript, id_b) is True
+    assert json.loads(marker.read_text(encoding="utf-8"))["prompt_event"]["prompt_id"] == id_b
+
+    transcript.write_bytes(transcript_a)
+    rolled_back_bytes = transcript.read_bytes()
+    assert _record_event_for_marker(gate, marker, transcript, id_c) is True
+    assert transcript.read_bytes() == rolled_back_bytes
+    assert json.loads(marker.read_text(encoding="utf-8"))["prompt_event"]["prompt_id"] == id_b
+
+    before = marker.read_bytes()
+    hit = gate.latest_genuine_go(str(transcript), None)
+    assert hit
+    assert gate.consume_operator_go(marker, str(transcript), hit,
+                                    session_id="s42-unit-session", prompt_id=id_a) is False
+    assert marker.read_bytes() == before
+
+
+def test_prompt_receipt_can_arrive_before_its_transcript_row_is_persisted():
+    box = _sandbox("plan_prompt_receipt_before_transcript_row")
+    id_a, id_b = _new_prompt_id(), _new_prompt_id()
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user", "text": "GO", "outer": {"prompt_id": id_a},
+    }])
+    gate = _plan_gate_module(box)
+    marker = box / "hook_state" / "receipt-before-row.json"
+
+    assert _record_event_for_marker(gate, marker, transcript, id_a) is True
+    before_b_row = transcript.read_bytes()
+    assert _record_event_for_marker(gate, marker, transcript, id_b) is True
+    assert transcript.read_bytes() == before_b_row
+    pending = json.loads(marker.read_text(encoding="utf-8"))
+    assert pending["prompt_event_receipts"][id_b]["source_id"] is None
+
+    _append_claude_user(transcript, "GO", "2026-12-01T12:00:01Z", prompt_id=id_b)
+    hit = gate.latest_genuine_go(str(transcript), None)
+    assert hit
+    assert gate.consume_operator_go(marker, str(transcript), hit,
+                                    session_id="s42-unit-session", prompt_id=id_a) is False
+    assert gate.consume_operator_go(marker, str(transcript), hit,
+                                    session_id="s42-unit-session", prompt_id=id_b) is True
+    assert gate.consume_operator_go(marker, str(transcript), hit,
+                                    session_id="s42-unit-session", prompt_id=id_a) is False
+
+
 def test_prompt_event_without_explicit_transcript_row_id_cannot_be_consumed():
     box = _sandbox("plan_missing_row_prompt_id")
     transcript = _write_transcript(box, "claude", [{"role": "user", "text": "GO"}])
