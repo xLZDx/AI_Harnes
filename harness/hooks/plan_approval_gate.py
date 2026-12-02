@@ -47,6 +47,7 @@ of a hard-coded drive path; CLAUDE_HOOK_STATE_DIR still wins when set.
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import sys
@@ -84,13 +85,23 @@ def _read_marker(path: Path) -> dict:
     return value
 
 
-def _next_consumed_ids(value: dict, source_ids: list[str],
-                       known_source_ids: list[str]) -> tuple[list[str], list[str]] | None:
+def _authorization_text_digest(text: str) -> str:
+    normalized = " ".join(text.split()).casefold()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _next_consumed_ids(value: dict, source_ids: list[str], known_source_ids: list[str],
+                       authorization_text: str) -> tuple[list[str], list[str], dict[str, str]] | None:
     if (not isinstance(source_ids, list) or not source_ids
             or any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item, re.I)
                    for item in source_ids)):
         return None
+    if not isinstance(authorization_text, str) or not authorization_text.strip():
+        return None
     requested = {item.casefold() for item in source_ids}
+    known = {item.casefold() for item in known_source_ids}
+    if not requested.issubset(known):
+        return None
     consumed_ids = value.get("operator_message_ids", [])
     if (not isinstance(consumed_ids, list)
             or any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item, re.I)
@@ -108,6 +119,15 @@ def _next_consumed_ids(value: dict, source_ids: list[str],
     identity_version = value.get("identity_version")
     if identity_version is not None and (type(identity_version) is not int or identity_version != 2):
         return None
+    raw_text_digests = value.get("operator_message_text_digests", {})
+    if not isinstance(raw_text_digests, dict):
+        return None
+    text_digests = {}
+    for item, digest in raw_text_digests.items():
+        if (not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item, re.I)
+                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest, re.I)):
+            return None
+        text_digests[item.casefold()] = digest.casefold()
     legacy_id = value.get("operator_message_id")
     if legacy_id is not None:
         if identity_version == 2:
@@ -125,8 +145,10 @@ def _next_consumed_ids(value: dict, source_ids: list[str],
                 consumed_ids.append(legacy_id)
         else:
             return None
+    recorded_ids = {item.casefold() for item in (*consumed_ids, *legacy_consumed_ids)}
+    if any(item not in recorded_ids for item in text_digests):
+        return None
     if identity_version is None:
-        known = {item.casefold() for item in known_source_ids}
         old_ids = [*consumed_ids, *legacy_consumed_ids]
         if legacy_id is not None:
             old_ids.append(legacy_id.casefold())
@@ -135,16 +157,25 @@ def _next_consumed_ids(value: dict, source_ids: list[str],
             # in the transcript; otherwise metadata changes could turn a replay into a new ID.
             return None
     else:
-        known = {item.casefold() for item in known_source_ids}
-        if any(item.casefold() not in known for item in (*consumed_ids, *legacy_consumed_ids)):
-            # Versioned markers are valid only while every consumed identity remains
-            # provable in the current transcript; rewritten rows must not free an ID.
-            return None
+        missing = [item.casefold() for item in (*consumed_ids, *legacy_consumed_ids)
+                   if item.casefold() not in known]
+        current_text_digest = _authorization_text_digest(authorization_text)
+        for item in missing:
+            consumed_text_digest = text_digests.get(item)
+            if not consumed_text_digest or consumed_text_digest == current_text_digest:
+                # Missing legacy identities without text provenance stay fail-closed;
+                # a known repeated request must never become reusable after rewrite.
+                return None
     if any(item.casefold() in requested for item in (*consumed_ids, *legacy_consumed_ids)):
         return None
     existing = {item.casefold() for item in legacy_consumed_ids}
-    return ([*consumed_ids, source_ids[0]],
-            [*legacy_consumed_ids, *(item for item in source_ids[1:] if item.casefold() not in existing)])
+    next_ids = [*consumed_ids, source_ids[0]]
+    next_legacy_ids = [*legacy_consumed_ids,
+                       *(item for item in source_ids[1:] if item.casefold() not in existing)]
+    current_text_digest = _authorization_text_digest(authorization_text)
+    for item in source_ids:
+        text_digests[item.casefold()] = current_text_digest
+    return next_ids, next_legacy_ids, text_digests
 
 
 def consume_operator_go(path: Path | None, transcript_path: str,
@@ -171,10 +202,12 @@ def consume_operator_go(path: Path | None, transcript_path: str,
             source_ids = snapshot["source_ids"]
             if not source_ids or source_ids[0] != source_id:
                 return False
-            next_ids = _next_consumed_ids(value, source_ids, snapshot["known_source_ids"])
+            next_ids = _next_consumed_ids(value, source_ids, snapshot["known_source_ids"],
+                                          snapshot["text"])
             if next_ids is None:
                 return False
-            value["operator_message_ids"], value["operator_message_legacy_ids"] = next_ids
+            (value["operator_message_ids"], value["operator_message_legacy_ids"],
+             value["operator_message_text_digests"]) = next_ids
             value["identity_version"] = 2
             value["timestamp"] = timestamp
             value.pop("operator_message_line", None)
@@ -220,10 +253,12 @@ def consume_operator_message(path: Path | None, source_id: str | None, data: dic
             source_ids = snapshot["source_ids"]
             if not source_ids or source_ids[0] != source_id:
                 return False
-            next_ids = _next_consumed_ids(value, source_ids, snapshot["known_source_ids"])
+            next_ids = _next_consumed_ids(value, source_ids, snapshot["known_source_ids"],
+                                          snapshot["text"])
             if next_ids is None:
                 return False
-            value["operator_message_ids"], value["operator_message_legacy_ids"] = next_ids
+            (value["operator_message_ids"], value["operator_message_legacy_ids"],
+             value["operator_message_text_digests"]) = next_ids
             value["identity_version"] = 2
             if _is_explicit_go(current_text):
                 if not source_timestamp:

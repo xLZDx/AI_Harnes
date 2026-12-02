@@ -1065,3 +1065,7 @@ GPT-PM reviewed intermediate commit `86e1de5` (request `4fd7a21a-c21f-4f56-8c2f-
 ### S42-T2 — Fail closed when consumed identity or hook input is unprovable
 
 The named regression run on `efdf73fb8fb024a1f7857a019d21497593b6f455` found that rewriting both timestamp and UUID could replay an already consumed direct authorization, while malformed JSON and non-object JSON input were allowed by the plan-exit hook. The fix denies versioned markers when any consumed identity is absent from the current transcript, rejects malformed/non-object hook input, and denies unexpected top-level authorization failures. The protected test file covers these cases and the exception path. Test result on the fix commit is recorded separately; no tests, lint, typecheck, verify script, or CI suite were run by the implementer.
+
+### S42-T2 — Distinguish transcript rewrites from new instructions
+
+The exact test run on `5a4430e` returned 43 PASS and 1 FAIL: a different direct instruction rewritten at the same transcript line was denied after its predecessor was consumed. The previous fail-closed check prevented replay after timestamp/UUID rewrites, but treated every missing old identity as a replay. The correction stores a normalized text digest for each consumed primary ID and alias; a missing ID remains denied when its digest is absent or matches the current instruction, while a distinct instruction is allowed only when every missing ID has a different proven digest. The named test file is rerun on the resulting commit.
