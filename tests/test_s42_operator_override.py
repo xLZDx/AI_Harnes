@@ -526,6 +526,81 @@ def test_newer_receipt_stays_authoritative_after_transcript_rolls_back_to_older_
     assert marker.read_bytes() == before
 
 
+def test_undelivered_older_prompt_cannot_authorize_after_same_line_replacement_and_rollback():
+    box = _sandbox("plan_undelivered_prompt_after_same_line_rollback")
+    id_a, id_b = _new_prompt_id(), _new_prompt_id()
+    text_a = "Create the old configuration file."
+    text_b = "Create the new configuration file."
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user", "text": text_a, "outer": {"prompt_id": id_a},
+    }])
+    original_a = transcript.read_bytes()
+    gate = _plan_gate_module(box)
+    marker = box / "hook_state" / "undelivered-a-same-line-rollback.json"
+
+    # A is present but its hook event has not been delivered. B replaces that row.
+    row_b = {
+        "type": "user",
+        "timestamp": "2026-12-01T12:00:01Z",
+        "message": {"role": "user", "content": text_b},
+        "prompt_id": id_b,
+    }
+    transcript.write_text(json.dumps(row_b) + "\n", encoding="utf-8", newline="\n")
+    data_b = {"transcript_path": str(transcript), "session_id": "s42-unit-session",
+              "prompt_id": id_b}
+    assert _record_event_for_marker(gate, marker, transcript, id_b, text_b) is True
+    source_b = gate.agentio.operator_edit_authorization_id(data_b)
+    assert source_b
+    assert gate.consume_operator_message(marker, source_b, data_b, expected_text=text_b) is True
+
+    transcript.write_bytes(original_a)
+    assert transcript.read_bytes() == original_a
+    # First delivery for A arrives only after B was consumed and the transcript rolled back.
+    data_a = {"transcript_path": str(transcript), "session_id": "s42-unit-session",
+              "prompt_id": id_a}
+    _record_event_for_marker(gate, marker, transcript, id_a, text_a)
+    assert transcript.read_bytes() == original_a
+    source_a = gate.agentio.operator_edit_authorization_id(data_a)
+    assert source_a
+    assert gate.consume_operator_message(marker, source_a, data_a, expected_text=text_a) is False
+
+
+def test_pending_submit_can_bind_after_same_line_row_is_replaced_by_newer_host_prompt():
+    box = _sandbox("plan_pending_submit_same_line_replace")
+    id_a, id_b = _new_prompt_id(), _new_prompt_id()
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user", "text": "GO", "outer": {"prompt_id": id_a},
+    }])
+    gate = _plan_gate_module(box)
+    marker = box / "hook_state" / "pending-submit-same-line-replace.json"
+
+    assert _record_event_for_marker(gate, marker, transcript, id_a) is True
+    hit_a = gate.latest_genuine_go(str(transcript), None)
+    assert hit_a
+    assert gate.consume_operator_go(marker, str(transcript), hit_a,
+                                    session_id="s42-unit-session", prompt_id=id_a) is True
+
+    before_b_submit = transcript.read_bytes()
+    assert _record_event_for_marker(gate, marker, transcript, id_b) is True
+    assert transcript.read_bytes() == before_b_submit
+    pending = json.loads(marker.read_text(encoding="utf-8"))
+    assert pending["prompt_event_receipts"][id_b]["source_id"] is None
+
+    row_b = {
+        "type": "user",
+        "timestamp": "2026-12-01T12:00:01Z",
+        "message": {"role": "user", "content": "GO"},
+        "prompt_id": id_b,
+    }
+    transcript.write_text(json.dumps(row_b) + "\n", encoding="utf-8", newline="\n")
+    hit_b = gate.latest_genuine_go(str(transcript), None)
+    assert hit_b
+    assert gate.consume_operator_go(marker, str(transcript), hit_b,
+                                    session_id="s42-unit-session", prompt_id=id_b) is True
+    assert gate.consume_operator_go(marker, str(transcript), hit_b,
+                                    session_id="s42-unit-session", prompt_id=id_a) is False
+
+
 def test_unseen_delayed_receipt_after_rollback_does_not_lower_authority():
     box = _sandbox("plan_unseen_delayed_receipt_after_rollback")
     id_a, id_b, id_c = _new_prompt_id(), _new_prompt_id(), _new_prompt_id()
@@ -761,6 +836,42 @@ def test_row_binding_capacity_rejects_consumption_before_marker_write():
     }), encoding="utf-8")
 
     before = marker.read_bytes()
+    hit = gate.latest_genuine_go(str(transcript), None)
+    assert hit
+    assert gate.consume_operator_go(marker, str(transcript), hit,
+                                    session_id="s42-unit-session", prompt_id=current_id) is False
+    assert marker.read_bytes() == before
+
+
+def test_row_binding_capacity_rejects_consumption_with_valid_frontier():
+    box = _sandbox("plan_prompt_row_binding_capacity_valid_frontier")
+    current_id = _new_prompt_id()
+    transcript = _write_transcript(box, "claude", [{
+        "role": "user", "text": "GO", "outer": {"prompt_id": current_id},
+    }])
+    gate = _plan_gate_module(box)
+    marker = box / "hook_state" / "row-binding-capacity-valid-frontier.json"
+    assert _record_event_for_marker(gate, marker, transcript, current_id) is True
+    value = json.loads(marker.read_text(encoding="utf-8"))
+    snapshot = gate.agentio._current_operator_snapshot({"transcript_path": str(transcript)})
+    assert value["prompt_event_frontier"]["source_id"] == snapshot["source_id"]
+    assert value["prompt_event_frontier"]["source_line"] == snapshot["source_line"]
+    assert value["prompt_event_frontier"]["prompt_id"] == current_id
+
+    legacy_id = _new_prompt_id()
+    rows = {}
+    source_value = 1
+    while len(rows) < gate.MAX_SEEN_PROMPT_IDS:
+        source_id = f"{source_value:064x}"
+        source_value += 1
+        if source_id != snapshot["source_id"]:
+            rows[source_id] = legacy_id
+    value["prompt_event_ids"].insert(0, legacy_id)
+    value["prompt_event_rows"] = rows
+    value["prompt_event"] = value["prompt_event_receipts"][current_id]
+    marker.write_text(json.dumps(value), encoding="utf-8")
+    before = marker.read_bytes()
+
     hit = gate.latest_genuine_go(str(transcript), None)
     assert hit
     assert gate.consume_operator_go(marker, str(transcript), hit,

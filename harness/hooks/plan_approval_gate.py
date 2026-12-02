@@ -55,6 +55,7 @@ import hashlib
 import os
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -69,6 +70,21 @@ PERMISSION_MODES = frozenset({"default", "plan", "acceptEdits", "auto", "dontAsk
 
 def _valid_prompt_id(value: object) -> bool:
     return isinstance(value, str) and bool(PROMPT_ID_RE.fullmatch(value))
+
+
+def _utc_timestamp(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except (ValueError, OverflowError):
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    try:
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
 
 
 def _valid_user_prompt_event(data: dict) -> bool:
@@ -186,13 +202,16 @@ def _prompt_event_history(value: dict) -> tuple[list[str], dict[str, str]] | Non
         frontier_source = frontier.get("source_id")
         frontier_line = frontier.get("source_line")
         frontier_prompt = frontier.get("prompt_id")
+        frontier_timestamp = frontier.get("source_timestamp")
         if frontier_source is None:
-            if frontier_line is not None or frontier_prompt is not None:
+            if (frontier_line is not None or frontier_prompt is not None
+                    or frontier_timestamp is not None):
                 return None
         elif (not isinstance(frontier_source, str)
               or not re.fullmatch(r"[0-9a-f]{64}", frontier_source, re.I)
               or type(frontier_line) is not int or frontier_line < 1
-              or (frontier_prompt is not None and not _valid_prompt_id(frontier_prompt))):
+              or (frontier_prompt is not None and not _valid_prompt_id(frontier_prompt))
+              or (frontier_timestamp is not None and _utc_timestamp(frontier_timestamp) is None)):
             return None
         raw_receipts = value.get("prompt_event_receipts")
         if not isinstance(raw_receipts, dict) or len(raw_receipts) > MAX_SEEN_PROMPT_IDS:
@@ -329,12 +348,16 @@ def _initialize_consumed_frontier(value: dict) -> None:
         return
     value["prompt_event_frontier"] = {
         "source_id": None, "source_line": None, "prompt_id": None,
+        "source_timestamp": None,
     }
 
 
 def _observe_prompt_frontier(value: dict, transcript_path: str,
-                             expected_row: tuple[str, int, str | None] | None = None,
-                             fresh_prompt_id: str | None = None
+                             expected_row: tuple[str, int, str | None, str | None, str] | None = None,
+                             fresh_prompt_id: str | None = None,
+                             fresh_receipt: dict | None = None,
+                             expected_session_id: str | None = None,
+                             require_unseen_prompt_id: bool = False
                              ) -> tuple[bool, bool]:
     """Monotonically observe the latest user row using exact canonical identity and line."""
     try:
@@ -352,6 +375,10 @@ def _observe_prompt_frontier(value: dict, transcript_path: str,
     candidate_id = candidate.get("source_id")
     candidate_line = candidate.get("source_line")
     candidate_prompt = candidate.get("prompt_id")
+    candidate_timestamp = candidate.get("source_timestamp")
+    candidate_text = candidate.get("text")
+    sanitized_candidate = (agentio._operator_instruction_text(candidate_text)
+                           if isinstance(candidate_text, str) else None)
     if (candidate.get("authorization_invalid")
             or not isinstance(candidate_id, str)
             or not re.fullmatch(r"[0-9a-f]{64}", candidate_id, re.I)
@@ -360,6 +387,20 @@ def _observe_prompt_frontier(value: dict, transcript_path: str,
         return False, False
     candidate_id = candidate_id.lower()
     candidate_prompt = candidate_prompt.lower() if isinstance(candidate_prompt, str) else None
+    candidate_timestamp_utc = _utc_timestamp(candidate_timestamp)
+    candidate_timestamp_saved = candidate_timestamp if candidate_timestamp_utc is not None else None
+    candidate_row = (candidate_id, candidate_line, candidate_prompt)
+    expected_prompt = (expected_row[2].lower()
+                       if expected_row is not None and isinstance(expected_row[2], str)
+                       else expected_row[2] if expected_row is not None else None)
+    if (expected_row is not None
+            and (candidate_row != (expected_row[0].lower(), expected_row[1], expected_prompt)
+                 or candidate_timestamp != expected_row[3]
+                 or not isinstance(sanitized_candidate, str)
+                 or _exact_text_digest(sanitized_candidate.strip()) != expected_row[4])):
+        # Do not advance on a second transcript read that differs from the
+        # exact row snapshot whose text and authorization are being consumed.
+        return False, False
     candidate_id_positions = [index for index, row in enumerate(user_rows)
                               if isinstance(row.get("source_id"), str)
                               and row["source_id"].lower() == candidate_id]
@@ -374,14 +415,16 @@ def _observe_prompt_frontier(value: dict, transcript_path: str,
         if has_receipts:
             # An existing v3 marker without its observation history cannot be safely bootstrapped.
             return False, False
-        frontier = {"source_id": None, "source_line": None, "prompt_id": None}
+        frontier = {"source_id": None, "source_line": None, "prompt_id": None,
+                    "source_timestamp": None}
     frontier_id = frontier.get("source_id") if isinstance(frontier, dict) else None
     frontier_line = frontier.get("source_line") if isinstance(frontier, dict) else None
     frontier_prompt = frontier.get("prompt_id") if isinstance(frontier, dict) else None
+    frontier_timestamp = frontier.get("source_timestamp") if isinstance(frontier, dict) else None
     next_frontier = None
     if frontier_id is None:
         next_frontier = {"source_id": candidate_id, "source_line": candidate_line,
-                         "prompt_id": candidate_prompt}
+                         "prompt_id": candidate_prompt, "source_timestamp": candidate_timestamp_saved}
     else:
         frontier_id = frontier_id.lower()
         anchor_positions = [index for index, row in enumerate(user_rows)
@@ -392,22 +435,50 @@ def _observe_prompt_frontier(value: dict, transcript_path: str,
         anchor_prompt = (user_rows[anchor_positions[0]].get("prompt_id")
                          if len(anchor_positions) == 1 else None)
         anchor_prompt = anchor_prompt.lower() if isinstance(anchor_prompt, str) else None
+        anchor_timestamp = (user_rows[anchor_positions[0]].get("source_timestamp")
+                            if len(anchor_positions) == 1 else None)
+        anchor_timestamp_utc = _utc_timestamp(anchor_timestamp)
+        frontier_timestamp_utc = _utc_timestamp(frontier_timestamp)
         anchor_is_stable = (len(anchor_positions) == 1
                             and exact_anchor_positions == anchor_positions
-                            and anchor_prompt == frontier_prompt)
+                            and anchor_prompt == frontier_prompt
+                            and (frontier_timestamp is None
+                                 or anchor_timestamp_utc == frontier_timestamp_utc))
         if not anchor_is_stable:
-            # A consumed same-line row may be replaced only by a new, explicitly
-            # correlated submit. Historical pending receipts never gain this path.
+            # A consumed same-line row may be replaced only by a later host-timestamped
+            # row with a pending receipt whose session, path, and text match exactly.
             receipts = value.get("prompt_event_receipts")
             raw_seen = value.get("prompt_event_ids", [])
             old_receipt = receipts.get(frontier_prompt) if isinstance(receipts, dict) else None
             rows = value.get("prompt_event_rows", {})
             old_rows = [key for key, mapped in rows.items() if mapped == frontier_prompt]
+            event_receipt = (fresh_receipt if isinstance(fresh_receipt, dict)
+                             else receipts.get(fresh_prompt_id.lower())
+                             if isinstance(receipts, dict) and _valid_prompt_id(fresh_prompt_id)
+                             else None)
+            receipt_text_matches = (
+                isinstance(event_receipt, dict)
+                and event_receipt.get("version") == 3
+                and _valid_prompt_id(fresh_prompt_id)
+                and event_receipt.get("prompt_id") == fresh_prompt_id.lower()
+                and event_receipt.get("consumed") is False
+                and event_receipt.get("eligible") is True
+                and isinstance(expected_session_id, str)
+                and event_receipt.get("session_id") == expected_session_id
+                and event_receipt.get("transcript_digest") == _transcript_digest(transcript_path)
+                and isinstance(sanitized_candidate, str)
+                and event_receipt.get("prompt_digest") == _exact_text_digest(sanitized_candidate.strip())
+            )
             if (anchor_positions or frontier_line != candidate_line or candidate_id == frontier_id
                     or not _valid_prompt_id(fresh_prompt_id)
                     or fresh_prompt_id.lower() != candidate_prompt
-                    or fresh_prompt_id.lower() in {item.lower() for item in raw_seen
-                                                    if isinstance(item, str)}
+                    or (require_unseen_prompt_id
+                        and fresh_prompt_id.lower() in {item.lower() for item in raw_seen
+                                                        if isinstance(item, str)})
+                    or _utc_timestamp(frontier_timestamp) is None
+                    or candidate_timestamp_utc is None
+                    or candidate_timestamp_utc <= frontier_timestamp_utc
+                    or not receipt_text_matches
                     or not isinstance(old_receipt, dict)
                     or old_receipt.get("consumed") is not True
                     or old_receipt.get("source_id") != frontier_id
@@ -415,7 +486,7 @@ def _observe_prompt_frontier(value: dict, transcript_path: str,
                 # A moved, duplicated, rewritten, or missing pending anchor cannot prove extension.
                 return False, False
             next_frontier = {"source_id": candidate_id, "source_line": candidate_line,
-                             "prompt_id": candidate_prompt}
+                             "prompt_id": candidate_prompt, "source_timestamp": candidate_timestamp_saved}
         else:
             anchor_position = anchor_positions[0]
             candidate_position = candidate_positions[0]
@@ -424,7 +495,8 @@ def _observe_prompt_frontier(value: dict, transcript_path: str,
                     return False, False
             elif candidate_position > anchor_position:
                 next_frontier = {"source_id": candidate_id, "source_line": candidate_line,
-                                 "prompt_id": candidate_prompt}
+                                 "prompt_id": candidate_prompt,
+                                 "source_timestamp": candidate_timestamp_saved}
             else:
                 return False, False
 
@@ -438,9 +510,7 @@ def _observe_prompt_frontier(value: dict, transcript_path: str,
         if value.get("prompt_event") != receipts[candidate_prompt]:
             value["prompt_event"] = receipts[candidate_prompt]
             changed = True
-    matches_expected = (expected_row is None
-                        or (candidate_id, candidate_line, candidate_prompt) == expected_row)
-    return matches_expected, changed
+    return True, changed
 
 
 def record_prompt_event(data: dict) -> bool:
@@ -497,7 +567,11 @@ def record_prompt_event(data: dict) -> bool:
             frontier_ok, frontier_changed = _observe_prompt_frontier(
                 value, transcript_path,
                 fresh_prompt_id=(normalized_id if data.get("hook_event_name") == "UserPromptSubmit"
-                                 else None))
+                                 else None),
+                fresh_receipt=(receipt if data.get("hook_event_name") == "UserPromptSubmit"
+                               else None),
+                expected_session_id=session_id,
+                require_unseen_prompt_id=data.get("hook_event_name") == "UserPromptSubmit")
             seen, rows = history
             raw_receipts = value.get("prompt_event_receipts", {})
             if not isinstance(raw_receipts, dict) or len(raw_receipts) > MAX_SEEN_PROMPT_IDS:
@@ -523,6 +597,7 @@ def record_prompt_event(data: dict) -> bool:
             seen.append(normalized_id)
             value.setdefault("prompt_event_frontier", {
                 "source_id": None, "source_line": None, "prompt_id": None,
+                "source_timestamp": None,
             })
             raw_receipts[normalized_id] = receipt
             value["prompt_event_ids"] = seen
@@ -664,7 +739,12 @@ def consume_operator_go(path: Path | None, transcript_path: str,
                 return False
             frontier_ok, frontier_changed = _observe_prompt_frontier(
                 value, transcript_path,
-                (snapshot["source_id"], snapshot["hit"][2], snapshot.get("prompt_id")))
+                (snapshot["source_id"], snapshot["hit"][2], snapshot.get("prompt_id"),
+                 snapshot["source_timestamp"], _exact_text_digest(snapshot["text"])),
+                fresh_prompt_id=prompt_id,
+                fresh_receipt=(value.get("prompt_event_receipts", {}).get(prompt_id.lower())
+                               if _valid_prompt_id(prompt_id) else None),
+                expected_session_id=session_id)
             if not frontier_ok:
                 if frontier_changed:
                     agentio.atomic_write_text(path, json.dumps(value))
@@ -732,7 +812,12 @@ def consume_operator_message(path: Path | None, source_id: str | None, data: dic
                 return False
             frontier_ok, frontier_changed = _observe_prompt_frontier(
                 value, transcript_path,
-                (snapshot["source_id"], snapshot["source_line"], snapshot.get("prompt_id")))
+                (snapshot["source_id"], snapshot["source_line"], snapshot.get("prompt_id"),
+                 snapshot["source_timestamp"], _exact_text_digest(snapshot["text"])),
+                fresh_prompt_id=data.get("prompt_id"),
+                fresh_receipt=(value.get("prompt_event_receipts", {}).get(data["prompt_id"].lower())
+                               if _valid_prompt_id(data.get("prompt_id")) else None),
+                expected_session_id=data.get("session_id"))
             if not frontier_ok:
                 if frontier_changed:
                     agentio.atomic_write_text(path, json.dumps(value))
@@ -802,6 +887,7 @@ def _latest_genuine_go_snapshot(transcript_path: str, after: str | None) -> dict
         "text": text,
         "source_ids": snapshot["source_ids"],
         "source_id": snapshot["source_id"],
+        "source_timestamp": timestamp,
         "prompt_id": snapshot.get("prompt_id"),
         "known_source_ids": snapshot["known_source_ids"],
     }
