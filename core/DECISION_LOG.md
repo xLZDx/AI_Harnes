@@ -1127,3 +1127,27 @@ GPT-PM request e08beae0-c4a7-4608-8a3a-21e5e6eab2c5 returned APPROVE for the sta
 ### S42-T5: Preserve the superseded plan approval commit in delivery history
 
 GPT-PM approved task commit e20f8acae72490a25dd40d0fb9fd542b238935a6 (318707b6-eac7-4c24-9524-793c7584fa2c) and the full sprint at that same commit (687bfaab-1e96-4d12-aef7-e5bc017812d0). The exact named test on clean e20f8ac returned exit 0, 77 PASS and 0 FAIL. The ledger refused final approval because reviewed commit 157b1c3 was no longer an ancestor after replacement by sibling cf7a3ee. The sibling comparison showed only decisions, lessons and rendered document changes. The ancestry reconciliation retains the full approved source and test tree and adds 157b1c3 as a second parent, preserving Git and review history. The resulting delivery commit needs its own scoped task and sprint approvals.
+
+### S42 delivery and local installation
+
+GitHub PR #32 merged the GPT-PM-approved head `e83f311b5c7b76bb14af22154178c84887b3bd2f` into `main` at merge commit `b5d170bc9c3d50790233d443ec12f7457d0ad39a`. The named test `C:\Python314\python.exe -I tests/test_s42_operator_override.py` passed on `e20f8acae72490a25dd40d0fb9fd542b238935a6` (77 PASS, 0 FAIL); the source files at that test head were identical to the outgoing approved source. The bundle built from merged `main` was installed separately for Claude and Codex, with restore snapshots at `D:\tmp\harness-s42-b5d170b-claude` and `D:\tmp\harness-s42-b5d170b-codex`. Claude's first installer attempt stopped before writing because the Windows freeze path was 267 characters; installation then succeeded using a process-local extended-path wrapper. A read-only Codex hooks/list returned 35 trusted hooks and 0 errors. This confirms the listed installation and hook inventory only; no live new-session runtime test was performed.
+
+The deployment evidence review confirmed byte-for-byte SHA-256 parity for all 21 built agent files and 42 built hook files per client, with zero missing or changed files and both restore.ps1 scripts present.
+
+### Add a project-local Antigravity bundle
+
+The operator requested rules, skills and a hook adapter for Antigravity without running Antigravity or Gemini. Generate this bundle from the shared rules and skills and provide an explicit workspace export that refuses to replace an existing `.agents` directory. Adapt the documented shell-command and model-invocation events to the shared command checks and model allowlist without treating Antigravity metadata as Claude or Codex transcript evidence. Repository Git hooks retain the authoritative delivery check. The initial adapter does not port client-specific plan approval or agent lifecycle hooks.
+
+The committed code review found that an interrupted copy could leave an incomplete .agents directory and block retries. Stage the full tree on the same volume, then publish it only once complete. Keep the destination exclusive, including on POSIX where rename can replace an empty directory.
+
+GPT-PM request c80792e1-e503-4ffe-a78c-5e479bd76e8f returned REVISE for the first commit: force UTF-8 in the generated command and reject nonexistent working directories before delegating. Decode JSON from raw bytes so Windows default text encodings cannot silently change a repository path.
+
+### Scope Antigravity to the repository tree
+
+The operator clarified that every project under `D:\Repo` needs Antigravity Harness support. A workspace export applies to one repository and Antigravity discovery stops at the repository root. Register one personal hook group, resolve workspace paths against the selected root, and inject the shared rules only for in-scope sessions. Register shared skills in the existing personal manifest because Antigravity exposes that catalog across workspaces. Preserve existing manifests in a separate snapshot and leave project files in place. No Antigravity or Gemini execution is authorized.
+
+Installed the personal registration on this workstation for D:/Repo, with originals captured at D:/tmp/harness-antigravity-repo-backup. Read-back confirmed all three hooks, 26 skills, unchanged previous skill entries, and the installed adapter's source hash. No provider was started. The installer now stages settings and rolls back ordinary publication errors while preserving unexpected concurrent edits.
+
+Final review found that an ambiguous workspace could let PreInvocation through. The adapter now rejects ambiguous model invocations while valid out-of-root workspaces remain unaffected. The installed adapter was updated atomically after matching its previous bytes to Git; the prior file is included in the local snapshot.
+
+GPT-PM request c8f2e098-1062-45c9-bb94-779c57adb420 also identified missing scope fields. Explicit empty workspacePaths and empty cwd are the documented workspace-free state. Missing fields are not that state. A known in-root cwd still activates the guards even when workspacePaths is malformed. Updated the installed adapter and confirmed source byte equality.

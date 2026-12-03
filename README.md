@@ -1,7 +1,7 @@
 # Harness v2
 
-One source for the Claude Code and Codex harness used across the operator's projects.
-`tools/build.py` validates the source and writes `out/claude` and `out/codex`. The
+One source for the Claude Code, Codex and Antigravity harness used across the operator's projects.
+`tools/build.py` validates the source and writes `out/claude`, `out/codex` and `out/antigravity`. The
 Claude home installer copies `CLAUDE.md`, generated agents, skills and hook files, and
 updates the harness hook groups in `settings.json`; unrelated settings and agent/skill
 files outside the generated set are kept, while generated paths are refreshed. The Codex home installer copies `AGENTS.md`, agents, skills,
@@ -23,7 +23,7 @@ trust still requires review in Codex settings.
 | `tools/ledger.py` | Sprint and task ledger (`.harness/ledger.json` in each project) |
 | `tools/route.py` | Deterministic reviewer router; `--history N` dry-runs it over past commits |
 | `tools/report.py` | Rebuilds the Russian HTML program report from the ledger and Git; it does not merge with an older report. When the document catalog exists, it lists required/available sources and writes linked HTML copies beside the report |
-| `tools/build.py` | Validates the source and builds `out/claude` and `out/codex`; `--install-project` wires a project |
+| `tools/build.py` | Builds the client bundles; `--install-project` wires project Git hooks and `--antigravity-project` generates Antigravity workspace configuration |
 | `tools/githooks/` | post-commit (ledger + report), pre-push (GPT-PM approval), post-merge (worktree cleanup) |
 | `tools/worktree_gc.py` | Removes merged, clean scratch worktrees |
 | `bench/` | Agent quality benchmarks: seeded defects, real pre-fix bugs, tester mutants, domain cases |
@@ -45,6 +45,37 @@ Project-specific reviewers and triggers go into `<project>/.harness/profile.json
 (same keys as `harness/routing.json`, plus `domain_specialists`).
 
 Each sprint task commit gets its own ChatGPT review through `gpt-pm-gate`. After those reviews and the sprint regression, a separate full-sprint approval binds the exact outgoing commit before delivery to `main` or `master`.
+
+## Antigravity workspace
+
+On a machine where multiple repositories share a parent folder, install one personal
+Antigravity registration instead of exporting into each repository:
+
+```powershell
+python D:/Repo/Harness_v2/tools/build.py --antigravity-root D:/Repo --backup D:/tmp/antigravity-harness-backup
+```
+
+The scoped hooks apply the Harness rule text and checks in projects under that root,
+including future projects. The skills are in Antigravity's personal catalog, which is
+visible in all workspaces. The installer preserves other hook groups and skill entries
+and saves the previous manifests (and records absent ones) in the specified backup.
+It refuses a second install over the existing Harness registration. Personal installation
+does not replace any workspace `.agents` files or add Git hooks to each repository.
+
+Generate the configuration in an existing project with
+`python tools/build.py --antigravity-project <project>`. This creates `.agents/rules/`,
+`.agents/skills/` and `.agents/hooks.json`. It refuses to overwrite an existing `.agents`
+directory. Hook paths are absolute: regenerate the configuration if you move the workspace.
+The build and exporter do not open Antigravity or call Gemini.
+
+The adapter checks Antigravity shell calls (`run_command`) with the existing Harness command
+rules and delegates permitted calls to Antigravity's permission system. Set up the project
+ledger and authoritative Git push check with `--install-project` if they are not already
+installed. `PreInvocation` allows only
+Gemini 4 Hydrogen Medium and Gemini 4 Neon Low; the shared rules specify which to choose by
+task. If the selected model is unavailable, record `NOT_RUN` without substituting a different
+model. Client-specific plan approval, transcript handling and subagent checks are outside
+this adapter's scope.
 
 ## Kill switches
 
