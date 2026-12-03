@@ -145,7 +145,11 @@ def adapt(event: str, payload: Any, workspace_root: Path | None = None,
         if scope is False:
             return {"decision": "allow"} if event == "PreToolUse" else {}
         if scope is None:
-            return _tool_denial(MALFORMED_WORKSPACE) if event == "PreToolUse" else {}
+            if event == "PreToolUse":
+                return _tool_denial(MALFORMED_WORKSPACE)
+            if event == "PreInvocation":
+                return _model_denial()
+            return {}
         if event == "SessionStart":
             return _session_start(rules_file) if rules_file is not None else {}
     if event == "PreInvocation":

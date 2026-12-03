@@ -806,4 +806,6 @@ Kind: FAILURE. Facts: final local review found that publishing the directory bef
 Kind: FAILURE. Facts: GPT-PM flagged the Windows redirected-input encoding and an unchecked working directory. Root cause: the new hook command omitted the UTF-8 setting used by the existing clients and trusted syntactic absoluteness alone. Layer caught it: exact-commit GPT-PM review. Rule: decode host JSON with its defined encoding and reject unusable working directories before policy evaluation.
 
 Kind: SHORTCOMING. Facts: the first installation example pointed to the Harness repository itself, although the operator needs all projects under one parent folder. Root cause: the example conflated the source checkout with a target workspace. Layer caught it: operator feedback. Rule: name the source and deployment scope separately and use scoped shared registration when project discovery stops at individual repository roots.
+
+Kind: FAILURE. Facts: a reviewer found that ambiguous workspace metadata returned a permissive model-hook response despite the shell hook denying equivalent input. Root cause: the global scope adapter treated invalid metadata like a valid out-of-scope session for one event. Layer caught it: exact-commit code review. Rule: distinguish invalid metadata from a verified out-of-scope workspace for every blocking hook event.
 </pre></main></body></html>
