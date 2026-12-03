@@ -40,16 +40,14 @@ def _workspace_scope(payload: Any, workspace_root: Path) -> bool | None:
     """Return True for any in-root workspace/cwd, False if all are outside, None if ambiguous."""
     if not isinstance(payload, dict):
         return None
-    paths = payload.get("workspacePaths", [])
-    if not isinstance(paths, list):
-        return None
-    candidates = list(paths)
-    if payload.get("cwd") not in (None, ""):
-        candidates.append(payload["cwd"])
-    if not candidates:
+    paths = payload.get("workspacePaths")
+    cwd = payload.get("cwd")
+    if paths == [] and cwd == "":
         return False
-
-    ambiguous = False
+    candidates = list(paths) if isinstance(paths, list) else []
+    if cwd != "":
+        candidates.append(cwd)
+    ambiguous = not isinstance(paths, list) or not isinstance(cwd, str) or not candidates
     for value in candidates:
         resolved = _resolved_absolute(value)
         if resolved is None:
