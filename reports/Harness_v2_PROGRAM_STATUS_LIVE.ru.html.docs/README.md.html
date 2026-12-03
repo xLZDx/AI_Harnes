@@ -50,6 +50,20 @@ Each sprint task commit gets its own ChatGPT review through `gpt-pm-gate`. After
 
 ## Antigravity workspace
 
+On a machine where multiple repositories share a parent folder, install one personal
+Antigravity registration instead of exporting into each repository:
+
+```powershell
+python D:/Repo/Harness_v2/tools/build.py --antigravity-root D:/Repo --backup D:/tmp/antigravity-harness-backup
+```
+
+The scoped hooks apply the Harness rule text and checks in projects under that root,
+including future projects. The skills are in Antigravity&#x27;s personal catalog, which is
+visible in all workspaces. The installer preserves other hook groups and skill entries
+and saves the previous manifests (and records absent ones) in the specified backup.
+It refuses a second install over the existing Harness registration. Personal installation
+does not replace any workspace `.agents` files or add Git hooks to each repository.
+
 Generate the configuration in an existing project with
 `python tools/build.py --antigravity-project &lt;project&gt;`. This creates `.agents/rules/`,
 `.agents/skills/` and `.agents/hooks.json`. It refuses to overwrite an existing `.agents`

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed adapter for Antigravity PreToolUse and PreInvocation hooks.
+"""Fail-closed adapter for Antigravity workspace hooks.
 
 The adapter translates Antigravity's documented run_command payload into the
 existing local rules gate. It does not launch tools, agents, or model providers.
@@ -20,6 +20,57 @@ MODEL_POLICY = (
 )
 MALFORMED_COMMAND = "Antigravity run_command was blocked because its command or absolute workspace path is missing or invalid."
 GATE_UNAVAILABLE = "Antigravity run_command was blocked because the local harness rules gate could not evaluate it."
+MALFORMED_WORKSPACE = "Antigravity hook was blocked because its workspace paths are malformed or ambiguous."
+RULES_UNAVAILABLE = "Harness rules could not be loaded for this Antigravity workspace."
+
+
+def _resolved_absolute(value: Any) -> Path | None:
+    if not isinstance(value, str) or not value.strip() or "\x00" in value:
+        return None
+    path = Path(value)
+    if not path.is_absolute():
+        return None
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _workspace_scope(payload: Any, workspace_root: Path) -> bool | None:
+    """Return True for any in-root workspace/cwd, False if all are outside, None if ambiguous."""
+    if not isinstance(payload, dict):
+        return None
+    paths = payload.get("workspacePaths", [])
+    if not isinstance(paths, list):
+        return None
+    candidates = list(paths)
+    if payload.get("cwd") not in (None, ""):
+        candidates.append(payload["cwd"])
+    if not candidates:
+        return False
+
+    ambiguous = False
+    for value in candidates:
+        resolved = _resolved_absolute(value)
+        if resolved is None:
+            ambiguous = True
+            continue
+        try:
+            # Path.is_relative_to uses the host's path semantics. On Windows this
+            # is case-insensitive and component-aware, unlike string-prefix tests.
+            if resolved.is_relative_to(workspace_root):
+                return True
+        except (OSError, RuntimeError, ValueError):
+            ambiguous = True
+    return None if ambiguous else False
+
+
+def _session_start(rules_file: Path) -> dict[str, Any]:
+    try:
+        rules = rules_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return {"injectSteps": [{"errorMessage": {"userMessage": RULES_UNAVAILABLE}}]}
+    return {"injectSteps": [{"systemMessage": {"systemMessage": rules}}]}
 
 
 def _model_denial() -> dict[str, Any]:
@@ -87,7 +138,16 @@ def _rules_gate_decision(data: dict[str, Any]) -> str | None:
     return decide(data)
 
 
-def adapt(event: str, payload: Any) -> dict[str, Any]:
+def adapt(event: str, payload: Any, workspace_root: Path | None = None,
+          rules_file: Path | None = None) -> dict[str, Any]:
+    if workspace_root is not None:
+        scope = _workspace_scope(payload, workspace_root)
+        if scope is False:
+            return {"decision": "allow"} if event == "PreToolUse" else {}
+        if scope is None:
+            return _tool_denial(MALFORMED_WORKSPACE) if event == "PreToolUse" else {}
+        if event == "SessionStart":
+            return _session_start(rules_file) if rules_file is not None else {}
     if event == "PreInvocation":
         return _pre_invocation(payload)
     if event == "PreToolUse":
@@ -97,18 +157,35 @@ def adapt(event: str, payload: Any) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    if len(args) != 1 or args[0] not in {"PreToolUse", "PreInvocation"}:
-        print("Expected PreToolUse or PreInvocation.", file=sys.stderr)
+    if not args or args[0] not in {"PreToolUse", "PreInvocation", "SessionStart"}:
+        print("Expected PreToolUse, PreInvocation, or SessionStart.", file=sys.stderr)
         return 2
-
     event = args[0]
+    workspace_root = None
+    rules_file = None
+    options = args[1:]
+    if options:
+        if len(options) != 4 or options[0] != "--workspace-root" or options[2] != "--rules-file":
+            print("Expected optional --workspace-root <path> --rules-file <path> after the event.",
+                  file=sys.stderr)
+            return 2
+        workspace_root = _resolved_absolute(options[1])
+        rules_file = _resolved_absolute(options[3])
+        if workspace_root is None or rules_file is None:
+            print("Workspace root and rules file must be absolute paths.", file=sys.stderr)
+            return 2
     try:
         payload = json.load(sys.stdin.buffer)
-        result = adapt(event, payload)
+        result = adapt(event, payload, workspace_root, rules_file)
     except Exception:
         # Return the host-native blocking response; never fail open on bad JSON
         # or an unexpected adapter error.
-        result = _model_denial() if event == "PreInvocation" else _tool_denial(GATE_UNAVAILABLE)
+        if event == "PreInvocation":
+            result = _model_denial()
+        elif event == "PreToolUse":
+            result = _tool_denial(GATE_UNAVAILABLE)
+        else:
+            result = {}
     print(json.dumps(result))
     return 0
 

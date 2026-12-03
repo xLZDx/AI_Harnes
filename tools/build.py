@@ -2,6 +2,7 @@
 
   python tools/build.py                      -> out/claude/, out/codex/ and out/antigravity/ (nothing installed)
   python tools/build.py --antigravity-project D -> create D/.agents for Antigravity
+  python tools/build.py --antigravity-root D --backup B -> install scoped Antigravity settings
   python tools/build.py --codex-project D --backup B
                                              -> D/.codex/agents/*.toml from D/.claude/agents/*.md;
                                                 replaced and stale TOML files go to B/<project>/
@@ -497,51 +498,142 @@ def copytree(src: Path, dst: Path) -> None:
     shutil.copytree(src, dst)
 
 
+ANTIGRAVITY_MODULES = ("antigravity_adapter.py", "_agentio.py", "rules_gate.py")
+
+
+def antigravity_hook_group(runtime: Path, python: str, workspace_root: Path | None = None) -> dict:
+    script = posix(runtime / "antigravity_adapter.py")
+    interpreter = python if Path(python).is_absolute() else shutil.which(python)
+    if not interpreter:
+        raise ValueError(f"Antigravity hook interpreter is not on PATH: {python}")
+    interpreter = posix(interpreter)
+    scope = (["--workspace-root", posix(workspace_root), "--rules-file", posix(runtime / "CORE.md")]
+             if workspace_root is not None else [])
+    if os.name == "nt" and any(re.search(r'[\x00-\x1f"%!?*^&|<>;$`]', p)
+                               for p in (interpreter, script, *scope)):
+        raise ValueError("Antigravity hook paths contain Windows shell metacharacters")
+
+    def handler(event: str) -> dict:
+        args = [interpreter, "-I", "-X", "utf8", script, event, *scope]
+        return {"type": "command", "command": cmdline(args) if os.name == "nt" else shlex.join(args),
+                "timeout": 45}
+
+    group = {"PreToolUse": [{"matcher": "^run_command$", "hooks": [handler("PreToolUse")]}],
+             "PreInvocation": [handler("PreInvocation")]}
+    if workspace_root is not None:
+        group["SessionStart"] = [handler("SessionStart")]
+    return group
+
+
+def publish_antigravity_tree(staged: Path, target: Path) -> None:
+    if os.name == "nt":
+        staged.rename(target)  # Windows refuses an existing destination.
+    else:
+        target.mkdir()  # Reserve the empty destination before POSIX replacement.
+        try:
+            staged.replace(target)
+        except OSError:
+            target.rmdir()
+            raise
+
+
 def emit_antigravity(target: Path, core: str, python: str) -> None:
     """Create a new project-local .agents tree. Never replace workspace settings."""
     agents = target / ".agents"
     if agents.exists() or agents.is_symlink():
         raise FileExistsError(f"Antigravity workspace already exists: {agents}")
     runtime = agents / "harness-hooks"
-    script = posix(runtime / "antigravity_adapter.py")
-    interpreter = python if Path(python).is_absolute() else shutil.which(python)
-    if not interpreter:
-        raise ValueError(f"Antigravity hook interpreter is not on PATH: {python}")
-    interpreter = posix(interpreter)
-    if os.name == "nt" and any(re.search(r'[\x00-\x1f"%!?*^&|<>;$`]', p)
-                               for p in (interpreter, script)):
-        raise ValueError("Antigravity hook paths contain Windows shell metacharacters")
     rule = '---\ntrigger: always_on\ndescription: "Harness project workflow and model policy"\n---\n\n' + core
     if len(rule.encode("utf-8")) > 24000:
         raise ValueError("Antigravity truncates rule files over 24,000 bytes")
 
-    def handler(event: str) -> dict:
-        args = [interpreter, "-I", "-X", "utf8", script, event]
-        return {"type": "command", "command": cmdline(args) if os.name == "nt" else shlex.join(args),
-                "timeout": 45}
-
-    config = {"harness-v2": {"PreToolUse": [{"matcher": "^run_command$", "hooks": [handler("PreToolUse")]}],
-                             "PreInvocation": [handler("PreInvocation")]}}
+    config = {"harness-v2": antigravity_hook_group(runtime, python)}
     with tempfile.TemporaryDirectory(prefix=".harness-antigravity-", dir=target) as temp:
         staged = Path(temp) / ".agents"
         (staged / "rules").mkdir(parents=True)
         (staged / "rules" / "harness.md").write_text(rule, encoding="utf-8", newline="\n")
         shutil.copytree(SRC / "skills", staged / "skills")
         (staged / runtime.name).mkdir()
-        for name in ("antigravity_adapter.py", "_agentio.py", "rules_gate.py"):
+        for name in ANTIGRAVITY_MODULES:
             shutil.copy2(SRC / "hooks" / name, staged / runtime.name / name)
         _write_atomic(staged / "hooks.json", json.dumps(config, indent=2) + "\n")
-        if os.name == "nt":
-            # Windows rename refuses any existing destination, including empty directories.
-            staged.rename(agents)
-        else:
-            # POSIX rename can replace an empty directory. Reserve our destination first.
-            agents.mkdir()
+        publish_antigravity_tree(staged, agents)
+
+
+def install_antigravity_root(root: Path, backup: Path, python: str) -> None:
+    """Register one local bundle for a tree of repositories without editing them."""
+    if not root.is_dir():
+        raise ValueError(f"Not a workspace root: {root}")
+    config = Path.home() / ".gemini" / "config"
+    bundle = config / "harness-v2-antigravity"
+    if config.resolve() != config or any(p.exists() or p.is_symlink() for p in (bundle, backup)):
+        raise ValueError("Antigravity config is redirected, or bundle/backup already exists")
+    hooks, skills = config / "hooks.json", config / "skills.json"
+    previous = {}
+    for path in (hooks, skills):
+        if path.is_symlink() or path.resolve() != path:
+            raise ValueError(f"Refusing redirected Antigravity setting: {path}")
+        previous[path] = path.read_bytes() if path.exists() else None
+    hook_groups, skill_manifest = (json.loads(previous[p]) if previous[p] is not None else {}
+                                   for p in (hooks, skills))
+    group_name = "harness-v2-repo-root"
+    if not isinstance(hook_groups, dict) or group_name in hook_groups or not isinstance(skill_manifest, dict):
+        raise ValueError("Antigravity settings are invalid or already contain the Harness hook group")
+    entries = skill_manifest.setdefault("entries", [])
+    if not isinstance(entries, list):
+        raise ValueError("Antigravity skills.json entries must be an array")
+    hook_groups[group_name] = antigravity_hook_group(bundle, python, root)
+    entries.append({"path": posix(bundle / "skills")})
+
+    backup.mkdir(parents=True)
+    for path, before in previous.items():
+        if before is not None:
+            (backup / path.name).write_bytes(before)
+    (backup / "manifest.json").write_text(json.dumps({
+        "config": posix(config), "bundle": posix(bundle),
+        "previously_absent": [path.name for path, before in previous.items() if before is None],
+    }, indent=2) + "\n", encoding="utf-8")
+
+    config.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".harness-antigravity-", dir=config) as temp:
+        staging = Path(temp)
+        staged = staging / "bundle"
+        shutil.copytree(SRC / "skills", staged / "skills")
+        shutil.copy2(SRC / "rules" / "CORE.md", staged / "CORE.md")
+        for name in ANTIGRAVITY_MODULES:
+            shutil.copy2(SRC / "hooks" / name, staged / name)
+        updates = {skills: skill_manifest, hooks: hook_groups}  # Activate hooks last.
+        for path, data in updates.items():
+            (staging / path.name).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+                                            encoding="utf-8", newline="\n")
+        for path, before in previous.items():
+            if (path.read_bytes() if path.exists() else None) != before:
+                raise ValueError(f"Antigravity setting changed during installation: {path}")
+        publish_antigravity_tree(staged, bundle)
+        written = {}
+        try:
+            for path in updates:
+                candidate = staging / path.name
+                expected = candidate.read_bytes()
+                candidate.replace(path)
+                written[path] = expected
+        except OSError as install_error:
             try:
-                staged.replace(agents)
-            except OSError:
-                agents.rmdir()  # Remove only our empty reservation, never a configured tree.
-                raise
+                for path, expected in written.items():
+                    if path.is_symlink() or path.read_bytes() != expected:
+                        raise OSError(f"Antigravity setting changed during rollback: {path}")
+                    before = previous[path]
+                    if before is None:
+                        path.unlink()
+                    else:
+                        rollback = staging / (path.name + ".restore")
+                        rollback.write_bytes(before)
+                        rollback.replace(path)
+                bundle.rename(staged)
+            except OSError as rollback_error:
+                raise OSError(f"{install_error}; rollback incomplete: {rollback_error}; snapshot: {backup}") from install_error
+            raise
+    print(f"Antigravity Harness configured for {root}; settings snapshot: {backup}")
 
 
 def build(python: str = "") -> int:
@@ -673,13 +765,14 @@ def main(argv=None) -> int:
     ap.add_argument("--check", action="store_true", help="only validate the source")
     ap.add_argument("--codex-project", type=Path, help="write D/.codex/agents/*.toml from D/.claude/agents/*.md")
     ap.add_argument("--antigravity-project", type=Path, help="create .agents in an existing project directory")
-    ap.add_argument("--backup", type=Path, help="with --codex-project: folder for replaced and stale TOML files")
+    ap.add_argument("--antigravity-root", type=Path, help="configure Antigravity for a tree of projects")
+    ap.add_argument("--backup", type=Path, help="snapshot directory for --codex-project or --antigravity-root")
     ap.add_argument("--python", default="", help="interpreter written into the hook configs (default: this one)")
     a = ap.parse_args(argv)
-    if sum(map(bool, (a.codex_project, a.antigravity_project, a.install_project, a.check))) > 1:
-        ap.error("--codex-project, --antigravity-project, --install-project and --check cannot be combined")
-    if a.backup and not a.codex_project:
-        ap.error("--backup is only used with --codex-project")
+    if sum(map(bool, (a.codex_project, a.antigravity_project, a.antigravity_root, a.install_project, a.check))) > 1:
+        ap.error("select only one build, export or installation mode")
+    if a.backup and not (a.codex_project or a.antigravity_root):
+        ap.error("--backup is only used with --codex-project or --antigravity-root")
     if a.force and not a.install_project:
         ap.error("--force is only used with --install-project")
     if a.codex_project:
@@ -692,6 +785,16 @@ def main(argv=None) -> int:
         return 1 if errs else 0
     if a.install_project:
         return install_project(a.install_project.resolve(), a.force)
+    if a.antigravity_root:
+        if not a.backup:
+            ap.error("--antigravity-root needs --backup")
+        try:
+            install_antigravity_root(a.antigravity_root.resolve(strict=True), a.backup.absolute(),
+                                     a.python or sys.executable)
+        except (OSError, ValueError) as e:
+            print(f"Antigravity root installation stopped: {e}", file=sys.stderr)
+            return 1
+        return 0
     if a.antigravity_project:
         try:
             core = (SRC / "rules" / "CORE.md").read_text(encoding="utf-8")

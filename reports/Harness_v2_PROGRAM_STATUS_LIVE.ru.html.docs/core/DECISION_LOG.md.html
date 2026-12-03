@@ -1143,4 +1143,10 @@ The operator requested rules, skills and a hook adapter for Antigravity without 
 The committed code review found that an interrupted copy could leave an incomplete .agents directory and block retries. Stage the full tree on the same volume, then publish it only once complete. Keep the destination exclusive, including on POSIX where rename can replace an empty directory.
 
 GPT-PM request c80792e1-e503-4ffe-a78c-5e479bd76e8f returned REVISE for the first commit: force UTF-8 in the generated command and reject nonexistent working directories before delegating. Decode JSON from raw bytes so Windows default text encodings cannot silently change a repository path.
+
+### Scope Antigravity to the repository tree
+
+The operator clarified that every project under `D:\Repo` needs Antigravity Harness support. A workspace export applies to one repository and Antigravity discovery stops at the repository root. Register one personal hook group, resolve workspace paths against the selected root, and inject the shared rules only for in-scope sessions. Register shared skills in the existing personal manifest because Antigravity exposes that catalog across workspaces. Preserve existing manifests in a separate snapshot and leave project files in place. No Antigravity or Gemini execution is authorized.
+
+Installed the personal registration on this workstation for D:/Repo, with originals captured at D:/tmp/harness-antigravity-repo-backup. Read-back confirmed all three hooks, 26 skills, unchanged previous skill entries, and the installed adapter&#x27;s source hash. No provider was started. The installer now stages settings and rolls back ordinary publication errors while preserving unexpected concurrent edits.
 </pre></main></body></html>
