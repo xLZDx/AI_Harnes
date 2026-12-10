@@ -238,8 +238,11 @@ def build(plan: dict, old: dict) -> tuple[dict, dict]:
         held = {norm(t["id"]) for t in was.get("tasks", [])}
         if all(norm(t["id"]) in held for t in sp["tasks"]):
             sp["state"], sp["closed"] = "closed", was["closed"]
-        else:  # the operator closed a smaller sprint; any added task, done or not, reopens it and drops the stale close time
-            sp["state"], sp["closed"] = "open", None
+        else:  # the operator closed a smaller sprint: the close time is dropped and the state is derived as plan_ledger does
+            # (closed only when every non-superseded task is done), so a later run that rebuilds it from the plan agrees
+            kept = [t for t in sp["tasks"] if t.get("state") != "superseded"]
+            sp["state"] = "closed" if kept and all(t.get("state") == "done" for t in kept) else "open"
+            sp["closed"] = None
     merged.setdefault("project", plan.get("project") or old.get("project"))
     return merged, stats
 

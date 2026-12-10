@@ -93,6 +93,27 @@ def test_done_plan_task_new_to_closed_sprint_opens_it_and_clears_closed(tmp_path
     assert t3["state"] == "done", t3
 
 
+def test_all_plan_derived_done_closed_sprint_with_added_done_task_is_stable(tmp_path, monkeypatch):
+    # Regression (GPT-PM 33e2689e): every ledger task is a non-genuine plan-derived done task, so build() rebuilds the
+    # sprint from the plan; the added done task clears `closed`, state is derived "closed" (all done), and a second
+    # sync must be a no-op with the same state.
+    repo = _project(tmp_path, monkeypatch, [("S01-T1", "ACCEPTED"), ("S01-T2", "ACCEPTED")])
+    path = repo / ".harness" / "ledger.json"
+    led = json.loads(path.read_text(encoding="utf-8"))
+    led["sprints"][0]["tasks"] = [_task("S01-T1", "done", genuine=False)]
+    path.write_text(json.dumps(led, indent=2), encoding="utf-8", newline="\n")
+    first = ledger_sync.sync_project(repo, False)
+    assert not first["status"].startswith("ERROR"), first
+    sp = _sprint(repo)
+    assert sp["closed"] is None, sp
+    assert sp["state"] == "closed", sp
+    assert {t["id"] for t in sp["tasks"]} == {"S01-T1", "S01-T2"}
+    second = ledger_sync.sync_project(repo, False)
+    assert second["status"] == "unchanged", second
+    sp2 = _sprint(repo)
+    assert sp2["state"] == "closed" and sp2["closed"] is None, sp2
+
+
 @pytest.mark.parametrize("closed", [None, ""])
 def test_closed_without_stamp_opens_with_open_task(tmp_path, monkeypatch, closed):
     repo = _project(tmp_path, monkeypatch, [("S01-T1", "ACCEPTED"), ("S01-T2", "NOT_STARTED")], closed=closed)
