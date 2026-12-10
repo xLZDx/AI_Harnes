@@ -114,6 +114,29 @@ def test_all_plan_derived_done_closed_sprint_with_added_done_task_is_stable(tmp_
     assert sp2["state"] == "closed" and sp2["closed"] is None, sp2
 
 
+@pytest.mark.parametrize("added_status,added_state", [("ACCEPTED", "done"), ("SUPERSEDED", "superseded")])
+def test_genuine_done_closed_sprint_with_added_closed_task_drops_stamp_and_is_stable(
+        tmp_path, monkeypatch, added_status, added_state):
+    # Regression (python-reviewer MINOR): S01-T1 is GENUINE done, so the sprint is merged, not rebuilt from the plan. The
+    # plan adds S01-T3 that is already done/superseded (no open task): the stale `closed` stamp is dropped, the state is
+    # derived "closed" (every non-superseded task done), and a second sync is a no-op. Fails without the HK-D01 block.
+    repo = _project(tmp_path, monkeypatch, [("S01-T1", "ACCEPTED"), ("S01-T3", added_status)])
+    path = repo / ".harness" / "ledger.json"
+    led = json.loads(path.read_text(encoding="utf-8"))
+    led["sprints"][0]["tasks"] = [_task("S01-T1", "done", genuine=True)]
+    path.write_text(json.dumps(led, indent=2), encoding="utf-8", newline="\n")
+    first = ledger_sync.sync_project(repo, False)
+    assert not first["status"].startswith("ERROR"), first
+    sp = _sprint(repo)
+    assert sp["closed"] is None, sp
+    assert sp["state"] == "closed", sp
+    assert {t["id"]: t["state"] for t in sp["tasks"]} == {"S01-T1": "done", "S01-T3": added_state}, sp
+    second = ledger_sync.sync_project(repo, False)
+    assert second["status"] == "unchanged", second
+    sp2 = _sprint(repo)
+    assert sp2["state"] == "closed" and sp2["closed"] is None, sp2
+
+
 @pytest.mark.parametrize("closed", [None, ""])
 def test_closed_without_stamp_opens_with_open_task(tmp_path, monkeypatch, closed):
     repo = _project(tmp_path, monkeypatch, [("S01-T1", "ACCEPTED"), ("S01-T2", "NOT_STARTED")], closed=closed)
