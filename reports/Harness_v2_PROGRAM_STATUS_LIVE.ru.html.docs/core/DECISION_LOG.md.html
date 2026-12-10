@@ -1160,4 +1160,6 @@ Problem: `tools/ledger_sync.py` (run by the pre-commit hook) reopened every clos
 Decision: after the merge, a sprint that the old ledger holds as `closed` with a `closed` time (only `ledger.py sprint-close` sets it) stays closed with that time while every merged task id was already in the old sprint. A plan that adds a task the sprint did not hold still reopens it, as before; a sprint marked closed without a close time is not protected.
 Rejected: never reopening a closed sprint (a genuinely new plan task would be hidden in closed history); rewriting the plan rows of moved tasks to SUPERSEDED (fixes one project only and loses the backlog link).
 Evidence: the same probe with the fix reports no open sprint for Virtual_scrum_team; with S3-D removed from the old S3 the sprint reopens. Test: tests/test_hkd01_sync_keep_closed.py.
+
+HK-D01 round 1 (GPT-PM MAJOR, request 9a98ef1d): a task the plan adds to an explicitly closed sprint reopened it only when the task was not done. Fix: any added task id, done or not, reopens the sprint and clears its `closed` time. Test: tests/test_hkd01_sync_keep_closed.py, 7 passed, run by functional-test-reviewer on the named file only.
 </pre></main></body></html>
