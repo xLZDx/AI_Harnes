@@ -810,4 +810,8 @@ Kind: SHORTCOMING. Facts: the first installation example pointed to the Harness 
 Kind: FAILURE. Facts: a reviewer found that ambiguous workspace metadata returned a permissive model-hook response despite the shell hook denying equivalent input. Root cause: the global scope adapter treated invalid metadata like a valid out-of-scope session for one event. Layer caught it: exact-commit code review. Rule: distinguish invalid metadata from a verified out-of-scope workspace for every blocking hook event.
 
 Kind: FAILURE. Facts: absent workspace metadata and the explicitly workspace-free state were treated alike; malformed workspace lists also hid known in-root cwd. Layer caught it: GPT-PM exact-commit review. Rule: parse the documented empty state explicitly and use positive in-scope evidence before classifying malformed input.
+
+## 2026-12-10 - Plan sync must not undo an operator&#x27;s sprint close
+
+Kind: FAILURE. Facts: after Virtual_scrum_team PR 24 the pre-commit plan sync reopened S3, U1 and U6, which the operator had closed after moving their open tasks to the backlog; a probe showed four more forced-closed sprints would reopen. Root cause: `ledger_sync.build` derived the sprint state only from task states and treated every not-done task as a reason to reopen, ignoring the explicit `closed` time written by `ledger.py sprint-close`. Layer: plan/ledger sync, no test covered a forced close. Rule: a derived state never overrides an explicit operator decision recorded in the ledger; reopen only on new evidence (a task the closed sprint did not hold).
 </pre></main></body></html>

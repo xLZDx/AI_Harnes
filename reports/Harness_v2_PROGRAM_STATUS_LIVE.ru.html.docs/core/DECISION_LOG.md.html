@@ -1153,4 +1153,11 @@ Installed the personal registration on this workstation for D:/Repo, with origin
 Final review found that an ambiguous workspace could let PreInvocation through. The adapter now rejects ambiguous model invocations while valid out-of-root workspaces remain unaffected. The installed adapter was updated atomically after matching its previous bytes to Git; the prior file is included in the local snapshot.
 
 GPT-PM request c8f2e098-1062-45c9-bb94-779c57adb420 also identified missing scope fields. Explicit empty workspacePaths and empty cwd are the documented workspace-free state. Missing fields are not that state. A known in-root cwd still activates the guards even when workspacePaths is malformed. Updated the installed adapter and confirmed source byte equality.
+
+### HK-D01: plan/ledger sync keeps operator-closed sprints closed
+
+Problem: `tools/ledger_sync.py` (run by the pre-commit hook) reopened every closed sprint that still had a task not done, either from the plan (NOT_STARTED, PARKED) or from a forced close. In Virtual_scrum_team a dry probe on the live ledger reopened LINK2, PLANFIX, REVIEW1, REVIEW2, S3, U1 and U6 and dropped the `closed` time of S3, U1 and U6, although the operator had moved their open tasks to the backlog and closed the sprints with `ledger.py sprint-close`.
+Decision: after the merge, a sprint that the old ledger holds as `closed` with a `closed` time (only `ledger.py sprint-close` sets it) stays closed with that time while every merged task id was already in the old sprint. A plan that adds a task the sprint did not hold still reopens it, as before; a sprint marked closed without a close time is not protected.
+Rejected: never reopening a closed sprint (a genuinely new plan task would be hidden in closed history); rewriting the plan rows of moved tasks to SUPERSEDED (fixes one project only and loses the backlog link).
+Evidence: the same probe with the fix reports no open sprint for Virtual_scrum_team; with S3-D removed from the old S3 the sprint reopens. Test: tests/test_hkd01_sync_keep_closed.py.
 </pre></main></body></html>
