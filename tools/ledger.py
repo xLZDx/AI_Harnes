@@ -22,7 +22,7 @@ from pathlib import Path
 
 STATES = ["todo", "in_progress", "implemented", "not_run", "verified", "done", "failed"]
 RISKS = ["trivial", "local", "multi-module", "risky"]
-TASK_LINE = re.compile(r"^Task:\s*(\S+)\s*$", re.M)
+TASK_LINE = re.compile(r"^Tasks?:\s*([A-Za-z0-9_.-]+(?:\s*,\s*[A-Za-z0-9_.-]+)*)\s*$", re.M)
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -377,36 +377,62 @@ def c_block(a, d):
     print(f"{a.id} blocked ({a.klass})")
 
 
+def _extract_task_ids(msg: str) -> list[str]:
+    ids: list[str] = []
+    for m in TASK_LINE.finditer(msg):
+        for raw in m.group(1).split(","):
+            tid = raw.strip()
+            if tid and tid not in ids:
+                ids.append(tid)
+    return ids
+
+
 def c_commit_hook(a, d):
     sha = head()
     msg = git("log", "-1", "--format=%B")
-    m = TASK_LINE.search(msg)
-    if not m:
+    tids = _extract_task_ids(msg)
+    if not tids:
         return
-    tid = m.group(1)
-    if tid in HOUSEKEEPING_TASKS:  # harness maintenance commits (the retired ci_triggers_off tool used CI-OFF) are not project tasks
-        event(d, "housekeeping-commit", task=tid, sha=sha)
-        return
-    if not any(t["id"] == tid for s in d["sprints"] for t in s["tasks"]):
-        hook_error(d, f"commit {sha[:12]} names unknown task {tid}")
-        return
-    s, t = find_task(d, tid)
+    for tid in tids:
+        if tid in HOUSEKEEPING_TASKS:  # harness maintenance commits (the retired ci_triggers_off tool used CI-OFF) are not project tasks
+            event(d, "housekeeping-commit", task=tid, sha=sha)
+            continue
+        if not any(t["id"] == tid for s in d["sprints"] for t in s["tasks"]):
+            hook_error(d, f"commit {sha[:12]} names unknown task {tid}")
+            continue
+        s, t = find_task(d, tid)
+        if s.get("state") == "closed":
+            # B16: a closed sprint is history. A late commit naming one of its tasks (a log or record) is noted, but the
+            # task state, its commit list and the sprint stay as they were closed.
+            if sha not in t.setdefault("after_close_commits", []):
+                t["after_close_commits"].append(sha)
+            code = not _docs_or_tests_only(sha)
+            event(d, "commit-after-close", task=tid, sha=sha, sprint=s.get("id"), code=code)
+            print(f"ledger: WARNING {tid} belongs to closed sprint {s.get('id')}; {sha[:7]} noted, task state unchanged "
+                  f"({t['state']}). Name a task of the open sprint for new work."
+                  + (" This commit CHANGES PRODUCT CODE that no test or review of that sprint covered." if code else ""))
+            continue
+        if sha not in t["commits"]:
+            t["commits"].append(sha)
+        recompute(t)  # a new product-code commit makes earlier verify/review stale; docs/tests-only ones do not
+        event(d, "commit", task=tid, sha=sha)
+        print(f"ledger: {tid} <- {sha[:7]} ({t['state']})")
+
+
+def c_link_commit(a, d):
+    """Attach an existing git commit to an open-sprint task (e.g. a multi-task sprint commit)."""
+    s, t = find_task(d, a.id)
     if s.get("state") == "closed":
-        # B16: a closed sprint is history. A late commit naming one of its tasks (a log or record) is noted, but the
-        # task state, its commit list and the sprint stay as they were closed.
-        if sha not in t.setdefault("after_close_commits", []):
-            t["after_close_commits"].append(sha)
-        code = not _docs_or_tests_only(sha)
-        event(d, "commit-after-close", task=tid, sha=sha, sprint=s.get("id"), code=code)
-        print(f"ledger: WARNING {tid} belongs to closed sprint {s.get('id')}; {sha[:7]} noted, task state unchanged "
-              f"({t['state']}). Name a task of the open sprint for new work."
-              + (" This commit CHANGES PRODUCT CODE that no test or review of that sprint covered." if code else ""))
-        return
+        sys.exit(f"ledger: cannot link a commit to closed sprint {s['id']}")
+    try:
+        sha = resolve(a.head) if a.head else head()
+    except GitError as e:
+        sys.exit(f"ledger: invalid commit: {e}")
     if sha not in t["commits"]:
         t["commits"].append(sha)
-    recompute(t)  # a new product-code commit makes earlier verify/review stale; docs/tests-only ones do not
-    event(d, "commit", task=tid, sha=sha)
-    print(f"ledger: {tid} <- {sha[:7]} ({t['state']})")
+    recompute(t)
+    event(d, "commit-link", task=a.id, sha=sha)
+    print(f"ledger: {a.id} <- {sha[:7]} ({t['state']})")
 
 
 TEST_ROLES = {"functional-test-reviewer", "tdd-guide", "e2e-runner"}
@@ -1030,6 +1056,7 @@ def main(argv=None) -> int:
     x.add_argument("--cause", required=True, help="the verified cause")
     x.add_argument("--case", help="OPERATOR only: " + "|".join(OPERATOR_CASES))
     sub.add_parser("commit-hook")
+    x = sub.add_parser("link-commit"); x.add_argument("id"); x.add_argument("--head", help="commit rev to link (default: HEAD)")
     x = sub.add_parser("verify"); x.add_argument("id"); x.add_argument("--result", choices=["pass", "fail", "NOT_RUN"], required=True); x.add_argument("--evidence", required=True); x.add_argument("--by", help="test agent role that ran the tests (required for pass)")
     x = sub.add_parser("review"); x.add_argument("id"); x.add_argument("--result", choices=["accepted", "changes"], required=True); x.add_argument("--findings", type=int, default=0); x.add_argument("--by", help="reviewer role(s) that ran, comma separated (required for accepted)")
     x = sub.add_parser("tokens"); x.add_argument("id"); x.add_argument("--code", type=int, default=0); x.add_argument("--tests", type=int, default=0); x.add_argument("--docs", type=int, default=0)

@@ -27,9 +27,9 @@ Judge whether tests can falsify the changed behavior, not whether the suite is l
 - **Review:** read-only; report findings on an existing suite against a change.
 
 ## Running
-- Run the task's own tests once after the task (all files you wrote for it, not a sample).
-- Run the whole own set once, at sprint end only.
-- Never run repo-wide suites, lint, typecheck, build or CI.
+- Run the task's own tests before each commit and GPT-PM task approval (as many runs as needed until green; all files you wrote for it, not a sample).
+- At sprint end, run a full re-run of all sprint tests you wrote for the overall sprint GPT-PM approval.
+- Never run auto-generated Python test suites, `vitest`, `npm test`, `pytest`, `lint`, `typecheck`, `build`, `verify` scripts, or CI.
 
 ## Expected values
 Expected values come only from examples in the spec or an independent formula, never computed in your head or copied from the implementation's output.

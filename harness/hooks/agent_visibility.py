@@ -9,10 +9,10 @@ Contract (GPT-PM plan rounds 4-5):
     FINISHED_CONFIRMED (STOP seen), ACTIVE_CONFIRMED (a later event of that agent was recorded in `activity`, younger than
     UNKNOWN_AFTER_S). Only a STOP finishes a run. Completed evictions are kept in history.jsonl; unfinished runs stay live
     up to MAX_ACTIVE_ENTRIES, after which a new start is reported as unrecorded rather than growing state without bound.
-  * Claude shows hook output with {"systemMessage": ...}. Codex has no such field: the line goes to stderr, which is NOT
-    claimed to be visible to the user.
+  * Claude shows hook output with {"systemMessage": ...}. Codex and Antigravity have no such field: the line goes to
+    stderr, which is NOT claimed to be visible to the user.
   * The hook never blocks agent execution; persistence errors are reported in its START/STOP output.
-Used two ways: imported by agent_model_gate.py (announce_start after an allowed spawn) and run as a SubagentStop hook.
+Used by agent_model_gate.py and Claude/Codex lifecycle hooks; Antigravity calls it from its invoke_subagent pre/post hooks.
 """
 from __future__ import annotations
 
@@ -393,7 +393,7 @@ def task_id(cwd: str) -> str:
 
 
 def _emit(line: str, client: str) -> None:
-    if client == "codex":
+    if client in ("codex", "antigravity"):
         sys.stderr.write(line + "\n")
     else:
         sys.stdout.write(json.dumps({"systemMessage": line}, ensure_ascii=False))

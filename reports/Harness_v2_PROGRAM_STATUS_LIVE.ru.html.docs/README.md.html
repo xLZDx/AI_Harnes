@@ -2,8 +2,8 @@
 <!-- harness-report document v1 -->
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:1rem/1.55 system-ui;margin:2rem auto;padding:0 1rem;max-width:76rem}pre{overflow:auto;white-space:pre-wrap}</style><title>README.md</title></head><body><nav aria-label="Документация проекта"><p><a href="../Harness_v2_PROGRAM_STATUS_LIVE.ru.html">Программный отчёт</a> · <a href="../../README.md">Открыть исходник: README.md</a></p></nav><main><pre># Harness v2
 
-One source for the Claude Code, Codex and Antigravity harness used across the operator&#x27;s projects.
-`tools/build.py` validates the source and writes `out/claude`, `out/codex` and `out/antigravity`. The
+One source for the Claude Code, Codex, Antigravity and Cline harness used across the operator&#x27;s projects.
+`tools/build.py` validates the source and writes `out/claude`, `out/codex`, `out/antigravity` and `out/cline`. The
 Claude home installer copies `CLAUDE.md`, generated agents, skills and hook files, and
 updates the harness hook groups in `settings.json`; unrelated settings and agent/skill
 files outside the generated set are kept, while generated paths are refreshed. The Codex home installer copies `AGENTS.md`, agents, skills,
@@ -18,7 +18,7 @@ trust still requires review in Codex settings.
 | `harness/rules/CORE.md` | The only global rules file (becomes `CLAUDE.md` and `AGENTS.md`) |
 | `harness/manifest.json` | Every agent and skill, where it came from, what changed, what was dropped |
 | `harness/agents/` | 21 agent definitions; Claude subagents use Sonnet (latest), Codex agents use `gpt-6-luna`; both use medium effort |
-| `harness/skills/` | 26 skills |
+| `harness/skills/` | Shared skill catalog, including optional DeepSeek Stack workflows |
 | `harness/commands/` | `/plan`, `/next`, `/verify`, `/ship`, `/close` |
 | `harness/routing.json` | Rules for choosing 0-4 reviewers per task |
 | `.harness/report-documents.json` | Optional repository-relative sources for the report&#x27;s documentation panel |
@@ -48,6 +48,53 @@ Project-specific reviewers and triggers go into `&lt;project&gt;/.harness/profil
 
 Each sprint task commit gets its own ChatGPT review through `gpt-pm-gate`. After those reviews and the sprint regression, a separate full-sprint approval binds the exact outgoing commit before delivery to `main` or `master`.
 
+## Client capabilities and agent evidence
+
+All four clients use the same core rules and skill sources. Their adapters are
+client-specific because each client exposes different lifecycle events:
+
+| Client | Shared rules and skills | Native Harness hooks | Agent-run evidence |
+| --- | --- | --- | --- |
+| Claude Code | Yes | Full generated hook set | Start/stop hooks |
+| Codex | Yes | Full generated hook set | Start/stop hooks; hooks must be trusted in Codex settings |
+| Antigravity | Yes | Session rules, shell policy and subagent tool hooks | Records each `invoke_subagent` entry from the documented `Subagents` array |
+| Cline VS Code/JetBrains extension | Yes | Project Git hooks and Cline rules/skills; Cline plugins are not supported by these extensions | No Harness lifecycle hook in this adapter; use Claude Code or Codex to run required testers/reviewers and record their evidence |
+
+The Cline CLI, SDK and Kanban support plugins, but the current Harness Cline
+installer only installs shared rules and skills; it does not install a Cline
+plugin. Do not treat the Cline extension&#x27;s conversation as recorded agent
+evidence.
+
+The commit record is independent of agent evidence. A task without a commit
+linked in the ledger cannot be verified. Use the real commit for that task
+and the project&#x27;s normal commit attribution workflow.
+
+## Cline
+
+Install the shared rules and skills once for the current Windows user:
+
+```powershell
+python D:/Repo/Harness_v2/tools/build.py --cline-home &quot;$env:USERPROFILE/.cline&quot;
+```
+
+Cline reads the installed rule in `~/.cline/rules/` and skills in `~/.cline/skills/`
+across workspaces. It also reads a workspace&#x27;s own `AGENTS.md`. Identical files are
+left in place. Replacing a different Harness-owned file requires a new `--backup`
+directory; unrelated files are preserved. The project Git hooks installed by
+`--install-project` apply to Git commands from Cline too. The Cline bundle provides
+instructions and skills and leaves Cline&#x27;s native tool permissions alone. VS Code
+and JetBrains extensions do not load Cline plugins, so agent lifecycle evidence
+must come from Claude Code, Codex or Antigravity hooks.
+
+## DeepSeek Stack skills
+
+The `ds-*` skills in the shared catalog are opt-in Harness adaptations of
+[DeepSeek Stack at d4f1ebe](https://github.com/aicodeking/deepseek-stack/tree/d4f1ebe72e8314c3a0c6135bb82f623c650f7218).
+Invoke a skill by its exact name. The shared Harness workflow governs test
+permission, agent routing, ChatGPT reviews and delivery. The `ds-watch-pr`
+adaptation uses the client&#x27;s normal pull request status tools. The bundle
+contains skill instructions and requires no DeepSeek provider configuration.
+
 ## Antigravity workspace
 
 On a machine where multiple repositories share a parent folder, install one personal
@@ -60,8 +107,9 @@ python D:/Repo/Harness_v2/tools/build.py --antigravity-root D:/Repo --backup D:/
 The scoped hooks apply the Harness rule text and checks in projects under that root,
 including future projects. The skills are in Antigravity&#x27;s personal catalog, which is
 visible in all workspaces. The installer preserves other hook groups and skill entries
-and saves the previous manifests (and records absent ones) in the specified backup.
-It refuses a second install over the existing Harness registration. Personal installation
+and saves the previous manifests and bundle (and records absent manifests) in the
+specified backup. A later install updates only the identifiable Harness registration
+and bundle; it preserves other hook groups and skill entries. Personal installation
 does not replace any workspace `.agents` files or add Git hooks to each repository.
 
 Generate the configuration in an existing project with
@@ -71,13 +119,14 @@ directory. Hook paths are absolute: regenerate the configuration if you move the
 The build and exporter do not open Antigravity or call Gemini.
 
 The adapter checks Antigravity shell calls (`run_command`) with the existing Harness command
-rules and delegates permitted calls to Antigravity&#x27;s permission system. Set up the project
+rules, records `invoke_subagent` starts and completions, and delegates permitted
+calls to Antigravity&#x27;s permission system. Set up the project
 ledger and authoritative Git push check with `--install-project` if they are not already
-installed. `PreInvocation` allows only
-Gemini 4 Hydrogen Medium and Gemini 4 Neon Low; the shared rules specify which to choose by
-task. If the selected model is unavailable, record `NOT_RUN` without substituting a different
-model. Client-specific plan approval, transcript handling and subagent checks are outside
-this adapter&#x27;s scope.
+installed. The shared rules specify Gemini 4 Hydrogen Medium and Gemini 4 Neon Low by task.
+Antigravity&#x27;s model selector remains usable without a Harness pre-invocation check.
+If the selected model is unavailable, record `NOT_RUN` without substituting a different
+model. The build and exporter do not open Antigravity or call Gemini; live hook execution has
+not been verified in this session.
 
 ## Kill switches
 

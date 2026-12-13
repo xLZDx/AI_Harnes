@@ -1,4 +1,4 @@
-# Harness core rules (Claude and Codex; Antigravity agent routing)
+# Harness core rules (Claude Code, Codex, Antigravity and Cline)
 
 One file of rules for every project. Project specifics live in the project's own profile
 (`.harness/profile.json`) and its `AGENTS.md`. The operator's latest explicit instruction
@@ -29,22 +29,25 @@ in the same message cancels the edit authorization.
 - Documents are written before the project starts and updated once at sprint end.
 - Target budget: code 40 %, tests 40 %, documents 20 %.
 
-## Operator development rules (operator 2026-11-12, binding on every project and both clients)
+## Operator development rules (operator 2026-11-12, binding on every project and client)
 1. Documentation first: TDD, design, master plan, sprint planning plan with epics and stories, test coverage derived from
    requirements and stories (adjusted during development). After all documents exist: several review rounds with internal
    agents until consensus, then fixes, then a final GPT-PM review. A new project gets this in full; an existing project gets
    one review of all documentation by a local agent (with fixes if needed) to establish where it stands and what is next.
 2. Implementation starts only after the documentation is approved, on the accepted plan and sprint scope. One PR per
-   sprint. Commit everything as work goes, but ALL testing and checks run only when the sprint's stories are coded, before
-   the push (no automatic tests, see rule 4). Then `functional-test-reviewer` and `e2e-runner` write the functional tests
-   and acceptance criteria and execute them; fix every bug found, then regression, round after round until green. Then
-   only the reviewers this change needs (not all agents) run, reach consensus, and every finding is fixed. Then the final
-   GPT-PM round, which accepts the functional test results and the agent review as evidence.
+   sprint. Commit everything as work goes: before each commit and GPT-PM task approval, `functional-test-reviewer` and
+   `e2e-runner` write the task's functional/E2E tests from acceptance criteria and run them as many times as needed until
+   green (never auto-generated tests, see rule 4). At sprint end, after all sprint stories are coded and before the final
+   push, run a full re-run of all sprint tests authored by `functional-test-reviewer` and `e2e-runner` (fix every bug
+   found, then regression, round after round until green). Then only the reviewers this change needs (not all agents) run,
+   reach consensus, and every finding is fixed. Then the final GPT-PM round for overall sprint APPROVE, which accepts
+   the full sprint test re-run results and the agent review as evidence.
 3. After each task commit, send that exact commit to GPT-PM. The final push, PR and merge require a separate
    GPT-PM APPROVE for the full sprint at the exact outgoing commit.
-4. CI, pytest suites and other automatic checks are never run and never used as evidence. GitHub workflows started by
-   push, pull_request or schedule are switched off; the harness refuses such a push. Prohibited: full npm test, vitest
-   suites, lint, typecheck, verify scripts.
+4. CI, auto-generated Python test suites, `pytest`, `vitest`, `npm test`, `lint`, `typecheck`, `build`, and `verify`
+   scripts are never run and never used as evidence. GitHub workflows started by push, pull_request or schedule are
+   switched off; the harness refuses such a push. Tests authored and executed by `functional-test-reviewer` and
+   `e2e-runner` are explicitly permitted and required (before each commit and as a full sprint re-run at sprint end).
 5. Unneeded governance is removed, but the history of every commit stays in git.
 6. Every commit carries a full record of what went in and why (`core/DECISION_LOG.md` entry, or another document that gives
    a new developer who knows nothing about the project the full picture).
@@ -90,7 +93,7 @@ Coder final reports use this format:
 - Never use an agent without a role (`general-purpose`) as a reviewer or tester.
 - Agents are chosen once per sprint, at the final task, by `.harness-tools/route.py` from the changed files: 0-4
   reviewers by risk. Choice and reason are written to the ledger. Never launch all agents at once.
-- Every Agent call's description names the agent role; the START and STOP lines show it.
+- Every Agent call's description names the agent role. Claude Code and Codex record lifecycle events with native hooks; Antigravity records each child listed under `invoke_subagent`'s `Subagents` argument using its pre/post tool hooks. Cline's VS Code and JetBrains extensions do not load plugins and have no Harness agent-lifecycle adapter; do not use those sessions as tester/reviewer-run evidence. `python tools/metrics.py` shows what the installed hooks recorded.
 - `security-reviewer` is never automatic: only for a trust-boundary change listed in the
   project profile, or on operator request.
 - A reviewer gets the diff file, the changed-file list and the acceptance criteria, not the
@@ -104,10 +107,13 @@ Coder final reports use this format:
 ## Tests
 - Only `functional-test-reviewer`, `tdd-guide` and `e2e-runner` write and run tests.
 - Tests come from acceptance criteria; expected values from spec examples or an independent
-  formula. They run when the sprint's stories are coded (rule 2), on named test files only.
-- Prohibited: full test suites, vitest suites, pytest runs the operator banned, lint,
-  typecheck, verify scripts, mutation runs. A request for one is recorded as
-  "prohibited by operator" and never blocks work.
+  formula. `functional-test-reviewer` and `e2e-runner` write and run them before each commit and
+  GPT-PM task approval (as many runs as needed), plus a full re-run of all sprint tests at sprint end
+  for the overall sprint GPT-PM approval.
+- Prohibited: auto-generated Python test suites, `vitest` suites, `npm test`, `pytest` runs, `lint`,
+  `typecheck`, `build`, `verify` scripts, mutation runs, and CI. Tests authored and run by
+  `functional-test-reviewer` and `e2e-runner` are NOT prohibited (both focused and full sprint re-runs).
+  A request for a prohibited check is recorded as "prohibited by operator" and never blocks work.
 
 ## Review and delivery
 - GPT-PM (skill `gpt-pm-gate`) reviews every commit of every task by exact SHA. Record each actual verdict,
@@ -164,9 +170,7 @@ Coder final reports use this format:
 - A turn does not end while its ledger tasks are open (`session_close_gate`); a task that cannot proceed is marked with
   `ledger.py block <ID> --class OPERATOR|EXTERNAL|PROHIBITED --cause "<verified cause>"`.
 - Never print secret values; change or delete a credential only with proof bound to that same credential (`secret_guard`).
-- Every agent start and stop is recorded with the agent type and shown where the client allows: Claude Code prints a hook message and the
-  status line lists the active agents (the live check of the on-screen result is still open); Codex gets the line on stderr only, which is
-  logged but NOT confirmed to be visible to the operator. `python tools/metrics.py` shows what the hooks did.
+- Agent start/stop visibility depends on the client adapter: Claude Code uses its lifecycle hooks; Codex writes hook output to stderr, which is logged but NOT confirmed visible to the operator; Antigravity records subagent tool calls. Cline VS Code/JetBrains has no Harness lifecycle hooks because its extensions do not load plugins. `python tools/metrics.py` shows what the hooks did.
 - A recommended option of a question the operator leaves unanswered for 10 minutes is accepted, except risk-class questions.
 
 ## Safety

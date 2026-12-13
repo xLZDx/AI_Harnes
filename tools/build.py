@@ -1,8 +1,9 @@
-"""Build the harness for Claude Code, Codex and Antigravity from one source (harness/).
+"""Build the harness for Claude Code, Codex, Antigravity and Cline from one source (harness/).
 
-  python tools/build.py                      -> out/claude/, out/codex/ and out/antigravity/ (nothing installed)
+  python tools/build.py                      -> out/claude/, out/codex/, out/antigravity/ and out/cline/ (nothing installed)
   python tools/build.py --antigravity-project D -> create D/.agents for Antigravity
   python tools/build.py --antigravity-root D --backup B -> install scoped Antigravity settings
+  python tools/build.py --cline-home D        -> install shared rules and skills in Cline's home
   python tools/build.py --codex-project D --backup B
                                              -> D/.codex/agents/*.toml from D/.claude/agents/*.md;
                                                 replaced and stale TOML files go to B/<project>/
@@ -498,7 +499,7 @@ def copytree(src: Path, dst: Path) -> None:
     shutil.copytree(src, dst)
 
 
-ANTIGRAVITY_MODULES = ("antigravity_adapter.py", "_agentio.py", "rules_gate.py")
+ANTIGRAVITY_MODULES = ("antigravity_adapter.py", "_agentio.py", "agent_visibility.py", "rules_gate.py")
 
 
 def antigravity_hook_group(runtime: Path, python: str, workspace_root: Path | None = None) -> dict:
@@ -518,8 +519,15 @@ def antigravity_hook_group(runtime: Path, python: str, workspace_root: Path | No
         return {"type": "command", "command": cmdline(args) if os.name == "nt" else shlex.join(args),
                 "timeout": 45}
 
-    group = {"PreToolUse": [{"matcher": "^run_command$", "hooks": [handler("PreToolUse")]}],
-             "PreInvocation": [handler("PreInvocation")]}
+    group = {
+        "PreToolUse": [
+            {"matcher": "^run_command$", "hooks": [handler("PreToolUse")]},
+            {"matcher": "^invoke_subagent$", "hooks": [handler("PreToolUse")]},
+        ],
+        "PostToolUse": [
+            {"matcher": "^invoke_subagent$", "hooks": [handler("PostToolUse")]},
+        ],
+    }
     if workspace_root is not None:
         group["SessionStart"] = [handler("SessionStart")]
     return group
@@ -561,13 +569,15 @@ def emit_antigravity(target: Path, core: str, python: str) -> None:
 
 
 def install_antigravity_root(root: Path, backup: Path, python: str) -> None:
-    """Register one local bundle for a tree of repositories without editing them."""
+    """Install or safely refresh the managed bundle for a tree of repositories."""
     if not root.is_dir():
         raise ValueError(f"Not a workspace root: {root}")
     config = Path.home() / ".gemini" / "config"
     bundle = config / "harness-v2-antigravity"
-    if config.resolve() != config or any(p.exists() or p.is_symlink() for p in (bundle, backup)):
-        raise ValueError("Antigravity config is redirected, or bundle/backup already exists")
+    if config.resolve() != config or backup.exists() or backup.is_symlink():
+        raise ValueError("Antigravity config is redirected, or backup already exists")
+    if bundle.is_symlink() or (bundle.exists() and not bundle.is_dir()):
+        raise ValueError(f"Refusing redirected or invalid Antigravity bundle: {bundle}")
     hooks, skills = config / "hooks.json", config / "skills.json"
     previous = {}
     for path in (hooks, skills):
@@ -577,13 +587,24 @@ def install_antigravity_root(root: Path, backup: Path, python: str) -> None:
     hook_groups, skill_manifest = (json.loads(previous[p]) if previous[p] is not None else {}
                                    for p in (hooks, skills))
     group_name = "harness-v2-repo-root"
-    if not isinstance(hook_groups, dict) or group_name in hook_groups or not isinstance(skill_manifest, dict):
-        raise ValueError("Antigravity settings are invalid or already contain the Harness hook group")
+    if not isinstance(hook_groups, dict) or not isinstance(skill_manifest, dict):
+        raise ValueError("Antigravity settings are invalid")
     entries = skill_manifest.setdefault("entries", [])
     if not isinstance(entries, list):
         raise ValueError("Antigravity skills.json entries must be an array")
+    skill_path = posix(bundle / "skills")
+    managed_entries = [entry for entry in entries if isinstance(entry, dict) and entry.get("path") == skill_path]
+    updating = group_name in hook_groups or bundle.exists() or bool(managed_entries)
+    if updating:
+        if group_name not in hook_groups or not bundle.is_dir() or len(managed_entries) != 1:
+            raise ValueError("Antigravity Harness registration is partial or not safely identifiable")
+        old_group = json.dumps(hook_groups[group_name], sort_keys=True)
+        if "harness-v2-antigravity" not in old_group:
+            raise ValueError("Existing Antigravity hook group does not point to the managed Harness bundle")
+    else:
+        hook_groups[group_name] = {}
+        entries.append({"path": skill_path})
     hook_groups[group_name] = antigravity_hook_group(bundle, python, root)
-    entries.append({"path": posix(bundle / "skills")})
 
     backup.mkdir(parents=True)
     for path, before in previous.items():
@@ -592,7 +613,10 @@ def install_antigravity_root(root: Path, backup: Path, python: str) -> None:
     (backup / "manifest.json").write_text(json.dumps({
         "config": posix(config), "bundle": posix(bundle),
         "previously_absent": [path.name for path, before in previous.items() if before is None],
+        "updated_existing_install": updating,
     }, indent=2) + "\n", encoding="utf-8")
+    if updating:
+        shutil.copytree(bundle, backup / "bundle")
 
     config.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".harness-antigravity-", dir=config) as temp:
@@ -609,7 +633,15 @@ def install_antigravity_root(root: Path, backup: Path, python: str) -> None:
         for path, before in previous.items():
             if (path.read_bytes() if path.exists() else None) != before:
                 raise ValueError(f"Antigravity setting changed during installation: {path}")
-        publish_antigravity_tree(staged, bundle)
+        old_bundle = staging / "old-bundle"
+        if updating:
+            bundle.rename(old_bundle)
+        try:
+            publish_antigravity_tree(staged, bundle)
+        except OSError:
+            if updating and old_bundle.exists():
+                old_bundle.rename(bundle)
+            raise
         written = {}
         try:
             for path in updates:
@@ -629,11 +661,100 @@ def install_antigravity_root(root: Path, backup: Path, python: str) -> None:
                         rollback = staging / (path.name + ".restore")
                         rollback.write_bytes(before)
                         rollback.replace(path)
-                bundle.rename(staged)
+                if bundle.exists():
+                    bundle.rename(staged)
+                if updating and old_bundle.exists():
+                    old_bundle.rename(bundle)
             except OSError as rollback_error:
                 raise OSError(f"{install_error}; rollback incomplete: {rollback_error}; snapshot: {backup}") from install_error
             raise
     print(f"Antigravity Harness configured for {root}; settings snapshot: {backup}")
+
+
+def emit_cline(home: Path, core: str, backup: Path | None = None) -> None:
+    """Install or refresh Harness-owned Cline files; snapshot differing files before replacement."""
+    home.mkdir(parents=True, exist_ok=True)
+    if home.resolve() != home:
+        raise ValueError(f"Cline home is redirected: {home}")
+    if backup is not None and (backup.exists() or backup.is_symlink()):
+        raise ValueError(f"Cline backup already exists: {backup}")
+    payload = {"rules/harness-v2.md": core.encode("utf-8")}
+    skills = SRC / "skills"
+    for source in sorted(skills.rglob("*")):
+        if source.is_file() and "__pycache__" not in source.parts and source.suffix != ".pyc":
+            payload[(Path("skills") / source.relative_to(skills)).as_posix()] = source.read_bytes()
+    pending: dict[Path, bytes] = {}
+    previous: dict[Path, bytes | None] = {}
+    for name, content in payload.items():
+        target = home / name
+        if target.resolve() != target:
+            raise ValueError(f"Cline path must not be redirected: {target}")
+        if target.is_file() and target.read_bytes() == content:
+            continue
+        if target.exists() and not target.is_file():
+            raise ValueError(f"Cline target is not a regular file: {target}")
+        if any(parent.exists() and not parent.is_dir() for parent in target.parents):
+            raise ValueError(f"Cline target parent is not a directory: {target}")
+        before = target.read_bytes() if target.exists() else None
+        if before is not None and backup is None:
+            raise ValueError(f"Cline installation would replace existing content; pass --backup <new-folder>: {target}")
+        pending[target] = content
+        previous[target] = before
+
+    if backup is not None:
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        backup.mkdir()
+        for target, before in previous.items():
+            if before is not None:
+                rel = target.relative_to(home)
+                saved = backup / rel
+                saved.parent.mkdir(parents=True, exist_ok=True)
+                saved.write_bytes(before)
+        (backup / "manifest.json").write_text(json.dumps({
+            "home": str(home),
+            "replaced": [p.relative_to(home).as_posix() for p, value in previous.items() if value is not None],
+            "created": [p.relative_to(home).as_posix() for p, value in previous.items() if value is None],
+        }, indent=2) + "\n", encoding="utf-8")
+
+    written: dict[Path, bytes] = {}
+    try:
+        for target, content in pending.items():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_symlink() or (target.read_bytes() if target.exists() else None) != previous[target]:
+                raise OSError(f"Cline target changed during install: {target}")
+            fd, temp_name = tempfile.mkstemp(prefix=f".{target.name}.harness-", suffix=".tmp",
+                                             dir=target.parent)
+            temp = Path(temp_name)
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(content)
+                os.replace(temp, target)
+            except BaseException:
+                temp.unlink(missing_ok=True)
+                raise
+            written[target] = content
+    except OSError as install_error:
+        try:
+            for target, content in written.items():
+                if target.is_symlink() or target.read_bytes() != content:
+                    raise OSError(f"Cline target changed during rollback: {target}")
+                before = previous[target]
+                if before is None:
+                    target.unlink()
+                else:
+                    fd, temp_name = tempfile.mkstemp(prefix=f".{target.name}.restore-", suffix=".tmp",
+                                                     dir=target.parent)
+                    temp = Path(temp_name)
+                    try:
+                        with os.fdopen(fd, "wb") as stream:
+                            stream.write(before)
+                        os.replace(temp, target)
+                    except BaseException:
+                        temp.unlink(missing_ok=True)
+                        raise
+        except OSError as rollback_error:
+            raise OSError(f"{install_error}; rollback incomplete; snapshot: {backup}: {rollback_error}") from install_error
+        raise
 
 
 def build(python: str = "") -> int:
@@ -677,9 +798,16 @@ def build(python: str = "") -> int:
         shutil.rmtree(a, onexc=_rm_readonly)
     a.mkdir(parents=True)
     emit_antigravity(a, core, python)
+    cline = OUT / "cline"
+    if cline.resolve() != cline:
+        raise ValueError(f"Cline build output must not be redirected: {cline}")
+    if cline.exists():
+        shutil.rmtree(cline, onexc=_rm_readonly)
+    emit_cline(cline, core)
     n_a, n_s = len(manifest["agents"]), len(manifest["skills"])
     print(f"built out/claude and out/codex: {n_a} agents, {n_s} skills, {len(list((SRC / 'commands').glob('*.md')))} commands")
-    print(f"built out/antigravity/.agents: rules, {n_s} skills, shell and model hooks")
+    print(f"built out/antigravity/.agents: rules, {n_s} skills, shell hook")
+    print(f"built out/cline: rules and {n_s} skills")
     return 0
 
 
@@ -766,13 +894,15 @@ def main(argv=None) -> int:
     ap.add_argument("--codex-project", type=Path, help="write D/.codex/agents/*.toml from D/.claude/agents/*.md")
     ap.add_argument("--antigravity-project", type=Path, help="create .agents in an existing project directory")
     ap.add_argument("--antigravity-root", type=Path, help="configure Antigravity for a tree of projects")
-    ap.add_argument("--backup", type=Path, help="snapshot directory for --codex-project or --antigravity-root")
+    ap.add_argument("--cline-home", type=Path, help="install global rules and skills in Cline's home")
+    ap.add_argument("--backup", type=Path, help="new snapshot directory for --codex-project, --antigravity-root, or Cline updates")
     ap.add_argument("--python", default="", help="interpreter written into the hook configs (default: this one)")
     a = ap.parse_args(argv)
-    if sum(map(bool, (a.codex_project, a.antigravity_project, a.antigravity_root, a.install_project, a.check))) > 1:
+    modes = (a.codex_project, a.antigravity_project, a.antigravity_root, a.cline_home, a.install_project, a.check)
+    if sum(map(bool, modes)) > 1:
         ap.error("select only one build, export or installation mode")
-    if a.backup and not (a.codex_project or a.antigravity_root):
-        ap.error("--backup is only used with --codex-project or --antigravity-root")
+    if a.backup and not (a.codex_project or a.antigravity_root or a.cline_home):
+        ap.error("--backup is only used with --codex-project, --antigravity-root, or --cline-home")
     if a.force and not a.install_project:
         ap.error("--force is only used with --install-project")
     if a.codex_project:
@@ -785,6 +915,16 @@ def main(argv=None) -> int:
         return 1 if errs else 0
     if a.install_project:
         return install_project(a.install_project.resolve(), a.force)
+    if a.cline_home:
+        try:
+            home = a.cline_home.absolute()
+            core = (SRC / "rules" / "CORE.md").read_text(encoding="utf-8")
+            emit_cline(home, core, a.backup.absolute() if a.backup else None)
+        except (OSError, ValueError) as e:
+            print(f"Cline installation stopped: {e}", file=sys.stderr)
+            return 1
+        print(f"Cline rules and skills installed in {home}")
+        return 0
     if a.antigravity_root:
         if not a.backup:
             ap.error("--antigravity-root needs --backup")

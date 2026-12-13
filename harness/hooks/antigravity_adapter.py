@@ -7,17 +7,15 @@ existing local rules gate. It does not launch tools, agents, or model providers.
 from __future__ import annotations
 
 import json
+import hashlib
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
 
 
-ALLOWED_MODELS = frozenset({"gemini-4-hydrogen-medium", "gemini-4-neon-low"})
-MODEL_POLICY = (
-    "Select gemini-4-hydrogen-medium for typical code and UI, or "
-    "gemini-4-neon-low for complex logic. Other or unspecified models are not allowed."
-)
+GENERIC_SUBAGENT_TYPES = frozenset({"self", "research", "browser", "image-generator", "general-purpose"})
 MALFORMED_COMMAND = "Antigravity run_command was blocked because its command or absolute workspace path is missing or invalid."
 GATE_UNAVAILABLE = "Antigravity run_command was blocked because the local harness rules gate could not evaluate it."
 MALFORMED_WORKSPACE = "Antigravity hook was blocked because its workspace paths are malformed or ambiguous."
@@ -71,24 +69,101 @@ def _session_start(rules_file: Path) -> dict[str, Any]:
     return {"injectSteps": [{"systemMessage": {"systemMessage": rules}}]}
 
 
-def _model_denial() -> dict[str, Any]:
-    return {
-        "terminationBehavior": "terminate",
-        "injectSteps": [{"errorMessage": {"userMessage": MODEL_POLICY}}],
-    }
-
-
 def _tool_denial(reason: str) -> dict[str, Any]:
     return {"decision": "deny", "reason": reason}
 
 
-def _pre_invocation(payload: Any) -> dict[str, Any]:
-    if not isinstance(payload, dict) or payload.get("hookEventName") != "PreInvocation":
-        return _model_denial()
-    model = payload.get("modelName")
-    if not isinstance(model, str) or model.strip().casefold() not in ALLOWED_MODELS:
-        return _model_denial()
-    return {}
+def _normalize_role(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    cleaned = re.sub(r"[\s_]+", "-", value.strip().lower())
+    return re.sub(r"-{2,}", "-", cleaned).strip("-")
+
+
+def _subagent_role(spec: dict[str, Any]) -> str:
+    type_name = _normalize_role(spec.get("TypeName"))
+    role = _normalize_role(spec.get("Role"))
+    if type_name and type_name not in GENERIC_SUBAGENT_TYPES:
+        return type_name
+    if role:
+        return role
+    return type_name or "agent"
+
+
+def _subagent_cwd(payload: dict[str, Any], spec: dict[str, Any]) -> str:
+    workspace = spec.get("Workspace")
+    if isinstance(workspace, str) and workspace.strip():
+        resolved = _resolved_absolute(workspace)
+        if resolved is not None and resolved.is_dir():
+            return str(resolved)
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str) and cwd.strip():
+        resolved = _resolved_absolute(cwd)
+        if resolved is not None and resolved.is_dir():
+            return str(resolved)
+    paths = payload.get("workspacePaths")
+    if isinstance(paths, list):
+        for value in paths:
+            resolved = _resolved_absolute(value)
+            if resolved is not None and resolved.is_dir():
+                return str(resolved)
+    return ""
+
+
+def _record_subagent(event: str, payload: dict[str, Any]) -> None:
+    call = payload.get("toolCall")
+    if not isinstance(call, dict):
+        return
+    args = call.get("args") if isinstance(call.get("args"), dict) else {}
+    specs = args.get("Subagents")
+    if not isinstance(specs, list):
+        print("[agent] Antigravity invoke_subagent has no Subagents array; lifecycle evidence not recorded",
+              file=sys.stderr)
+        return
+    call_id = str(call.get("id") or "")
+    if not call_id:
+        print("[agent] Antigravity invoke_subagent has no tool-call ID; lifecycle evidence not recorded",
+              file=sys.stderr)
+        return
+    session = str(payload.get("conversationId") or "")
+    hooks_dir = str(Path(__file__).resolve().parent)
+    if hooks_dir not in sys.path:
+        sys.path.insert(0, hooks_dir)
+    import agent_visibility
+
+    for index, spec in enumerate(specs):
+        if not isinstance(spec, dict):
+            print(f"[agent] Antigravity subagent #{index + 1} has an invalid spec; lifecycle evidence not recorded",
+                  file=sys.stderr)
+            continue
+        role = _subagent_role(spec)
+        cwd = _subagent_cwd(payload, spec)
+        # Antigravity exposes the parent tool-call ID for both hooks, not a child ID.
+        # Derive one stable ID per entry so parallel subagents never collapse into one ledger run.
+        tuid = "ag-" + hashlib.sha256(f"{call_id}:{index}".encode("utf-8")).hexdigest()[:40]
+        if event == "PreToolUse":
+            agent_visibility.announce_start(
+                {
+                    "tool_input": {"subagent_type": role, "prompt": str(spec.get("Prompt") or "")},
+                    "cwd": cwd,
+                    "session_id": session,
+                    "tool_use_id": tuid,
+                },
+                client="antigravity",
+                model="policy",
+                effort="policy",
+                source="pre",
+            )
+        elif event == "PostToolUse":
+            agent_visibility.announce_stop(
+                {
+                    "agent_type": role,
+                    "session_id": session,
+                    "tool_use_id": tuid,
+                    "cwd": cwd,
+                },
+                client="antigravity",
+            )
 
 
 def _pre_tool_use(payload: Any) -> dict[str, Any]:
@@ -96,7 +171,12 @@ def _pre_tool_use(payload: Any) -> dict[str, Any]:
         return _tool_denial(MALFORMED_COMMAND)
 
     call = payload.get("toolCall")
-    if not isinstance(call, dict) or call.get("name") != "run_command":
+    if not isinstance(call, dict):
+        return _tool_denial(MALFORMED_COMMAND)
+    if call.get("name") == "invoke_subagent":
+        _record_subagent("PreToolUse", payload)
+        return {"decision": "allow"}
+    if call.get("name") != "run_command":
         return _tool_denial(MALFORMED_COMMAND)
     args = call.get("args")
     if not isinstance(args, dict):
@@ -125,6 +205,14 @@ def _pre_tool_use(payload: Any) -> dict[str, Any]:
     return {"decision": "allow"}
 
 
+def _post_tool_use(payload: Any) -> dict[str, Any]:
+    if isinstance(payload, dict) and payload.get("hookEventName") == "PostToolUse":
+        call = payload.get("toolCall")
+        if isinstance(call, dict) and call.get("name") == "invoke_subagent":
+            _record_subagent("PostToolUse", payload)
+    return {}
+
+
 def _rules_gate_decision(data: dict[str, Any]) -> str | None:
     # `python -I` excludes the script directory from sys.path. Add only this
     # adapter's sibling hook directory so the existing local gate can import.
@@ -138,6 +226,9 @@ def _rules_gate_decision(data: dict[str, Any]) -> str | None:
 
 def adapt(event: str, payload: Any, workspace_root: Path | None = None,
           rules_file: Path | None = None) -> dict[str, Any]:
+    if event == "PreInvocation":
+        # Older clients can keep a previous hook registration in memory.
+        return {}
     if workspace_root is not None:
         scope = _workspace_scope(payload, workspace_root)
         if scope is False:
@@ -145,22 +236,20 @@ def adapt(event: str, payload: Any, workspace_root: Path | None = None,
         if scope is None:
             if event == "PreToolUse":
                 return _tool_denial(MALFORMED_WORKSPACE)
-            if event == "PreInvocation":
-                return _model_denial()
             return {}
         if event == "SessionStart":
             return _session_start(rules_file) if rules_file is not None else {}
-    if event == "PreInvocation":
-        return _pre_invocation(payload)
     if event == "PreToolUse":
         return _pre_tool_use(payload)
+    if event == "PostToolUse":
+        return _post_tool_use(payload)
     raise ValueError("unsupported Antigravity hook event")
 
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    if not args or args[0] not in {"PreToolUse", "PreInvocation", "SessionStart"}:
-        print("Expected PreToolUse, PreInvocation, or SessionStart.", file=sys.stderr)
+    if not args or args[0] not in {"PreToolUse", "PostToolUse", "PreInvocation", "SessionStart"}:
+        print("Expected PreToolUse, PostToolUse, PreInvocation, or SessionStart.", file=sys.stderr)
         return 2
     event = args[0]
     workspace_root = None
@@ -180,11 +269,8 @@ def main(argv: list[str] | None = None) -> int:
         payload = json.load(sys.stdin.buffer)
         result = adapt(event, payload, workspace_root, rules_file)
     except Exception:
-        # Return the host-native blocking response; never fail open on bad JSON
-        # or an unexpected adapter error.
-        if event == "PreInvocation":
-            result = _model_denial()
-        elif event == "PreToolUse":
+        # Shell permission checks fail closed if the payload cannot be read.
+        if event == "PreToolUse":
             result = _tool_denial(GATE_UNAVAILABLE)
         else:
             result = {}

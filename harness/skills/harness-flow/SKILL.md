@@ -20,6 +20,15 @@ Two planning levels only: a sprint and the tasks inside it. Epics exist only as 
    If PM Bridge is down, keep the commit local and retry the missing review before delivery.
 
 ## /verify
+The ledger requires a recorded start and finish for the tester in the same
+repository, after the relevant code commit. Claude Code and Codex record these
+events through lifecycle hooks; Antigravity records each `invoke_subagent`
+entry through pre/post tool hooks. Cline's VS Code and JetBrains extensions do
+not load plugins and have no Harness agent-lifecycle hook, so run testers and
+reviewers in Claude Code, Codex or Antigravity when working from those Cline
+extensions. Carry over the project, task, exact code commit and named test
+command. The ledger also requires a commit linked to the task before verification.
+
 1. `functional-test-reviewer` writes and runs tests from the task's acceptance criteria and run instructions, not from the diff. Expected values come only from spec examples or an independent formula.
 2. `e2e-runner` adds one scenario per acceptance criterion when the task has a user journey.
 3. The task's own tests run once per task. The whole own set (and the whole e2e set) runs once at sprint end.
@@ -28,7 +37,7 @@ Two planning levels only: a sprint and the tasks inside it. Epics exist only as 
 
 ## /ship
 1. Run `python .harness-tools/route.py --task <id>` to choose reviewers (0-4 by risk). Launch them as real agents with the diff file, the changed-file list and the acceptance criteria. Apply `agent-consensus`.
-2. Fix every accepted BLOCKER/MAJOR in one batch and record `python .harness-tools/ledger.py review <id> --result accepted --findings <n> --by <reviewer roles>`.
+2. Fix every accepted BLOCKER/MAJOR in one batch and record `python .harness-tools/ledger.py review <id> --result accepted --findings <n> --by <reviewer roles>`. Use the same client handoff as verification if the current client does not record agent completion.
 3. Complete any missing GPT-PM commit reviews. Intermediate tasks then continue at `/next` without a push.
 4. After all sprint tasks finish, run the separate full-sprint review in `gpt-pm-gate` against the target `main` or `master`.
 5. Only after that APPROVE, push the sprint branch and open or update its single PR. Merge only the approved head. Every new commit needs its own review and a new sprint approval.

@@ -1153,4 +1153,22 @@ Installed the personal registration on this workstation for D:/Repo, with origin
 Final review found that an ambiguous workspace could let PreInvocation through. The adapter now rejects ambiguous model invocations while valid out-of-root workspaces remain unaffected. The installed adapter was updated atomically after matching its previous bytes to Git; the prior file is included in the local snapshot.
 
 GPT-PM request c8f2e098-1062-45c9-bb94-779c57adb420 also identified missing scope fields. Explicit empty workspacePaths and empty cwd are the documented workspace-free state. Missing fields are not that state. A known in-root cwd still activates the guards even when workspacePaths is malformed. Updated the installed adapter and confirmed source byte equality.
+
+### Antigravity model denial diagnostics
+
+The affected conversation showed repeated model-policy errors. The operator&#x27;s screenshot showed Gemini 4 Neon Medium selected, and local conversation metadata included its model identifier. Keep the approved Hydrogen Medium and Neon Low pairs. Treat their exact display labels as equivalent to their model identifiers, and distinguish out-of-policy models from missing model, event, or workspace metadata. Keep one model hook through the existing personal registration for D:/Repo and preserve the original configuration in a local backup. No Antigravity or Gemini invocation was performed.
+
+### Remove the Antigravity model startup block
+
+The operator reported that the model hook prevented work and asked to fix it. A later screenshot showed Hydrogen Medium selected while the conversation still displayed earlier policy denials. Remove model startup blocking from generated and local Antigravity registrations. Older clients holding a previous registration receive an empty response from the updated adapter. Keep model routing in the shared instructions and preserve both the command guard and repository Git hooks.
+
+The operator authorized one live check. A checksum-verified Antigravity CLI sent one prompt from the Harness workspace with Gemini 4 Hydrogen Medium, returned `HARNESS_OK` and exited zero. The CLI reported one turn and 29,558 total tokens. No desktop conversation was tested.
+
+### Document the client boundary for ledger evidence
+
+The RB043 ledger showed tasks with no linked commits and tasks with commits that had not reached verification. The ledger separately requires a finished tester or reviewer recorded for the same repository and relevant commit. Claude Code and Codex register the Harness start/stop event handlers. The Antigravity bundle currently supplies rules, skills and the command hook, while Cline supplies rules and skills. Document the handoff to a client with active evidence hooks and preserve the commit and agent evidence checks. No task state in RB043 was changed.
+
+### Require functional/E2E tests before each commit and full sprint re-run at sprint end
+
+Operator directive (2026-12-13): update `harness/rules/CORE.md`, `harness/agents/functional-test-reviewer.md`, and `harness/agents/e2e-runner.md` so `functional-test-reviewer` and `e2e-runner` write and run focused functional/E2E tests before each commit and GPT-PM task approval (as many runs as needed until green), followed by a full re-run of all sprint tests at sprint end for the overall sprint GPT-PM approval. Keep auto-generated Python test suites, `Vitest`, `npm test`, `pytest`, `lint`, `typecheck`, `build`, `verify` scripts, and CI prohibited while explicitly permitting tests authored and executed by `functional-test-reviewer` and `e2e-runner`.
 </pre></main></body></html>

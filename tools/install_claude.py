@@ -401,8 +401,8 @@ def _remove_unmarked_source_freeze(root: Path) -> None:
 
 def _remove_keyed_source_freeze(root: Path, key: str) -> None:
     """Clean only this home’s keyed freeze; valid markers are removed after payload."""
-    prefix = f"freeze-{key}-"
-    if not root.name.startswith(prefix):
+    expected_parent = _source_freeze_root(Path.home(), key)
+    if root.parent != expected_parent or not root.name.startswith("freeze-"):
         raise ValueError(f"source freeze name is not owned by this Claude home: {root}")
     kind = _destination_link_kind(root)
     if kind or not root.is_dir():
@@ -435,7 +435,7 @@ def _clean_stale_source_freezes(home: Path, key: str | None = None) -> Path:
             raise ValueError(f"source freeze parent is not a directory: {path}")
     root.mkdir(parents=True, exist_ok=True)
 
-    prefix = f"freeze-{key}-"
+    prefix = "freeze-"
     for stale in list(root.iterdir()):
         if not stale.name.startswith(prefix):
             continue
@@ -1483,7 +1483,10 @@ def _freeze_generated_source(home: Path, source: Path, home_key: str | None = No
     key = home_key or _install_home_key(home)
     freeze_root = _clean_stale_source_freezes(home, key)
     before = _source_fingerprint(source)
-    frozen_root = Path(tempfile.mkdtemp(prefix=f"freeze-{key}-", dir=freeze_root))
+    # Keep nested skill paths below the Windows legacy path limit. Ownership is
+    # bound by the full keyed parent and owner marker, not by a repeated key in
+    # every temporary directory name.
+    frozen_root = Path(tempfile.mkdtemp(prefix="freeze-", dir=freeze_root))
     owner = frozen_root / SOURCE_FREEZE_OWNER_FILE
     frozen = frozen_root / "claude"
     try:
