@@ -90,7 +90,9 @@ def is_doc(rules: dict, f: str) -> bool:
 
 def safe_non_code_path(f: str, rules: dict) -> bool:
     """Single shared classifier: True only for inert docs, reports/ledger state, or test files in test dirs."""
-    f = f.replace("\\", "/").lstrip("./")
+    f = f.replace("\\", "/")
+    while f.startswith("./"):
+        f = f[2:]
     name = f.rsplit("/", 1)[-1]
     ext = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
     if REPORT_RE.match(f) or f == LEDGER_FILE:

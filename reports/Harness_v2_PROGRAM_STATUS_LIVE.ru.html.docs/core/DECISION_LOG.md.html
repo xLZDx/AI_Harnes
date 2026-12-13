@@ -1217,4 +1217,8 @@ Operator directive (2026-12-13): update `harness/rules/CORE.md`, `harness/agents
 - **B02.2 (`tools/route.py`, `tools/ledger.py`, `harness/hooks/agent_visibility.py`):** Extracted `safe_non_code_path(f, rules)` into `tools/route.py` as the single shared classification implementation consumed by both `ledger.safe_non_code_path` and `agent_visibility._is_doc_or_test_path` (fail-closed if `route.py` is unavailable). Bumped `FINGERPRINT_VERSION = 3` and required `snapshot_version == 3` in `ledger.py`.
 - **M01 (`tools/ledger.py`):** Restricted the unborn-repository fallback in `c_sprint_add` to verified unborn HEAD (`symbolic-ref HEAD` + `&quot;needed a single revision&quot;`).
 - **M06 (`tools/ledger.py`, `harness/skills/harness-flow/SKILL.md`):** Allowed empty `--covered-tasks` only when a sprint has zero non-blocked tasks, and documented `--covered-tasks &lt;task-ids&gt;` in `## /ship`.
+
+### Remediate GPT-PM round-7 finding (request 963fb4f6)
+
+- **B02.2 (`tools/route.py`, `harness/hooks/agent_visibility.py`, `tools/ledger.py`):** Replaced `.lstrip(&quot;./&quot;)` in `route.safe_non_code_path` with `while f.startswith(&quot;./&quot;): f = f[2:]` so leading dots on `.harness/`, `.claude/`, `.codex/` are preserved, and bumped `FINGERPRINT_VERSION = 4` / `snapshot_version == 4`.
 </pre></main></body></html>

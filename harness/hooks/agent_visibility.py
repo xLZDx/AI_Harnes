@@ -426,7 +426,7 @@ def _archive_stale(d: dict, now: float) -> None:
         pass
 
 
-FINGERPRINT_VERSION = 3
+FINGERPRINT_VERSION = 4
 
 
 def _load_project_route(top_root: Path):

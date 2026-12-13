@@ -711,7 +711,7 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
                 continue
             head_at_stop = str(e.get("head_at_stop") or "")
             prod_hash = str(e.get("product_diff_hash") or "")
-            if e.get("snapshot_ok") is not True or e.get("snapshot_version") != 3 or not head_at_stop or not prod_hash:
+            if e.get("snapshot_ok") is not True or e.get("snapshot_version") != 4 or not head_at_stop or not prod_hash:
                 continue
             if start >= since - 5:
                 if head_at_stop == cur and prod_hash == _commit_product_diff_hash(cur, cur):
