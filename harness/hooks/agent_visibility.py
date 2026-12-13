@@ -426,12 +426,7 @@ def _archive_stale(d: dict, now: float) -> None:
         pass
 
 
-FINGERPRINT_VERSION = 2
-_REPORT_RE = re.compile(r"^(reports/[^/]+\.html|\.harness/report\.html)$")
-_AGENT_CFG_RE = re.compile(r"(^|/)(harness|\.claude|\.agents|\.codex)/(agents|skills|commands|rules)/|(^|/)(CLAUDE|AGENTS|GEMINI)\.md$", re.I)
-_DEPENDENCY_RE = re.compile(r"^(requirements([_-].*)?\.txt|constraints([_-].*)?\.txt|pipfile(\.lock)?|poetry\.lock|package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|cargo\.(toml|lock)|pubspec\.(yaml|lock)|go\.(mod|sum))$", re.I)
-_DOC_EXTS = {".md", ".rst", ".txt"}
-_TEST_EXTS = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".dart", ".go", ".rs"}
+FINGERPRINT_VERSION = 3
 
 
 def _load_project_route(top_root: Path):
@@ -449,21 +444,11 @@ def _load_project_route(top_root: Path):
 
 
 def _is_doc_or_test_path(path: str, top_root: Path) -> bool:
-    """Use the exact same classification contract as ledger.safe_non_code_path (fail-closed if route unavailable)."""
+    """Delegate directly to the single shared route.safe_non_code_path classifier (fail-closed if unavailable)."""
     route, rules = _load_project_route(top_root)
-    if route is None or rules is None:
+    if route is None or rules is None or not hasattr(route, "safe_non_code_path"):
         return False
-    f = path.replace("\\", "/").lstrip("./")
-    name = f.rsplit("/", 1)[-1]
-    ext = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
-    if _REPORT_RE.match(f) or f == ".harness/ledger.json":
-        return True
-    if _AGENT_CFG_RE.search(f):
-        return False
-    if ext in _DOC_EXTS and route.is_doc(rules, f) and not _DEPENDENCY_RE.match(name):
-        return True
-    in_test_dir = f.lower().startswith(("tests/", "test/")) or "/tests/" in f.lower() or "/test/" in f.lower()
-    return ext in _TEST_EXTS and in_test_dir
+    return bool(route.safe_non_code_path(path, rules))
 
 
 def _product_diff_snapshot(cwd: str) -> tuple[str, str]:

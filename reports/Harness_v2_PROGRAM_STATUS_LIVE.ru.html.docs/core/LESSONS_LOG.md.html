@@ -828,4 +828,6 @@ Kind: SHORTCOMING. Facts: round-2 ownership parser in `tools/build.py` assumed `
 Kind: SHORTCOMING. Facts: `_is_doc_or_test_path` duplicated `ledger.safe_non_code_path` with broader doc/test rules that excluded `docs/build.py` and `api.spec.json`, and `c_sprint_regression` checked `state != &quot;blocked&quot;` instead of `not t.get(&quot;blocked&quot;)`. Layer caught it: GPT-PM code review (request da5c705d). Rule: reuse the canonical `safe_non_code_path` and `t.get(&quot;blocked&quot;)` predicates rather than re-deriving them.
 
 Kind: SHORTCOMING. Facts: `agent_visibility.py` still carried a regex approximation of `route.is_doc` instead of loading `route.py` + `.harness/profile.json` directly, causing `CMakeLists.txt`, `dev-requirements.txt`, and `docs/prompts/example.md` to diverge. Layer caught it: GPT-PM code review (request 39d08c22). Rule: load the single authoritative `route.load_rules` + `route.is_doc` implementation and version snapshot contracts when changing their semantics.
+
+Kind: SUCCESS. Facts: eliminated parallel doc/test classifiers by moving `safe_non_code_path(f, rules)` into `tools/route.py` and consuming it from both `tools/ledger.py` and `harness/hooks/agent_visibility.py` with `FINGERPRINT_VERSION = 3`. Rule: never duplicate path-classification regexes across hooks and tools; share one implementation.
 </pre></main></body></html>

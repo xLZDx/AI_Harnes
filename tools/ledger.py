@@ -218,21 +218,9 @@ def _route_rules():
 
 
 def safe_non_code_path(f: str) -> bool:
-    """A file that can never change product behaviour: a prose document (.md/.rst, or .txt that is not a dependency
-    list) under the route.py doc rules, the generated status report, or test code in a test location. Anything else,
-    e.g. docs/build.py, requirements.txt, api.spec.json, counts as code (B16 review: path rules alone were too broad)."""
+    """Delegate to the single shared route.safe_non_code_path classifier."""
     route, rules = _route_rules()
-    f = f.replace("\\", "/")
-    name = f.rsplit("/", 1)[-1]
-    ext = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
-    if REPORT_RE.match(f) or f == LEDGER_FILE:  # B30: the ledger itself is state, not product code
-        return True
-    if AGENT_CONFIG_RE.search(f):  # agent, command and skill definitions change agent behaviour
-        return False
-    if ext in DOC_EXTS and route.is_doc(rules, f) and not DEPENDENCY_NAMES.match(name):
-        return True
-    in_test_dir = f.lower().startswith(("tests/", "test/")) or "/tests/" in f.lower() or "/test/" in f.lower()
-    return ext in TEST_CODE_EXTS and in_test_dir
+    return route.safe_non_code_path(f, rules)
 
 
 _CLASSIFIED: dict[str, bool] = {}
@@ -293,12 +281,15 @@ def c_sprint_add(a, d):
         sys.exit(f"ledger: sprint {a.id} exists")
     try:
         base_sha = head()
-    except GitError:
-        unborn = subprocess.run(["git", "-C", str(main_root()), "rev-parse", "--verify", "HEAD"],
-                                capture_output=True, text=True, timeout=5)
-        if unborn.returncode == 0:
-            raise
-        base_sha = ""
+    except GitError as exc:
+        sym = subprocess.run(["git", "-C", str(main_root()), "symbolic-ref", "--quiet", "HEAD"],
+                             capture_output=True, text=True, timeout=5)
+        rev = subprocess.run(["git", "-C", str(main_root()), "rev-parse", "--verify", "HEAD"],
+                             capture_output=True, text=True, timeout=5)
+        if sym.returncode == 0 and rev.returncode != 0 and "needed a single revision" in (rev.stderr or "").lower():
+            base_sha = ""
+        else:
+            raise exc
     d["sprints"].append({"id": a.id, "title": a.title, "branch": a.branch or f"sprint/{a.id.lower()}",
                          "base": base_sha, "state": "open", "opened": now(), "tasks": []})
     event(d, "sprint-add", sprint=a.id)
@@ -720,7 +711,7 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
                 continue
             head_at_stop = str(e.get("head_at_stop") or "")
             prod_hash = str(e.get("product_diff_hash") or "")
-            if e.get("snapshot_ok") is not True or e.get("snapshot_version") != 2 or not head_at_stop or not prod_hash:
+            if e.get("snapshot_ok") is not True or e.get("snapshot_version") != 3 or not head_at_stop or not prod_hash:
                 continue
             if start >= since - 5:
                 if head_at_stop == cur and prod_hash == _commit_product_diff_hash(cur, cur):
@@ -794,7 +785,7 @@ def c_sprint_regression(a, d):
     }
     declared = [x.strip() for x in (getattr(a, "covered_tasks", "") or "").split(",") if x.strip()]
     expected = {t["id"] for t in s.get("tasks", []) if not t.get("blocked")}
-    if not declared:
+    if expected and not declared:
         sys.exit("ledger: sprint-regression requires explicit --covered-tasks <comma-separated task IDs>")
     if not expected.issubset(set(declared)):
         missing = sorted(expected - set(declared))

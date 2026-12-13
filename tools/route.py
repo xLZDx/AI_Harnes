@@ -68,10 +68,39 @@ def project_agents(project_root: Path) -> set[str]:
     return names
 
 
+DOC_EXTS = {".md", ".rst", ".txt"}
+DEPENDENCY_NAMES = re.compile(r"^(requirements|constraints|dev-requirements|pipfile|cmakelists)[\w.-]*$", re.I)
+REPORT_RE = re.compile(r"^(reports/[^/]+\.html|\.harness/report\.html)$", re.I)
+LEDGER_FILE = ".harness/ledger.json"
+AGENT_CONFIG_RE = re.compile(
+    r"(^|/)\.(claude|codex|agents)/|(^|/)harness/(agents|skills|commands|rules)/"
+    r"|(^|/)(agents|skills|commands|rules|prompts)/"
+    r"|(^|/)(AGENTS|CLAUDE|GEMINI|SKILL)\.md$",
+    re.I,
+)
+TEST_CODE_EXTS = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".dart", ".go", ".rs", ".java", ".kt", ".cs",
+                  ".rb", ".ps1", ".sh"}
+
+
 def is_doc(rules: dict, f: str) -> bool:
     if any(re.search(p, f, re.I) for p in rules.get("doc_exclude_patterns", [])):
         return False
     return any(re.search(p, f, re.I) for p in rules.get("doc_only_patterns", []))
+
+
+def safe_non_code_path(f: str, rules: dict) -> bool:
+    """Single shared classifier: True only for inert docs, reports/ledger state, or test files in test dirs."""
+    f = f.replace("\\", "/").lstrip("./")
+    name = f.rsplit("/", 1)[-1]
+    ext = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
+    if REPORT_RE.match(f) or f == LEDGER_FILE:
+        return True
+    if AGENT_CONFIG_RE.search(f):
+        return False
+    if ext in DOC_EXTS and is_doc(rules, f) and not DEPENDENCY_NAMES.match(name):
+        return True
+    in_test_dir = f.lower().startswith(("tests/", "test/")) or "/tests/" in f.lower() or "/test/" in f.lower()
+    return ext in TEST_CODE_EXTS and in_test_dir
 
 
 def read_diff(path: Path) -> str:
