@@ -501,12 +501,19 @@ def classify(tokens: list[str], cwd: str, depth: int = 0, command_env: bool = Fa
         return [("lint", b, cwd)]
     if b in ("mypy", "pyright", "basedpyright"):
         return [("typecheck", b, cwd)]
-    if b in ("vite", "webpack", "esbuild", "rollup", "parcel", "tsup", "turbo"):
+    if b == "vite":
         plain = [a.lower() for a in rest if not is_flag(a)]
-        if b == "vite" and (not plain or plain[0] == "build"):
-            return [("build", f"{b} build", cwd)]
         if plain and plain[0] == "build":
+            return [("build", "vite build", cwd)]
+    if b in ("webpack", "esbuild", "rollup", "parcel", "tsup"):
+        plain = [a.lower() for a in rest if not is_flag(a)]
+        info_only = any(a in ("-v", "--version", "-h", "--help") for a in rest)
+        if not info_only and not (plain and plain[0] in ("serve", "dev", "info", "init")):
             return [("build", f"{b} build", cwd)]
+    if b == "turbo":
+        plain = [a.lower() for a in rest if not is_flag(a)]
+        if "build" in plain:
+            return [("build", "turbo build", cwd)]
     if b in ("node", "tsx", "ts-node", "deno", "bun"):
         plain = [a for a in rest if not is_flag(a)]
         if b in ("deno", "bun") and plain and plain[0].lower() == "test":
@@ -523,8 +530,8 @@ def classify(tokens: list[str], cwd: str, depth: int = 0, command_env: bool = Fa
     if b == "tsc":
         if any(a.lower() in ("--noemit", "-noemit") for a in rest):
             return [("typecheck", "tsc --noEmit", cwd)]
-        if any(a.lower() in ("-b", "--build") for a in rest):
-            return [("build", "tsc --build", cwd)]
+        if not any(a.lower() in ("-v", "--version", "-h", "--help", "--init", "--showconfig") for a in rest):
+            return [("build", "tsc", cwd)]
     if VERIFY_FILE_RE.match(toks[0].replace("\\", "/").rsplit("/", 1)[-1]):
         return [("verify", "verify script " + toks[0].replace("\\", "/").rsplit("/", 1)[-1], cwd)]
     return []
@@ -538,6 +545,10 @@ def classify_runner(b: str, rest: list[str], cwd: str) -> list[tuple]:
     ext_named = lambda ext: has_file(args) or any(not is_flag(a) and a.lower().endswith(ext) for a in args)  # noqa: E731
     if b in ("flutter", "dart") and sub == "test":
         return [("named-test" if ext_named(".dart") else "full-test", f"{b} test", cwd)]
+    if b == "flutter" and sub == "build":
+        return [("build", "flutter build", cwd)]
+    if b == "dart" and sub == "compile":
+        return [("build", "dart compile", cwd)]
     if b == "go" and sub == "test":
         named = any(not is_flag(a) and a.lower().endswith("_test.go") for a in args)
         return [("named-test" if named else "full-test", "go test", cwd)]

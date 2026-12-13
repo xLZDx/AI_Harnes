@@ -469,9 +469,11 @@ def _is_doc_or_test_path(path: str) -> bool:
     name = nl.rsplit("/", 1)[-1]
     if re.search(r"(^|/)(harness|\.claude|\.agents|\.codex)/(agents|skills|commands|rules)/", nl) or name in ("claude.md", "agents.md", "gemini.md"):
         return False
-    return (nl.startswith(("docs/", "reports/", ".harness/")) or nl.endswith((".md", ".txt", ".rst"))
-            or "/tests/" in f"/{nl}" or "/test/" in f"/{nl}"
-            or name.startswith("test_") or "_test." in name or ".test." in name or ".spec." in name)
+    is_doc = (nl.startswith(("docs/", "reports/", ".harness/")) or nl.endswith((".md", ".rst"))
+              or (nl.endswith(".txt") and name.startswith(("readme", "changelog", "license", "notes"))))
+    is_test = ("/tests/" in f"/{nl}" or "/test/" in f"/{nl}"
+               or name.startswith("test_") or "_test." in name or ".test." in name or ".spec." in name)
+    return is_doc or is_test
 
 
 def _sort_commits_chronological(commits: list[str]) -> list[str]:
@@ -498,6 +500,11 @@ def c_link_commit(a, d):
         sys.exit(f"ledger: invalid commit: {e}")
     if not is_ancestor(sha, cur_head):
         sys.exit(f"ledger: commit {sha[:12]} is not an ancestor of HEAD {cur_head[:12]}")
+    if s.get("base") and (sha == s["base"] or not is_ancestor(s["base"], sha)):
+        sys.exit(f"ledger: commit {sha[:12]} is not after sprint {s['id']} baseline {s['base'][:12]}")
+    last_closed_ap = d.get("approval", {}).get("head") if d.get("approval", {}).get("sprint") != s.get("id") else None
+    if last_closed_ap and is_ancestor(sha, last_closed_ap):
+        sys.exit(f"ledger: commit {sha[:12]} predates or equals prior approved head {last_closed_ap[:12]}")
     for other_s in d.get("sprints", []):
         if other_s.get("id") != s.get("id") and any(sha in ot.get("commits", []) for ot in other_s.get("tasks", [])):
             sys.exit(f"ledger: commit {sha[:12]} already belongs to sprint {other_s['id']}")
@@ -699,12 +706,14 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
                 continue
             head_at_stop = str(e.get("head_at_stop") or "")
             prod_hash = str(e.get("product_diff_hash") or "")
+            if not head_at_stop or not prod_hash:
+                continue
             if start >= since - 5:
-                if not head_at_stop or is_ancestor(cur, head_at_stop):
+                if head_at_stop == cur and prod_hash == _commit_product_diff_hash(cur, cur):
                     runs.append(e)
                     continue
             # Pre-commit test run bound to the exact product-code diff committed in `cur`.
-            if head_at_stop and prod_hash and is_ancestor(head_at_stop, cur):
+            if is_ancestor(head_at_stop, cur):
                 if prod_hash == _commit_product_diff_hash(head_at_stop, cur):
                     runs.append(e)
         except (OverflowError, TypeError, ValueError):
@@ -762,9 +771,13 @@ def c_sprint_regression(a, d):
         (float((t.get("verify") or {}).get("run_start") or 0.0) for t in s.get("tasks", [])),
         default=0.0,
     )
+    not_verified = [t["id"] for t in s.get("tasks", []) if t.get("state") != "blocked" and (t.get("verify") or {}).get("result") != "pass"]
+    if not_verified:
+        sys.exit(f"ledger: sprint-regression requires all non-blocked tasks verified pass first (pending: {', '.join(not_verified)})")
     run_starts = [require_agent_run(r, h, f"sprint {a.id} full regression ({r})", min_start=last_task_run or None) for r in roles]
     s["regression"] = {"head": h, "by": ", ".join(roles), "evidence": a.evidence, "at": now(),
-                       "run_start": max(run_starts)}
+                       "run_start": max(run_starts),
+                       "covered_tasks": [t["id"] for t in s.get("tasks", []) if t.get("state") != "blocked"]}
     event(d, "sprint-regression", sprint=a.id, head=h)
     print(f"sprint {a.id} regression recorded for {h[:12]} by {', '.join(roles)}")
 
@@ -973,8 +986,16 @@ def c_approve(a, d):
         if why:
             sys.exit(f"ledger: {why}")
         reg = s.get("regression") or {}
-        if reg.get("head") != h:
-            sys.exit(f"ledger: sprint {sprint_id} requires `sprint-regression {sprint_id} --by ... --evidence ...` on outgoing HEAD {h[:12]}")
+        last_task_run = max(
+            (float((t.get("verify") or {}).get("run_start") or 0.0) for t in s.get("tasks", [])),
+            default=0.0,
+        )
+        required_tasks = {t["id"] for t in s.get("tasks", []) if t.get("state") != "blocked"}
+        if (reg.get("head") != h
+                or float(reg.get("run_start") or 0.0) <= last_task_run
+                or not required_tasks.issubset(set(reg.get("covered_tasks") or []))):
+            sys.exit(f"ledger: sprint {sprint_id} requires a fresh `sprint-regression {sprint_id} --by ... --evidence ...` "
+                     f"covering all non-blocked tasks on outgoing HEAD {h[:12]} after all task verifications")
         reply, why, _ = find_pm_review(a.request_id, h, d.get("project") or main_root().name,
                                        f"SPRINT {sprint_id}")
     else:

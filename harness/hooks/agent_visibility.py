@@ -433,23 +433,30 @@ def _is_doc_or_test_path(path: str) -> bool:
     # Behavioral harness/agent/skill/rule contracts are NOT inert docs.
     if re.search(r"(^|/)(harness|\.claude|\.agents|\.codex)/(agents|skills|commands|rules)/", nl) or name in ("claude.md", "agents.md", "gemini.md"):
         return False
-    return (nl.startswith(("docs/", "reports/", ".harness/")) or nl.endswith((".md", ".txt", ".rst"))
-            or "/tests/" in f"/{nl}" or "/test/" in f"/{nl}"
-            or name.startswith("test_") or "_test." in name or ".test." in name or ".spec." in name)
+    # Match ledger's safe_non_code_path: do not exclude .txt dependency manifests like requirements.txt.
+    is_doc = (nl.startswith(("docs/", "reports/", ".harness/")) or nl.endswith((".md", ".rst"))
+              or (nl.endswith(".txt") and name.startswith(("readme", "changelog", "license", "notes"))))
+    is_test = ("/tests/" in f"/{nl}" or "/test/" in f"/{nl}"
+               or name.startswith("test_") or "_test." in name or ".test." in name or ".spec." in name)
+    return is_doc or is_test
 
 
 def _product_diff_snapshot(cwd: str) -> tuple[str, str]:
-    """Read-only snapshot (HEAD sha, sha256 of non-doc/non-test working-tree changes) for pre-commit test binding."""
+    """Read-only snapshot (HEAD sha, sha256 of non-doc/non-test working-tree changes) resolved at worktree root."""
     if not cwd:
         return "", ""
     try:
-        r_head = subprocess.run(["git", "-C", cwd, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=2.0)
+        r_top = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=2.0)
+        if r_top.returncode != 0:
+            return "", ""
+        top_root = Path(r_top.stdout.strip())
+        r_head = subprocess.run(["git", "-C", str(top_root), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=2.0)
         if r_head.returncode != 0:
             return "", ""
         head_sha = r_head.stdout.strip()
-        r_diff = subprocess.run(["git", "-C", cwd, "diff", "--no-color", "--no-ext-diff", "HEAD", "--name-only"],
+        r_diff = subprocess.run(["git", "-C", str(top_root), "diff", "--no-color", "--no-ext-diff", "HEAD", "--name-only"],
                                 capture_output=True, text=True, timeout=2.0)
-        r_untracked = subprocess.run(["git", "-C", cwd, "ls-files", "--others", "--exclude-standard"],
+        r_untracked = subprocess.run(["git", "-C", str(top_root), "ls-files", "--others", "--exclude-standard"],
                                      capture_output=True, text=True, timeout=2.0)
         if r_diff.returncode != 0 or r_untracked.returncode != 0:
             return head_sha, ""
@@ -457,10 +464,9 @@ def _product_diff_snapshot(cwd: str) -> tuple[str, str]:
                         if p.strip() and not _is_doc_or_test_path(p.strip())})
         import hashlib
         h = hashlib.sha256()
-        root = Path(cwd)
         for rel in paths:
             h.update(rel.encode("utf-8") + b"\0")
-            fp = root / rel
+            fp = top_root / rel
             if fp.is_symlink():
                 h.update(b"symlink:" + os.readlink(fp).encode("utf-8", errors="replace"))
             elif fp.is_file():
@@ -613,8 +619,9 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
                 e["head_at_stop"] = head_sha
             if prod_hash:
                 e["product_diff_hash"] = prod_hash
-            if (e.get("product_diff_hash_at_start") and prod_hash
-                    and e.get("product_diff_hash_at_start") != prod_hash):
+            if ((e.get("product_diff_hash_at_start") and prod_hash
+                    and e.get("product_diff_hash_at_start") != prod_hash)
+                    or (e.get("head_at_start") and head_sha and e.get("head_at_start") != head_sha)):
                 e["product_changed_during_run"] = True
             res["secs"], res["hit"] = int(e["stop"] - e["start"]), True
             return True

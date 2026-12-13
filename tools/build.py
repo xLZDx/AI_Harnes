@@ -589,9 +589,30 @@ def _validate_no_redirect(path: Path, label: str) -> None:
             raise ValueError(f"Refusing redirected {label} (link/junction at {ancestor}): {path}")
 
 
-def _antigravity_group_owned(group_obj: object, managed_roots: list[Path]) -> bool:
-    """Verify every hook handler in group_obj invokes a script inside one of managed_roots."""
+def _extract_python_script(cmd: str) -> str:
+    """Parse a generated `[interpreter, -I, -X, utf8, script, ...]` command and return the script path."""
     import shlex
+    try:
+        parts = [p.strip('"') for p in shlex.split(cmd, posix=(os.name != "nt"))]
+    except ValueError:
+        return ""
+    if len(parts) < 2:
+        return ""
+    i = 1
+    while i < len(parts):
+        tok = parts[i]
+        if tok in ("-X", "-W"):
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return tok
+    return ""
+
+
+def _antigravity_group_owned(group_obj: object, managed_roots: list[Path]) -> bool:
+    """Verify every hook handler (both nested hooks[] and direct SessionStart entries) invokes a script inside managed_roots."""
     if not isinstance(group_obj, dict) or not group_obj:
         return False
     roots_resolved = [r.resolve() for r in managed_roots]
@@ -602,20 +623,14 @@ def _antigravity_group_owned(group_obj: object, managed_roots: list[Path]) -> bo
         for entry in entries:
             if not isinstance(entry, dict):
                 return False
-            for hook in entry.get("hooks", []):
+            handlers = entry.get("hooks") if isinstance(entry.get("hooks"), list) else ([entry] if "command" in entry else None)
+            if handlers is None:
+                return False
+            for hook in handlers:
                 if not isinstance(hook, dict):
                     return False
                 cmd = str(hook.get("command") or "")
-                if not cmd:
-                    return False
-                try:
-                    parts = [p.strip('"') for p in shlex.split(cmd, posix=(os.name != "nt"))]
-                except ValueError:
-                    return False
-                if len(parts) < 2:
-                    return False
-                idx = 2 if len(parts) >= 3 and parts[1] == "-I" else 1
-                script_tok = parts[idx] if idx < len(parts) else ""
+                script_tok = _extract_python_script(cmd) if cmd else ""
                 if not script_tok.endswith(".py"):
                     return False
                 try:
@@ -739,12 +754,8 @@ def install_antigravity_root(root: Path, backup: Path, python: str) -> None:
             except OSError as rollback_error:
                 raise OSError(f"{install_error}; rollback incomplete: {rollback_error}; snapshot: {backup}") from install_error
             raise
-    # Remove superseded runtimes only after the new registration is committed.
-    if legacy_bundle.is_dir() and not _is_link_or_junction(legacy_bundle):
-        shutil.rmtree(legacy_bundle, ignore_errors=True)
-    for old_v in list(versions_dir.iterdir()):
-        if old_v != version_dir and old_v.is_dir() and not _is_link_or_junction(old_v):
-            shutil.rmtree(old_v, ignore_errors=True)
+    # Previous runtimes (legacy_bundle and prior versioned directories) are retained on disk so active
+    # client sessions and backup rollbacks never lose referenced handlers.
     print(f"Antigravity Harness configured for {root}; runtime: {version_dir}; settings snapshot: {backup}")
 
 

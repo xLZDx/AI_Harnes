@@ -1189,4 +1189,14 @@ Operator directive (2026-12-13): update `harness/rules/CORE.md`, `harness/agents
 - **M01 &amp; M06 (`tools/ledger.py`):** Rejected cross-sprint or pre-closed-sprint commits in `c_link_commit`, failed on unreachable chronological sort, enforced functional role in `c_verify`, disallowed `--e2e-na` on `journey=True` tasks, and added `sprint-regression` required by `c_approve --sprint`.
 - **M02, M03, M04 (`tools/build.py`):** Switched `install_antigravity_root` to versioned runtime directories (`harness-v2-antigravity-versions/v-...`) so the active runtime stays intact during `hooks.json`/`skills.json` replacement; parsed handler commands via `shlex.split`; added sha256 ownership fingerprints in `.harness-managed.json`, `(OSError, ValueError)` rollback, and safe non-overwrite restore in `emit_cline`.
 - **M05 (`tools/install_claude.py`):** Refused recursive deletion of nonempty unmarked freeze directories.
+
+### Remediate GPT-PM round-3 findings (request d6a44f0c)
+
+- **B01 (`harness/hooks/rules_gate.py`):** Classified `webpack`/`esbuild`/`rollup`/`parcel`/`tsup` (unless `serve`/`dev`/`info`/`init` or version/help), `turbo build`, bare `tsc`, `flutter build`, and `dart compile` as `build`; left bare `vite` (dev server) unclassified while `vite build` is `build`.
+- **B02.2 (`harness/hooks/agent_visibility.py`, `tools/ledger.py`):** Resolved `_product_diff_snapshot` at the git worktree root (`--show-toplevel`); aligned `_is_doc_or_test_path` with `safe_non_code_path` so `.txt` dependency manifests (e.g., `requirements.txt`) are treated as product-affecting; flagged `head_at_start != head_at_stop` in `product_changed_during_run`; required non-empty `head_at_stop` and `product_diff_hash` matching `_commit_product_diff_hash(cur, cur)` even for post-commit runs.
+- **M01 (`tools/ledger.py`):** Enforced sprint `base` and prior closed-sprint `approval.head` boundaries in `c_link_commit`.
+- **M02 (`tools/build.py`):** Retained superseded Antigravity runtime directories on disk so active sessions and backup rollbacks remain valid.
+- **M03 (`tools/build.py`):** Replaced fixed-index parsing with `_extract_python_script` (handling `-I -X utf8`) and supported both nested `hooks[]` and direct `SessionStart` handlers.
+- **M06 (`tools/ledger.py`, `harness/skills/harness-flow/SKILL.md`):** Bound `sprint-regression` to all non-blocked verified tasks and revalidated freshness (`run_start &gt; last_task_run`) and `covered_tasks` in `c_approve --sprint`; updated `## /ship` in `harness-flow/SKILL.md`.
+- **M04 note (`tools/build.py`):** Legacy array-format `.harness-managed.json` upgrades conservatively (empty ownership map, preserving prior files without deletion).
 </pre></main></body></html>
