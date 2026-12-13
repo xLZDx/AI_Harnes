@@ -414,11 +414,16 @@ def _remove_keyed_source_freeze(root: Path, key: str) -> None:
     if owner.is_file():
         try:
             owner_key = owner.read_text(encoding="ascii").strip()
-        except (OSError, UnicodeError):
-            owner_key = None
-        if owner_key == key:
-            _remove_owned_source_freeze(root, key)
-            return
+        except (OSError, UnicodeError) as exc:
+            raise ValueError(f"source freeze owner marker unreadable: {owner}") from exc
+        if owner_key != key:
+            raise ValueError(f"source freeze owner marker mismatch ({owner_key!r} != {key!r}): {owner}")
+        _remove_owned_source_freeze(root, key)
+        return
+    if owner.exists():
+        raise ValueError(f"source freeze owner marker is not a regular file: {owner}")
+    if not re.fullmatch(r"freeze-[A-Za-z0-9_-]+", root.name):
+        raise ValueError(f"unmarked directory does not match installer freeze name: {root}")
     _remove_unmarked_source_freeze(root)
 
 

@@ -2,14 +2,13 @@
 """Operator rules gate (recovery plan R1 and R2): PreToolUse on the shell tool of Claude Code (Bash, PowerShell) and
 Codex (Bash). One mechanism for every project and both clients.
 
-R1, operator rule 4 (tests only at sprint end, by test agents; no lint, typecheck, verify, CI):
-  deny   full test suites (`npm test`, `npm run test`, `pnpm|yarn test`, bare `vitest`/`jest`, bare `pytest`,
-         `python -m pytest`, bare `python -m unittest`) without a named test file;
-         lint (npm run lint, eslint, ruff, flake8, pylint, biome), typecheck (tsc --noEmit, npm run typecheck, mypy,
-         pyright), any `verify` script; `gh workflow run|enable`, `gh run rerun|watch`, `gh run view --log*`,
-         `gh pr checks`.
-  A test command that names explicit test files is allowed only for a test agent (functional-test-reviewer,
-  tdd-guide, e2e-runner) or, in the main session, as a plain `python <test script>` run by path.
+R1, operator rule 4 (functional/E2E tests by test agents before commit & at sprint end; no pytest/vitest/npm test/lint/typecheck/build/verify/CI):
+  deny   pytest, vitest, jest, npm/pnpm/yarn/bun test, lint (npm run lint, eslint, ruff, flake8, pylint, biome),
+         typecheck (tsc --noEmit, npm run typecheck, mypy, pyright), build (npm run build, vite build), any `verify` script;
+         `gh workflow run|enable`, `gh run rerun|watch`, `gh run view --log*`, `gh pr checks`;
+         full test suites without a named test file.
+  A permitted test command (e.g. `python tests/functional_x.py`, `node tests/e2e_x.mjs`, `playwright test <file>`)
+  is allowed only for a test agent (functional-test-reviewer, tdd-guide, e2e-runner).
 R2: `git push` and `gh pr create` are allowed only when the ledger approval covers the actual outgoing source and every
   task of its active sprint is verified or done (or explicitly blocked). A repo without a harness ledger is allowed (logged).
 
@@ -28,10 +27,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 TEST_AGENTS = {"functional-test-reviewer", "tdd-guide", "e2e-runner"}
-RULE4 = "Operator rule 4 (tests run only at sprint end, written and run by test agents; no full suites, lint, typecheck, verify scripts or CI)"
-ALTERNATIVE = ("Allowed instead: ask functional-test-reviewer, tdd-guide or e2e-runner to run the task's own named test "
-               "files (for example `pytest tests/test_x.py`, `npx vitest run path/to/file.test.ts`); the main session "
-               "may run a plain `python -I tests/test_x.py`.")
+RULE4 = ("Operator rule 4 (tests authored & run by functional-test-reviewer/tdd-guide/e2e-runner before each commit "
+         "and as a full sprint re-run at sprint end; pytest, vitest, npm test, lint, typecheck, build, verify scripts and CI are prohibited)")
+ALTERNATIVE = ("Allowed instead: ask functional-test-reviewer, tdd-guide or e2e-runner to write and run focused "
+               "functional/E2E test scripts (for example `node tests/functional_x.mjs`, `python tests/functional_x.py`, "
+               "`playwright test tests/e2e_x.spec.ts`), never `pytest`, `vitest`, `npm test`, `build`, `lint`, `typecheck`, or `verify`.")
 FILE_RE = re.compile(r"\.(py|[cm]?[jt]sx?|dart|go|rs|java|kt|cs|rb|php)(::|:\d+|$)", re.I)
 VERIFY_FILE_RE = re.compile(r"^verify([_.-][\w.-]*)?\.(py|sh|ps1|js|mjs|cjs|bat|cmd)$", re.I)
 PY_BASES = {"python", "python3", "py", "pypy", "pypy3"}
@@ -330,6 +330,8 @@ def script_kind(name: str) -> str:
         return "lint"
     if re.fullmatch(r"(typecheck|type-check|types?|tsc|check-types|tsc[:_.-].*|typecheck[:_.-].*|type-check[:_.-].*)", n):
         return "typecheck"
+    if re.fullmatch(r"(build|build[:_.-].*|.*[:_.-]build)", n):
+        return "build"
     if re.fullmatch(r"(test|tests|test[:_.-].*|(unit|e2e|integration)[:_-]?test.*)", n):
         return "test"
     return ""
@@ -438,7 +440,7 @@ def classify(tokens: list[str], cwd: str, depth: int = 0, command_env: bool = Fa
             return []
         sub, after = args[0].lower(), args[1:]
         if sub in ("test", "t", "tst"):
-            return [("named-test" if has_file(after) else "full-test", f"{b} test", cwd)]
+            return [("prohibited-test", f"{b} test", cwd)]
         if sub in ("run", "run-script", "run-s", "run-p"):
             after = skip_flags(after, PKG_VFLAGS)
             if not after:
@@ -486,13 +488,11 @@ def classify(tokens: list[str], cwd: str, depth: int = 0, command_env: bool = Fa
                 return [("py-script-test", "python test script", cwd)]
         return []
 
-    if b in ("pytest", "py.test"):
-        return [("named-test" if has_file(rest) else "full-test", "pytest", cwd)]
+    if b in ("pytest", "py.test", "vitest", "jest"):
+        return [("prohibited-test", b, cwd)]
     if b == "unittest":
         names = [a for a in rest if not is_flag(a) and a.lower() != "discover"]
         return [("named-test" if names and "discover" not in [a.lower() for a in rest] else "full-test", "unittest", cwd)]
-    if b in ("vitest", "jest"):
-        return [("named-test" if has_file(rest) else "full-test", b, cwd)]
     if b in ("flutter", "dart", "go", "cargo", "playwright", "dotnet", "mvn", "mvnw", "gradle", "gradlew"):
         r = classify_runner(b, rest, cwd)
         if r:
@@ -953,10 +953,12 @@ def decide(data: dict) -> str | None:
     cwd = mk_cwd(str(data.get("cwd") or os.getcwd()), False)
     findings = analyze(command, cwd)
     for kind, detail, fcwd in findings:
+        if kind == "prohibited-test":
+            return f"{RULE4}: `{detail}` is prohibited even for test agents. " + ALTERNATIVE
         if kind == "full-test":
             return (f"{RULE4}: `{detail}` would run a whole test suite. Name the specific test file instead. " + ALTERNATIVE)
-        if kind in ("lint", "typecheck", "verify"):
-            word = {"lint": "lint", "typecheck": "typecheck", "verify": "a verify script"}[kind]
+        if kind in ("lint", "typecheck", "build", "verify"):
+            word = {"lint": "lint", "typecheck": "typecheck", "build": "a build command", "verify": "a verify script"}[kind]
             return f"{RULE4}: `{detail}` is {word}, which is prohibited. " + ALTERNATIVE
         if kind == "ci":
             return (f"{RULE4}: `{detail}` starts or reads CI, which is prohibited (CI is off; workflows are "
@@ -966,9 +968,10 @@ def decide(data: dict) -> str | None:
             who = f"the subagent `{agent}`" if agent else "the main session"
             return (f"{RULE4}: `{detail}` with named test files may be run only by functional-test-reviewer, tdd-guide or "
                     f"e2e-runner, not by {who}. " + ALTERNATIVE)
-        if kind == "py-script-test" and agent and agent not in TEST_AGENTS:
-            return (f"{RULE4}: running a test script is allowed only for the main session or a test agent, not for the "
-                    f"subagent `{agent}`. " + ALTERNATIVE)
+        if kind == "py-script-test" and agent not in TEST_AGENTS:
+            who = f"the subagent `{agent}`" if agent else "the main session"
+            return (f"{RULE4}: running a test script is allowed only for functional-test-reviewer, tdd-guide or "
+                    f"e2e-runner, not for {who}. " + ALTERNATIVE)
     for kind, detail, fcwd in findings:
         if kind in ("push", "pr-create"):
             probs = push_problems(fcwd, cwd, getattr(detail, "args", None) if kind == "push" else None)

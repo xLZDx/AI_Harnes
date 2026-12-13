@@ -101,12 +101,6 @@ def _subagent_cwd(payload: dict[str, Any], spec: dict[str, Any]) -> str:
         resolved = _resolved_absolute(cwd)
         if resolved is not None and resolved.is_dir():
             return str(resolved)
-    paths = payload.get("workspacePaths")
-    if isinstance(paths, list):
-        for value in paths:
-            resolved = _resolved_absolute(value)
-            if resolved is not None and resolved.is_dir():
-                return str(resolved)
     return ""
 
 
@@ -153,8 +147,13 @@ def _record_subagent(event: str, payload: dict[str, Any]) -> None:
                 model="policy",
                 effort="policy",
                 source="pre",
+                confirmed=False,
             )
         elif event == "PostToolUse":
+            # Antigravity only reports parent invoke_subagent PostToolUse without per-child exit status or
+            # independently confirmed child role identity, so child execution is recorded as unconfirmed.
+            raw_resp = payload.get("toolResponse") if isinstance(payload.get("toolResponse"), dict) else {}
+            failed = bool(raw_resp.get("isError") or raw_resp.get("error"))
             agent_visibility.announce_stop(
                 {
                     "agent_type": role,
@@ -163,6 +162,8 @@ def _record_subagent(event: str, payload: dict[str, Any]) -> None:
                     "cwd": cwd,
                 },
                 client="antigravity",
+                status="failed" if failed else "unconfirmed",
+                confirmed=False,
             )
 
 

@@ -425,8 +425,49 @@ def _archive_stale(d: dict, now: float) -> None:
         pass
 
 
+def _is_doc_or_test_path(path: str) -> bool:
+    n = path.replace("\\", "/").lower()
+    name = n.rsplit("/", 1)[-1]
+    return (n.startswith(("docs/", "reports/", ".harness/")) or n.endswith((".md", ".txt", ".rst"))
+            or "/tests/" in f"/{n}" or "/test/" in f"/{n}"
+            or name.startswith("test_") or "_test." in name or ".test." in name or ".spec." in name)
+
+
+def _product_diff_snapshot(cwd: str) -> tuple[str, str]:
+    """Read-only snapshot (HEAD sha, sha256 of non-doc/non-test working-tree changes) for pre-commit test binding."""
+    if not cwd:
+        return "", ""
+    try:
+        r_head = subprocess.run(["git", "-C", cwd, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=2.0)
+        if r_head.returncode != 0:
+            return "", ""
+        head_sha = r_head.stdout.strip()
+        r_diff = subprocess.run(["git", "-C", cwd, "diff", "--no-color", "--no-ext-diff", "HEAD", "--name-only"],
+                                capture_output=True, text=True, timeout=2.0)
+        r_untracked = subprocess.run(["git", "-C", cwd, "ls-files", "--others", "--exclude-standard"],
+                                     capture_output=True, text=True, timeout=2.0)
+        if r_diff.returncode != 0 or r_untracked.returncode != 0:
+            return head_sha, ""
+        paths = sorted({p.strip() for p in (r_diff.stdout.splitlines() + r_untracked.stdout.splitlines())
+                        if p.strip() and not _is_doc_or_test_path(p.strip())})
+        import hashlib
+        h = hashlib.sha256()
+        root = Path(cwd)
+        for rel in paths:
+            h.update(rel.encode("utf-8") + b"\0")
+            fp = root / rel
+            if fp.is_file() and not fp.is_symlink():
+                h.update(fp.read_bytes())
+            else:
+                h.update(b"<deleted-or-nonfile>")
+            h.update(b"\0")
+        return head_sha, h.hexdigest()
+    except (OSError, subprocess.SubprocessError):
+        return "", ""
+
+
 def announce_start(data: dict, client: str, model: str = "", effort: str = "", source: str = "pre",
-                   agent_id: str = "") -> None:
+                   agent_id: str = "", confirmed: bool = True) -> None:
     """Print one START line per agent. Two hooks can report the same start (PreToolUse of the Agent/Task tool and the
     SubagentStart event); the line is printed once: the same tool_use_id is skipped, and a start of the other `source`
     claims an unclaimed recent entry of the same type and session instead of adding a second one."""
@@ -443,7 +484,8 @@ def announce_start(data: dict, client: str, model: str = "", effort: str = "", s
         project = project_root(str(data.get("cwd") or ""), timeout=root_s) if root_s >= MIN_GIT_S else ""
         entry = {"type": name, "model": model, "effort": effort, "task": task, "start": time.time(),
                  "project": project or project_from_text(ti, hook_deadline=hook_deadline),
-                 "session": session, "tool_use_id": tuid, "sources": [source]}
+                 "session": session, "tool_use_id": tuid, "sources": [source],
+                 "confirmed": bool(confirmed), "status": "started" if confirmed else "requested"}
         aid = str(agent_id or "")[:64]
         if aid:
             entry["agent_id"] = aid
@@ -536,7 +578,7 @@ def touch(data: dict) -> None:
         pass
 
 
-def announce_stop(data: dict, client: str) -> None:
+def announce_stop(data: dict, client: str, status: str = "completed", confirmed: bool | None = None) -> None:
     try:
         name = str(data.get("agent_type") or "agent").strip()[:60]
         res = {"secs": 0, "hit": False, "ran": False, "dup": False}
@@ -546,6 +588,16 @@ def announce_stop(data: dict, client: str) -> None:
 
         def finish(e: dict) -> bool:
             e["stop"] = time.time()
+            e["status"] = status
+            if confirmed is not None:
+                e["confirmed"] = bool(confirmed)
+            elif "confirmed" not in e:
+                e["confirmed"] = True
+            head_sha, prod_hash = _product_diff_snapshot(str(e.get("project") or data.get("cwd") or ""))
+            if head_sha:
+                e["head_at_stop"] = head_sha
+            if prod_hash:
+                e["product_diff_hash"] = prod_hash
             res["secs"], res["hit"] = int(e["stop"] - e["start"]), True
             return True
 

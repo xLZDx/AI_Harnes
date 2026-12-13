@@ -93,7 +93,7 @@ Coder final reports use this format:
 - Never use an agent without a role (`general-purpose`) as a reviewer or tester.
 - Agents are chosen once per sprint, at the final task, by `.harness-tools/route.py` from the changed files: 0-4
   reviewers by risk. Choice and reason are written to the ledger. Never launch all agents at once.
-- Every Agent call's description names the agent role. Claude Code and Codex record lifecycle events with native hooks; Antigravity records each child listed under `invoke_subagent`'s `Subagents` argument using its pre/post tool hooks. Cline's VS Code and JetBrains extensions do not load plugins and have no Harness agent-lifecycle adapter; do not use those sessions as tester/reviewer-run evidence. `python tools/metrics.py` shows what the installed hooks recorded.
+- Every Agent call's description names the agent role. Claude Code and Codex record confirmed lifecycle events with native hooks; Antigravity records `invoke_subagent` requests as `unconfirmed` (per-child completion is not independently attested), and Cline's VS Code/JetBrains extensions have no Harness agent-lifecycle adapter. Do not use Antigravity or Cline sessions as verifiable tester/reviewer-run evidence in the ledger; run verifiable tests/reviews in Claude Code or Codex. `python tools/metrics.py` shows what the installed hooks recorded.
 - `security-reviewer` is never automatic: only for a trust-boundary change listed in the
   project profile, or on operator request.
 - A reviewer gets the diff file, the changed-file list and the acceptance criteria, not the
