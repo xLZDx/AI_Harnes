@@ -426,6 +426,7 @@ def _archive_stale(d: dict, now: float) -> None:
         pass
 
 
+FINGERPRINT_VERSION = 2
 _REPORT_RE = re.compile(r"^(reports/[^/]+\.html|\.harness/report\.html)$")
 _AGENT_CFG_RE = re.compile(r"(^|/)(harness|\.claude|\.agents|\.codex)/(agents|skills|commands|rules)/|(^|/)(CLAUDE|AGENTS|GEMINI)\.md$", re.I)
 _DEPENDENCY_RE = re.compile(r"^(requirements([_-].*)?\.txt|constraints([_-].*)?\.txt|pipfile(\.lock)?|poetry\.lock|package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|cargo\.(toml|lock)|pubspec\.(yaml|lock)|go\.(mod|sum))$", re.I)
@@ -433,20 +434,35 @@ _DOC_EXTS = {".md", ".rst", ".txt"}
 _TEST_EXTS = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".dart", ".go", ".rs"}
 
 
-def _is_doc_or_test_path(path: str) -> bool:
-    """Conservatively match ledger.safe_non_code_path: only inert docs and tests in test dirs."""
-    n = path.replace("\\", "/").lstrip("./")
-    nl = n.lower()
-    name = nl.rsplit("/", 1)[-1]
-    ext = ("." + name.rsplit(".", 1)[-1]) if "." in name else ""
-    if _REPORT_RE.match(nl) or nl == ".harness/ledger.json":
-        return True
-    if _AGENT_CFG_RE.search(nl):
+def _load_project_route(top_root: Path):
+    """Load the project's own route.py and rules (including .harness/profile.json), else None."""
+    for cand in (top_root / ".harness-tools", Path(__file__).resolve().parents[2] / "tools"):
+        if (cand / "route.py").is_file():
+            if str(cand) not in sys.path:
+                sys.path.insert(0, str(cand))
+            try:
+                import route
+                return route, route.load_rules(top_root)
+            except Exception:
+                return None, None
+    return None, None
+
+
+def _is_doc_or_test_path(path: str, top_root: Path) -> bool:
+    """Use the exact same classification contract as ledger.safe_non_code_path (fail-closed if route unavailable)."""
+    route, rules = _load_project_route(top_root)
+    if route is None or rules is None:
         return False
-    if ext in _DOC_EXTS and not _DEPENDENCY_RE.match(name):
-        if nl.startswith("docs/") or "/" not in nl:
-            return True
-    in_test_dir = nl.startswith(("tests/", "test/")) or "/tests/" in nl or "/test/" in nl
+    f = path.replace("\\", "/").lstrip("./")
+    name = f.rsplit("/", 1)[-1]
+    ext = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
+    if _REPORT_RE.match(f) or f == ".harness/ledger.json":
+        return True
+    if _AGENT_CFG_RE.search(f):
+        return False
+    if ext in _DOC_EXTS and route.is_doc(rules, f) and not _DEPENDENCY_RE.match(name):
+        return True
+    in_test_dir = f.lower().startswith(("tests/", "test/")) or "/tests/" in f.lower() or "/test/" in f.lower()
     return ext in _TEST_EXTS and in_test_dir
 
 
@@ -470,7 +486,7 @@ def _product_diff_snapshot(cwd: str) -> tuple[str, str]:
         if r_diff.returncode != 0 or r_untracked.returncode != 0:
             return head_sha, ""
         paths = sorted({p.strip() for p in (r_diff.stdout.splitlines() + r_untracked.stdout.splitlines())
-                        if p.strip() and not _is_doc_or_test_path(p.strip())})
+                        if p.strip() and not _is_doc_or_test_path(p.strip(), top_root)})
         import hashlib
         h = hashlib.sha256()
         for rel in paths:
@@ -628,6 +644,7 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
                 e["head_at_stop"] = head_sha
             if prod_hash:
                 e["product_diff_hash"] = prod_hash
+            e["snapshot_version"] = FINGERPRINT_VERSION
             e["snapshot_ok"] = bool(
                 e.get("head_at_start") and e.get("product_diff_hash_at_start") and head_sha and prod_hash
             )

@@ -294,6 +294,10 @@ def c_sprint_add(a, d):
     try:
         base_sha = head()
     except GitError:
+        unborn = subprocess.run(["git", "-C", str(main_root()), "rev-parse", "--verify", "HEAD"],
+                                capture_output=True, text=True, timeout=5)
+        if unborn.returncode == 0:
+            raise
         base_sha = ""
     d["sprints"].append({"id": a.id, "title": a.title, "branch": a.branch or f"sprint/{a.id.lower()}",
                          "base": base_sha, "state": "open", "opened": now(), "tasks": []})
@@ -716,11 +720,7 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
                 continue
             head_at_stop = str(e.get("head_at_stop") or "")
             prod_hash = str(e.get("product_diff_hash") or "")
-            snapshot_ok = bool(
-                e.get("snapshot_ok") is True
-                or (e.get("head_at_start") and e.get("product_diff_hash_at_start") and head_at_stop and prod_hash)
-            )
-            if not snapshot_ok or not head_at_stop or not prod_hash:
+            if e.get("snapshot_ok") is not True or e.get("snapshot_version") != 2 or not head_at_stop or not prod_hash:
                 continue
             if start >= since - 5:
                 if head_at_stop == cur and prod_hash == _commit_product_diff_hash(cur, cur):
@@ -779,8 +779,8 @@ def c_sprint_regression(a, d):
         sys.exit(f"ledger: sprint-regression needs --by <test agent role(s)>: {', '.join(sorted(TEST_ROLES))}")
     if not any(r.lower() == "functional-test-reviewer" for r in roles):
         sys.exit("ledger: sprint-regression requires functional-test-reviewer in --by")
-    if any(task.get("journey") for task in s.get("tasks", [])) and not any(r.lower() == "e2e-runner" for r in roles):
-        sys.exit("ledger: sprint with journey tasks requires e2e-runner in --by for sprint-regression")
+    if any(task.get("journey") for task in s.get("tasks", []) if not task.get("blocked")) and not any(r.lower() == "e2e-runner" for r in roles):
+        sys.exit("ledger: sprint with non-blocked journey tasks requires e2e-runner in --by for sprint-regression")
     last_task_run = max(
         (float((t.get("verify") or {}).get("run_start") or 0.0) for t in s.get("tasks", []) if not t.get("blocked")),
         default=0.0,
@@ -794,13 +794,15 @@ def c_sprint_regression(a, d):
     }
     declared = [x.strip() for x in (getattr(a, "covered_tasks", "") or "").split(",") if x.strip()]
     expected = {t["id"] for t in s.get("tasks", []) if not t.get("blocked")}
-    if declared and not expected.issubset(set(declared)):
+    if not declared:
+        sys.exit("ledger: sprint-regression requires explicit --covered-tasks <comma-separated task IDs>")
+    if not expected.issubset(set(declared)):
         missing = sorted(expected - set(declared))
         sys.exit(f"ledger: sprint-regression --covered-tasks is missing non-blocked tasks: {', '.join(missing)}")
     s["regression"] = {"head": h, "by": ", ".join(roles), "evidence": a.evidence, "at": now(),
                        "run_starts": run_starts_by_role,
                        "oldest_run_start": min(run_starts_by_role.values()),
-                       "declared_covered_tasks": declared or sorted(expected)}
+                       "declared_covered_tasks": declared}
     event(d, "sprint-regression", sprint=a.id, head=h)
     print(f"sprint {a.id} regression recorded for {h[:12]} by {', '.join(roles)}")
 
@@ -1177,9 +1179,9 @@ def c_sprint_close(a, d):
     if open_ and not a.force:
         sys.exit(f"ledger: not done: {', '.join(open_)} (use --force to close anyway)")
     s["state"], s["closed"] = "closed", now()
-    ap_head = (d.get("approval") or {}).get("head")
-    if ap_head:
-        s["closed_approval_head"] = ap_head
+    ap_rec = d.get("approval") or {}
+    if ap_rec.get("head") and ap_rec.get("sprint") == a.id:
+        s["closed_approval_head"] = ap_rec.get("head")
     event(d, "sprint-close", sprint=a.id, forced=bool(open_))
     print(f"sprint {a.id} closed")
 
