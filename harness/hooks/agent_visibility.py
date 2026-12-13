@@ -426,19 +426,28 @@ def _archive_stale(d: dict, now: float) -> None:
         pass
 
 
+_REPORT_RE = re.compile(r"^(reports/[^/]+\.html|\.harness/report\.html)$")
+_AGENT_CFG_RE = re.compile(r"(^|/)(harness|\.claude|\.agents|\.codex)/(agents|skills|commands|rules)/|(^|/)(CLAUDE|AGENTS|GEMINI)\.md$", re.I)
+_DEPENDENCY_RE = re.compile(r"^(requirements([_-].*)?\.txt|constraints([_-].*)?\.txt|pipfile(\.lock)?|poetry\.lock|package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|cargo\.(toml|lock)|pubspec\.(yaml|lock)|go\.(mod|sum))$", re.I)
+_DOC_EXTS = {".md", ".rst", ".txt"}
+_TEST_EXTS = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".dart", ".go", ".rs"}
+
+
 def _is_doc_or_test_path(path: str) -> bool:
+    """Conservatively match ledger.safe_non_code_path: only inert docs and tests in test dirs."""
     n = path.replace("\\", "/").lstrip("./")
     nl = n.lower()
     name = nl.rsplit("/", 1)[-1]
-    # Behavioral harness/agent/skill/rule contracts are NOT inert docs.
-    if re.search(r"(^|/)(harness|\.claude|\.agents|\.codex)/(agents|skills|commands|rules)/", nl) or name in ("claude.md", "agents.md", "gemini.md"):
+    ext = ("." + name.rsplit(".", 1)[-1]) if "." in name else ""
+    if _REPORT_RE.match(nl) or nl == ".harness/ledger.json":
+        return True
+    if _AGENT_CFG_RE.search(nl):
         return False
-    # Match ledger's safe_non_code_path: do not exclude .txt dependency manifests like requirements.txt.
-    is_doc = (nl.startswith(("docs/", "reports/", ".harness/")) or nl.endswith((".md", ".rst"))
-              or (nl.endswith(".txt") and name.startswith(("readme", "changelog", "license", "notes"))))
-    is_test = ("/tests/" in f"/{nl}" or "/test/" in f"/{nl}"
-               or name.startswith("test_") or "_test." in name or ".test." in name or ".spec." in name)
-    return is_doc or is_test
+    if ext in _DOC_EXTS and not _DEPENDENCY_RE.match(name):
+        if nl.startswith("docs/") or "/" not in nl:
+            return True
+    in_test_dir = nl.startswith(("tests/", "test/")) or "/tests/" in nl or "/test/" in nl
+    return ext in _TEST_EXTS and in_test_dir
 
 
 def _product_diff_snapshot(cwd: str) -> tuple[str, str]:
@@ -619,6 +628,9 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
                 e["head_at_stop"] = head_sha
             if prod_hash:
                 e["product_diff_hash"] = prod_hash
+            e["snapshot_ok"] = bool(
+                e.get("head_at_start") and e.get("product_diff_hash_at_start") and head_sha and prod_hash
+            )
             if ((e.get("product_diff_hash_at_start") and prod_hash
                     and e.get("product_diff_hash_at_start") != prod_hash)
                     or (e.get("head_at_start") and head_sha and e.get("head_at_start") != head_sha)):

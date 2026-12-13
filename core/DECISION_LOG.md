@@ -1197,3 +1197,9 @@ Operator directive (2026-12-13): update `harness/rules/CORE.md`, `harness/agents
 - **M03 (`tools/build.py`):** Replaced fixed-index parsing with `_extract_python_script` (handling `-I -X utf8`) and supported both nested `hooks[]` and direct `SessionStart` handlers.
 - **M06 (`tools/ledger.py`, `harness/skills/harness-flow/SKILL.md`):** Bound `sprint-regression` to all non-blocked verified tasks and revalidated freshness (`run_start > last_task_run`) and `covered_tasks` in `c_approve --sprint`; updated `## /ship` in `harness-flow/SKILL.md`.
 - **M04 note (`tools/build.py`):** Legacy array-format `.harness-managed.json` upgrades conservatively (empty ownership map, preserving prior files without deletion).
+
+### Remediate GPT-PM round-4 findings (request da5c705d)
+
+- **B02.2 (`harness/hooks/agent_visibility.py`, `tools/ledger.py`):** Aligned `_is_doc_or_test_path` in `agent_visibility.py` with `ledger.safe_non_code_path` (excluding `docs/build.py`, `api.spec.json`, `docs/requirements.txt`, and `skills/*/SKILL.md` from inert docs) and used `safe_non_code_path` directly in `_commit_product_diff_hash`. Made successful START and STOP snapshots (`snapshot_ok=True`) mandatory for verification eligibility in `require_agent_run`.
+- **M01 (`tools/ledger.py`):** Initialized `base` in `c_sprint_add`, fixed `(d.get("approval") or {})` null handling in `c_link_commit`, and preserved `closed_approval_head` in `c_sprint_close`.
+- **M06 (`tools/ledger.py`):** Switched blocked-task checks from `state != "blocked"` to `not t.get("blocked")`, retained per-role `run_starts` and `oldest_run_start = min(...)` in `sprint-regression`, added `--covered-tasks`, and enforced required roles + oldest regression timestamp freshness in `c_approve --sprint`.
