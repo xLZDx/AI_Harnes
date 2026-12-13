@@ -420,49 +420,70 @@ def c_commit_hook(a, d):
 
 
 def _commit_product_diff_hash(base_sha: str, target_sha: str) -> str:
-    """Compute sha256 of non-doc/non-test file contents changed between base_sha and target_sha."""
+    """Compute sha256 of non-doc/non-test file contents and modes changed between base_sha and target_sha."""
     if not base_sha or not target_sha:
         return ""
     try:
-        names = [n.strip() for n in git("diff", "--name-only", base_sha, target_sha).splitlines() if n.strip()]
+        tree_lines = git("diff-tree", "--no-commit-id", "-r", "--raw", base_sha, target_sha).splitlines()
     except GitError:
         return ""
-    paths = sorted({n for n in names if not _is_doc_or_test_path(n)})
+    entries: dict[str, tuple[str, str]] = {}
+    for line in tree_lines:
+        if "\t" not in line:
+            continue
+        meta, rel = line.split("\t", 1)
+        rel = rel.strip()
+        if not rel or _is_doc_or_test_path(rel):
+            continue
+        parts = meta.split()
+        new_mode = parts[1] if len(parts) >= 2 else "100644"
+        new_blob = parts[3] if len(parts) >= 4 else ""
+        entries[rel] = (new_mode, new_blob)
     import hashlib
     h = hashlib.sha256()
-    for rel in paths:
+    for rel in sorted(entries):
+        new_mode, new_blob = entries[rel]
         h.update(rel.encode("utf-8") + b"\0")
-        try:
-            blob = subprocess.run(["git", "-C", str(main_root()), "cat-file", "blob", f"{target_sha}:{rel}"],
-                                  capture_output=True, timeout=5)
-            if blob.returncode == 0:
-                h.update(blob.stdout)
-            else:
-                h.update(b"<deleted-or-nonfile>")
-        except (OSError, subprocess.SubprocessError):
-            return ""
+        if new_mode == "000000" or set(new_blob) == {"0"}:
+            h.update(b"<deleted-or-nonfile>")
+        else:
+            try:
+                blob = subprocess.run(["git", "-C", str(main_root()), "cat-file", "blob", new_blob],
+                                      capture_output=True, timeout=5)
+                if blob.returncode != 0:
+                    return ""
+                if new_mode == "120000":
+                    h.update(b"symlink:" + blob.stdout)
+                else:
+                    mode_tag = "100755" if new_mode == "100755" else "100644"
+                    h.update(mode_tag.encode("ascii") + b":" + blob.stdout)
+            except (OSError, subprocess.SubprocessError):
+                return ""
         h.update(b"\0")
     return h.hexdigest()
 
 
 def _is_doc_or_test_path(path: str) -> bool:
-    n = path.replace("\\", "/").lower()
-    name = n.rsplit("/", 1)[-1]
-    return (n.startswith(("docs/", "reports/", ".harness/")) or n.endswith((".md", ".txt", ".rst"))
-            or "/tests/" in f"/{n}" or "/test/" in f"/{n}"
+    n = path.replace("\\", "/").lstrip("./")
+    nl = n.lower()
+    name = nl.rsplit("/", 1)[-1]
+    if re.search(r"(^|/)(harness|\.claude|\.agents|\.codex)/(agents|skills|commands|rules)/", nl) or name in ("claude.md", "agents.md", "gemini.md"):
+        return False
+    return (nl.startswith(("docs/", "reports/", ".harness/")) or nl.endswith((".md", ".txt", ".rst"))
+            or "/tests/" in f"/{nl}" or "/test/" in f"/{nl}"
             or name.startswith("test_") or "_test." in name or ".test." in name or ".spec." in name)
 
 
 def _sort_commits_chronological(commits: list[str]) -> list[str]:
-    """Order commits from oldest to newest using git rev-list on HEAD (fallback: preserve existing order)."""
+    """Order commits from oldest to newest using git rev-list on HEAD; fail if ordering cannot be established."""
     if len(commits) <= 1:
         return commits
-    try:
-        order = git("rev-list", "--reverse", "HEAD").splitlines()
-        rank = {sha: i for i, sha in enumerate(order)}
-        return sorted(commits, key=lambda c: (0, rank[c]) if c in rank else (1, commits.index(c)))
-    except GitError:
-        return commits
+    order = git("rev-list", "--reverse", "HEAD").splitlines()
+    rank = {sha: i for i, sha in enumerate(order)}
+    missing = [c for c in commits if c not in rank]
+    if missing:
+        raise GitError(f"commit(s) not reachable on HEAD for chronological ordering: {', '.join(c[:12] for c in missing)}")
+    return sorted(commits, key=lambda c: rank[c])
 
 
 def c_link_commit(a, d):
@@ -478,8 +499,13 @@ def c_link_commit(a, d):
     if not is_ancestor(sha, cur_head):
         sys.exit(f"ledger: commit {sha[:12]} is not an ancestor of HEAD {cur_head[:12]}")
     for other_s in d.get("sprints", []):
-        if other_s.get("state") == "closed" and any(sha in ot.get("commits", []) for ot in other_s.get("tasks", [])):
-            sys.exit(f"ledger: commit {sha[:12]} already belongs to closed sprint {other_s['id']}")
+        if other_s.get("id") != s.get("id") and any(sha in ot.get("commits", []) for ot in other_s.get("tasks", [])):
+            sys.exit(f"ledger: commit {sha[:12]} already belongs to sprint {other_s['id']}")
+        if other_s.get("state") == "closed":
+            for ot in other_s.get("tasks", []):
+                for osha in ot.get("commits", []):
+                    if sha != osha and is_ancestor(sha, osha):
+                        sys.exit(f"ledger: commit {sha[:12]} predates closed sprint {other_s['id']} ({osha[:12]})")
     if sha not in t["commits"]:
         t["commits"].append(sha)
         t["commits"] = _sort_commits_chronological(t["commits"])
@@ -628,7 +654,7 @@ def is_test_path(f: str) -> bool:
             or ".test." in name or ".spec." in name)
 
 
-def require_agent_run(role: str, task_commit: str, what: str) -> None:
+def require_agent_run(role: str, task_commit: str, what: str, min_start: float | None = None) -> float:
     """A pass/accepted result needs a finished run of that agent role that started after the task's last commit, as
     recorded by the agent_visibility hook. 2026-11-12 incident: a runaway helper session wrote 'verify pass' and
     'review accepted' for every S14 task with no test or review agent ever run, then closed the sprint."""
@@ -656,7 +682,11 @@ def require_agent_run(role: str, task_commit: str, what: str) -> None:
         try:
             if not isinstance(e, dict):
                 continue
-            if e.get("confirmed") is False or e.get("status") not in (None, "completed"):
+            tuid = str(e.get("tool_use_id") or "")
+            if (e.get("confirmed") is False
+                    or e.get("status") not in (None, "completed")
+                    or e.get("product_changed_during_run") is True
+                    or (tuid.startswith("ag-") and e.get("confirmed") is not True)):
                 continue
             start, stop = e.get("start"), e.get("stop")
             if not (isinstance(start, (int, float)) and not isinstance(start, bool)
@@ -665,12 +695,15 @@ def require_agent_run(role: str, task_commit: str, what: str) -> None:
                     and stop >= start and str(e.get("type", "")).lower() == role.lower()
                     and os.path.normcase(str(e.get("project") or "")) == here):
                 continue
-            if start >= since - 5:
-                runs.append(e)
+            if min_start is not None and start <= min_start:
                 continue
-            # Pre-commit test run bound to the exact product-code diff committed in `cur`.
             head_at_stop = str(e.get("head_at_stop") or "")
             prod_hash = str(e.get("product_diff_hash") or "")
+            if start >= since - 5:
+                if not head_at_stop or is_ancestor(cur, head_at_stop):
+                    runs.append(e)
+                    continue
+            # Pre-commit test run bound to the exact product-code diff committed in `cur`.
             if head_at_stop and prod_hash and is_ancestor(head_at_stop, cur):
                 if prod_hash == _commit_product_diff_hash(head_at_stop, cur):
                     runs.append(e)
@@ -680,6 +713,7 @@ def require_agent_run(role: str, task_commit: str, what: str) -> None:
         sys.exit(f"ledger: no confirmed finished {role} agent run bound to {task_commit[:12]} is recorded; {what} needs one "
                  "(Claude Code or Codex lifecycle hooks record confirmed START/STOP; Antigravity/Cline runs are unconfirmed). "
                  "Run that agent in a supported client, then record the result.")
+    return max(float(r["start"]) for r in runs)
 
 
 def c_verify(a, d):
@@ -690,19 +724,49 @@ def c_verify(a, d):
     if a.result == "pass":
         if not roles or any(r.lower() not in TEST_ROLES for r in roles):
             sys.exit(f"ledger: verify pass needs --by <test agent role(s)>: {', '.join(sorted(TEST_ROLES))}")
-        for r in roles:
-            require_agent_run(r, t["commits"][-1], f"a verify pass ({r})")
-        if t.get("journey") and not any(r.lower() == "e2e-runner" for r in roles) and not getattr(a, "e2e_na", False):
-            sys.exit("ledger: journey task requires e2e-runner in --by or explicit --e2e-na")
+        if not any(r.lower() in ("functional-test-reviewer", "tdd-guide") for r in roles):
+            sys.exit("ledger: verify pass requires functional-test-reviewer or tdd-guide in --by")
+        if t.get("journey") and getattr(a, "e2e_na", False):
+            sys.exit("ledger: --e2e-na cannot override a task marked journey=True")
+        if t.get("journey") and not any(r.lower() == "e2e-runner" for r in roles):
+            sys.exit("ledger: journey task requires e2e-runner in --by")
+        run_starts = [require_agent_run(r, t["commits"][-1], f"a verify pass ({r})") for r in roles]
+    else:
+        run_starts = []
     categories = {
         "functional": any(r.lower() in ("functional-test-reviewer", "tdd-guide") for r in roles),
         "e2e": "applicable" if any(r.lower() == "e2e-runner" for r in roles) else ("not-applicable" if getattr(a, "e2e_na", False) or not t.get("journey") else "missing"),
     }
     t["verify"] = {"result": a.result, "evidence": a.evidence, "at": now(), "task_commit": t["commits"][-1],
-                   "by": ", ".join(roles) if roles else None, "categories": categories}
+                   "by": ", ".join(roles) if roles else None, "categories": categories,
+                   "run_start": max(run_starts) if run_starts else None}
     recompute(t)
     event(d, "verify", task=a.id, result=a.result)
     print(f"{a.id} verify={a.result} state={t['state']}")
+
+
+def c_sprint_regression(a, d):
+    """Record the separate full-sprint regression test pass on outgoing HEAD before sprint approval."""
+    s = next((item for item in d["sprints"] if item["id"] == a.id), None)
+    if not s:
+        sys.exit(f"ledger: sprint {a.id} not found")
+    h = resolve(a.head) if a.head else head()
+    roles = [r.strip() for r in (a.by or "").split(",") if r.strip()]
+    if not roles or any(r.lower() not in TEST_ROLES for r in roles):
+        sys.exit(f"ledger: sprint-regression needs --by <test agent role(s)>: {', '.join(sorted(TEST_ROLES))}")
+    if not any(r.lower() == "functional-test-reviewer" for r in roles):
+        sys.exit("ledger: sprint-regression requires functional-test-reviewer in --by")
+    if any(task.get("journey") for task in s.get("tasks", [])) and not any(r.lower() == "e2e-runner" for r in roles):
+        sys.exit("ledger: sprint with journey tasks requires e2e-runner in --by for sprint-regression")
+    last_task_run = max(
+        (float((t.get("verify") or {}).get("run_start") or 0.0) for t in s.get("tasks", [])),
+        default=0.0,
+    )
+    run_starts = [require_agent_run(r, h, f"sprint {a.id} full regression ({r})", min_start=last_task_run or None) for r in roles]
+    s["regression"] = {"head": h, "by": ", ".join(roles), "evidence": a.evidence, "at": now(),
+                       "run_start": max(run_starts)}
+    event(d, "sprint-regression", sprint=a.id, head=h)
+    print(f"sprint {a.id} regression recorded for {h[:12]} by {', '.join(roles)}")
 
 
 def c_review(a, d):
@@ -908,9 +972,9 @@ def c_approve(a, d):
         why = sprint_receipt_error(s, h, d.get("project") or main_root().name, a.request_id)
         if why:
             sys.exit(f"ledger: {why}")
-        require_agent_run("functional-test-reviewer", h, f"sprint {sprint_id} final functional regression")
-        if any(task.get("journey") for task in s.get("tasks", [])):
-            require_agent_run("e2e-runner", h, f"sprint {sprint_id} final E2E regression")
+        reg = s.get("regression") or {}
+        if reg.get("head") != h:
+            sys.exit(f"ledger: sprint {sprint_id} requires `sprint-regression {sprint_id} --by ... --evidence ...` on outgoing HEAD {h[:12]}")
         reply, why, _ = find_pm_review(a.request_id, h, d.get("project") or main_root().name,
                                        f"SPRINT {sprint_id}")
     else:
@@ -1133,6 +1197,7 @@ def main(argv=None) -> int:
     sub.add_parser("commit-hook")
     x = sub.add_parser("link-commit"); x.add_argument("id"); x.add_argument("--head", help="commit rev to link (default: HEAD)")
     x = sub.add_parser("verify"); x.add_argument("id"); x.add_argument("--result", choices=["pass", "fail", "NOT_RUN"], required=True); x.add_argument("--evidence", required=True); x.add_argument("--by", help="test agent role(s) that ran the tests, comma separated (required for pass)"); x.add_argument("--e2e-na", action="store_true", help="mark E2E explicitly not applicable for this task")
+    x = sub.add_parser("sprint-regression"); x.add_argument("id", help="sprint ID"); x.add_argument("--head"); x.add_argument("--by", required=True, help="test agent role(s), comma separated"); x.add_argument("--evidence", required=True)
     x = sub.add_parser("review"); x.add_argument("id"); x.add_argument("--result", choices=["accepted", "changes"], required=True); x.add_argument("--findings", type=int, default=0); x.add_argument("--by", help="reviewer role(s) that ran, comma separated (required for accepted)")
     x = sub.add_parser("tokens"); x.add_argument("id"); x.add_argument("--code", type=int, default=0); x.add_argument("--tests", type=int, default=0); x.add_argument("--docs", type=int, default=0)
     x = sub.add_parser("review-commit"); x.add_argument("id", help="task ID"); x.add_argument("--head", required=True, help="commit hash to review"); x.add_argument("--request-id", required=True, help="scoped PM Bridge review request UUID")

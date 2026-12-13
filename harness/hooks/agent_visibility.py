@@ -21,6 +21,7 @@ import math
 import stat
 import re
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -426,10 +427,14 @@ def _archive_stale(d: dict, now: float) -> None:
 
 
 def _is_doc_or_test_path(path: str) -> bool:
-    n = path.replace("\\", "/").lower()
-    name = n.rsplit("/", 1)[-1]
-    return (n.startswith(("docs/", "reports/", ".harness/")) or n.endswith((".md", ".txt", ".rst"))
-            or "/tests/" in f"/{n}" or "/test/" in f"/{n}"
+    n = path.replace("\\", "/").lstrip("./")
+    nl = n.lower()
+    name = nl.rsplit("/", 1)[-1]
+    # Behavioral harness/agent/skill/rule contracts are NOT inert docs.
+    if re.search(r"(^|/)(harness|\.claude|\.agents|\.codex)/(agents|skills|commands|rules)/", nl) or name in ("claude.md", "agents.md", "gemini.md"):
+        return False
+    return (nl.startswith(("docs/", "reports/", ".harness/")) or nl.endswith((".md", ".txt", ".rst"))
+            or "/tests/" in f"/{nl}" or "/test/" in f"/{nl}"
             or name.startswith("test_") or "_test." in name or ".test." in name or ".spec." in name)
 
 
@@ -456,13 +461,16 @@ def _product_diff_snapshot(cwd: str) -> tuple[str, str]:
         for rel in paths:
             h.update(rel.encode("utf-8") + b"\0")
             fp = root / rel
-            if fp.is_file() and not fp.is_symlink():
-                h.update(fp.read_bytes())
+            if fp.is_symlink():
+                h.update(b"symlink:" + os.readlink(fp).encode("utf-8", errors="replace"))
+            elif fp.is_file():
+                mode = "100755" if (fp.lstat().st_mode & 0o111) else "100644"
+                h.update(mode.encode("ascii") + b":" + fp.read_bytes())
             else:
                 h.update(b"<deleted-or-nonfile>")
             h.update(b"\0")
         return head_sha, h.hexdigest()
-    except (OSError, subprocess.SubprocessError):
+    except Exception:
         return "", ""
 
 
@@ -482,10 +490,16 @@ def announce_start(data: dict, client: str, model: str = "", effort: str = "", s
         tuid = str(data.get("tool_use_id") or "")[:64]
         root_s = min(3.0, hook_deadline - LOCK_RESERVE_S - time.monotonic())
         project = project_root(str(data.get("cwd") or ""), timeout=root_s) if root_s >= MIN_GIT_S else ""
+        work_cwd = str(data.get("cwd") or "")
+        head_start, prod_start = _product_diff_snapshot(work_cwd or project)
         entry = {"type": name, "model": model, "effort": effort, "task": task, "start": time.time(),
                  "project": project or project_from_text(ti, hook_deadline=hook_deadline),
                  "session": session, "tool_use_id": tuid, "sources": [source],
                  "confirmed": bool(confirmed), "status": "started" if confirmed else "requested"}
+        if head_start:
+            entry["head_at_start"] = head_start
+        if prod_start:
+            entry["product_diff_hash_at_start"] = prod_start
         aid = str(agent_id or "")[:64]
         if aid:
             entry["agent_id"] = aid
@@ -593,11 +607,15 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
                 e["confirmed"] = bool(confirmed)
             elif "confirmed" not in e:
                 e["confirmed"] = True
-            head_sha, prod_hash = _product_diff_snapshot(str(e.get("project") or data.get("cwd") or ""))
+            snap_cwd = str(data.get("cwd") or e.get("project") or "")
+            head_sha, prod_hash = _product_diff_snapshot(snap_cwd)
             if head_sha:
                 e["head_at_stop"] = head_sha
             if prod_hash:
                 e["product_diff_hash"] = prod_hash
+            if (e.get("product_diff_hash_at_start") and prod_hash
+                    and e.get("product_diff_hash_at_start") != prod_hash):
+                e["product_changed_during_run"] = True
             res["secs"], res["hit"] = int(e["stop"] - e["start"]), True
             return True
 

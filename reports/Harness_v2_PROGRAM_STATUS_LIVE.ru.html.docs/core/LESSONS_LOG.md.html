@@ -820,4 +820,6 @@ Kind: SHORTCOMING. Facts: the shared Harness was described as working across cli
 Kind: SUCCESS. Facts: updated `harness/rules/CORE.md`, `harness/agents/functional-test-reviewer.md`, and `harness/agents/e2e-runner.md` to run `functional-test-reviewer` and `e2e-runner` tests before each commit and GPT-PM approval plus a full sprint re-run at sprint end, while keeping Vitest/npm test/pytest/auto-generated Python tests/lint/typecheck/build/verify/CI prohibited. Rule: keep global `CORE.md` and agent prompts aligned with operator test-cadence directives.
 
 Kind: SUCCESS. Facts: remediated all 10 GPT-PM findings (B01-B04, M01-M06) from request 57687974 across rules_gate.py, agent_visibility.py, antigravity_adapter.py, ledger.py, build.py, install_claude.py, CORE.md, harness-flow/SKILL.md, next.md, and verify.md. Rule: whenever operator test-cadence rules change, update runtime gates, operational commands, and ledger freshness checks in lockstep.
+
+Kind: FAILURE. Facts: round-1 remediation of B02 omitted `import subprocess` in `agent_visibility.py`, which would raise `NameError` during STOP snapshot recording. Layer caught it: GPT-PM code review (request 01368c21). Rule: syntax-check and verify all new module references (imports, exception classes, helper calls) before committing.
 </pre></main></body></html>

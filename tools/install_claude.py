@@ -422,9 +422,9 @@ def _remove_keyed_source_freeze(root: Path, key: str) -> None:
         return
     if owner.exists():
         raise ValueError(f"source freeze owner marker is not a regular file: {owner}")
-    if not re.fullmatch(r"freeze-[A-Za-z0-9_-]+", root.name):
-        raise ValueError(f"unmarked directory does not match installer freeze name: {root}")
-    _remove_unmarked_source_freeze(root)
+    if any(root.iterdir()):
+        raise ValueError(f"refusing recursive cleanup of nonempty unmarked freeze directory: {root}")
+    root.rmdir()
 
 
 def _clean_stale_source_freezes(home: Path, key: str | None = None) -> Path:

@@ -448,7 +448,7 @@ def classify(tokens: list[str], cwd: str, depth: int = 0, command_env: bool = Fa
             script = after[0]
             k = script_kind(script)
             if k == "test":
-                return [("named-test" if has_file(after[1:]) else "full-test", f"{b} run {script}", cwd)]
+                return [("prohibited-test", f"{b} run {script}", cwd)]
             if k:
                 return [(k, f"{b} run {script}", cwd)]
             return []
@@ -501,8 +501,30 @@ def classify(tokens: list[str], cwd: str, depth: int = 0, command_env: bool = Fa
         return [("lint", b, cwd)]
     if b in ("mypy", "pyright", "basedpyright"):
         return [("typecheck", b, cwd)]
-    if b == "tsc" and any(a.lower() in ("--noemit", "-noemit") for a in rest):
-        return [("typecheck", "tsc --noEmit", cwd)]
+    if b in ("vite", "webpack", "esbuild", "rollup", "parcel", "tsup", "turbo"):
+        plain = [a.lower() for a in rest if not is_flag(a)]
+        if b == "vite" and (not plain or plain[0] == "build"):
+            return [("build", f"{b} build", cwd)]
+        if plain and plain[0] == "build":
+            return [("build", f"{b} build", cwd)]
+    if b in ("node", "tsx", "ts-node", "deno", "bun"):
+        plain = [a for a in rest if not is_flag(a)]
+        if b in ("deno", "bun") and plain and plain[0].lower() == "test":
+            return [("prohibited-test", f"{b} test", cwd)]
+        script = plain[0] if plain else ""
+        if script:
+            sname = script.replace("\\", "/").rsplit("/", 1)[-1]
+            if VERIFY_FILE_RE.match(sname):
+                return [("verify", f"verify script {sname}", cwd)]
+            sp = script.replace("\\", "/").lower()
+            if (re.search(r"(^|/)(tests?|e2e)/", sp)
+                    or re.search(r"(^|/)(test_|functional_|e2e_)[^/]*\.([cm]?[jt]s)$|(\.|_)(test|spec)\.([cm]?[jt]s)$", sp)):
+                return [("named-test", f"{b} {sname}", cwd)]
+    if b == "tsc":
+        if any(a.lower() in ("--noemit", "-noemit") for a in rest):
+            return [("typecheck", "tsc --noEmit", cwd)]
+        if any(a.lower() in ("-b", "--build") for a in rest):
+            return [("build", "tsc --build", cwd)]
     if VERIFY_FILE_RE.match(toks[0].replace("\\", "/").rsplit("/", 1)[-1]):
         return [("verify", "verify script " + toks[0].replace("\\", "/").rsplit("/", 1)[-1], cwd)]
     return []

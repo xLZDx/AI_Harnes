@@ -589,11 +589,12 @@ def _validate_no_redirect(path: Path, label: str) -> None:
             raise ValueError(f"Refusing redirected {label} (link/junction at {ancestor}): {path}")
 
 
-def _antigravity_group_owned(group_obj: object, bundle: Path) -> bool:
-    """Verify every hook handler in group_obj points inside the managed bundle directory."""
+def _antigravity_group_owned(group_obj: object, managed_roots: list[Path]) -> bool:
+    """Verify every hook handler in group_obj invokes a script inside one of managed_roots."""
+    import shlex
     if not isinstance(group_obj, dict) or not group_obj:
         return False
-    bundle_resolved = bundle.resolve()
+    roots_resolved = [r.resolve() for r in managed_roots]
     found = 0
     for entries in group_obj.values():
         if not isinstance(entries, list):
@@ -607,32 +608,50 @@ def _antigravity_group_owned(group_obj: object, bundle: Path) -> bool:
                 cmd = str(hook.get("command") or "")
                 if not cmd:
                     return False
-                parts = cmd.replace('"', "").split()
-                script_tok = next((p for p in reversed(parts) if p.endswith(".py")), "")
-                if not script_tok:
+                try:
+                    parts = [p.strip('"') for p in shlex.split(cmd, posix=(os.name != "nt"))]
+                except ValueError:
+                    return False
+                if len(parts) < 2:
+                    return False
+                idx = 2 if len(parts) >= 3 and parts[1] == "-I" else 1
+                script_tok = parts[idx] if idx < len(parts) else ""
+                if not script_tok.endswith(".py"):
                     return False
                 try:
                     script_path = Path(script_tok).resolve()
-                    script_path.relative_to(bundle_resolved)
-                except (OSError, ValueError):
+                except OSError:
+                    return False
+                if not any(_is_within(script_path, r) for r in roots_resolved):
                     return False
                 found += 1
     return found > 0
 
 
+def _is_within(child: Path, parent: Path) -> bool:
+    try:
+        child.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
 def install_antigravity_root(root: Path, backup: Path, python: str) -> None:
-    """Install or safely refresh the managed bundle for a tree of repositories."""
+    """Install or safely refresh the managed bundle for a tree of repositories using versioned runtime directories."""
+    import time
     if not root.is_dir():
         raise ValueError(f"Not a workspace root: {root}")
     config = Path.home() / ".gemini" / "config"
-    bundle = config / "harness-v2-antigravity"
+    legacy_bundle = config / "harness-v2-antigravity"
+    versions_dir = config / "harness-v2-antigravity-versions"
     _validate_no_redirect(config, "Antigravity config")
     if config.exists() and config.resolve() != config:
         raise ValueError("Antigravity config is redirected")
     if backup.exists() or _is_link_or_junction(backup):
         raise ValueError("Antigravity backup already exists or is a link")
-    if _is_link_or_junction(bundle) or (bundle.exists() and not bundle.is_dir()):
-        raise ValueError(f"Refusing redirected or invalid Antigravity bundle: {bundle}")
+    for p in (legacy_bundle, versions_dir):
+        if _is_link_or_junction(p) or (p.exists() and not p.is_dir()):
+            raise ValueError(f"Refusing redirected or invalid Antigravity bundle path: {p}")
     hooks, skills = config / "hooks.json", config / "skills.json"
     previous = {}
     for path in (hooks, skills):
@@ -647,32 +666,39 @@ def install_antigravity_root(root: Path, backup: Path, python: str) -> None:
     entries = skill_manifest.setdefault("entries", [])
     if not isinstance(entries, list):
         raise ValueError("Antigravity skills.json entries must be an array")
-    skill_path = posix(bundle / "skills")
-    managed_entries = [entry for entry in entries if isinstance(entry, dict) and entry.get("path") == skill_path]
-    updating = group_name in hook_groups or bundle.exists() or bool(managed_entries)
+
+    managed_roots = [legacy_bundle, versions_dir]
+    old_skill_paths = {posix(legacy_bundle / "skills")}
+    if versions_dir.is_dir():
+        for v in versions_dir.iterdir():
+            if v.is_dir() and not _is_link_or_junction(v):
+                old_skill_paths.add(posix(v / "skills"))
+    managed_entries = [entry for entry in entries if isinstance(entry, dict) and entry.get("path") in old_skill_paths]
+    updating = group_name in hook_groups or legacy_bundle.exists() or bool(managed_entries)
     if updating:
-        if group_name not in hook_groups or not bundle.is_dir() or len(managed_entries) != 1:
+        if group_name not in hook_groups or len(managed_entries) != 1:
             raise ValueError("Antigravity Harness registration is partial or not safely identifiable")
-        if not _antigravity_group_owned(hook_groups[group_name], bundle):
+        if not _antigravity_group_owned(hook_groups[group_name], managed_roots):
             raise ValueError("Existing Antigravity hook group does not point to the managed Harness bundle")
-    else:
-        hook_groups[group_name] = {}
-        entries.append({"path": skill_path})
-    hook_groups[group_name] = antigravity_hook_group(bundle, python, root)
+
+    version_dir = versions_dir / f"v-{int(time.time())}-{os.getpid()}"
+    new_skill_path = posix(version_dir / "skills")
+    entries[:] = [entry for entry in entries if not (isinstance(entry, dict) and entry.get("path") in old_skill_paths)]
+    entries.append({"path": new_skill_path})
+    hook_groups[group_name] = antigravity_hook_group(version_dir, python, root)
 
     backup.mkdir(parents=True)
     for path, before in previous.items():
         if before is not None:
             (backup / path.name).write_bytes(before)
     (backup / "manifest.json").write_text(json.dumps({
-        "config": posix(config), "bundle": posix(bundle),
+        "config": posix(config), "bundle": posix(version_dir),
         "previously_absent": [path.name for path, before in previous.items() if before is None],
         "updated_existing_install": updating,
     }, indent=2) + "\n", encoding="utf-8")
-    if updating:
-        shutil.copytree(bundle, backup / "bundle")
 
     config.mkdir(parents=True, exist_ok=True)
+    versions_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".harness-antigravity-", dir=config) as temp:
         staging = Path(temp)
         staged = staging / "bundle"
@@ -680,29 +706,16 @@ def install_antigravity_root(root: Path, backup: Path, python: str) -> None:
         shutil.copy2(SRC / "rules" / "CORE.md", staged / "CORE.md")
         for name in ANTIGRAVITY_MODULES:
             shutil.copy2(SRC / "hooks" / name, staged / name)
-        # Materialize the complete replacement on the same filesystem before touching live registration.
-        bundle_ready = config / f".harness-antigravity-ready-{os.getpid()}"
-        if bundle_ready.exists():
-            shutil.rmtree(bundle_ready)
-        publish_antigravity_tree(staged, bundle_ready)
+        # Publish the complete new versioned runtime while the previous runtime remains active on disk.
+        publish_antigravity_tree(staged, version_dir)
         updates = {skills: skill_manifest, hooks: hook_groups}  # Activate hooks last.
         for path, data in updates.items():
             (staging / path.name).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n",
                                             encoding="utf-8", newline="\n")
         for path, before in previous.items():
             if _is_link_or_junction(path) or (path.read_bytes() if path.exists() else None) != before:
-                shutil.rmtree(bundle_ready, ignore_errors=True)
+                shutil.rmtree(version_dir, ignore_errors=True)
                 raise ValueError(f"Antigravity setting changed during installation: {path}")
-        old_bundle = staging / "old-bundle"
-        try:
-            if updating:
-                bundle.rename(old_bundle)
-            bundle_ready.rename(bundle)
-        except OSError:
-            if updating and old_bundle.exists() and not bundle.exists():
-                old_bundle.rename(bundle)
-            shutil.rmtree(bundle_ready, ignore_errors=True)
-            raise
         written = {}
         try:
             for path in updates:
@@ -710,7 +723,7 @@ def install_antigravity_root(root: Path, backup: Path, python: str) -> None:
                 expected = candidate.read_bytes()
                 candidate.replace(path)
                 written[path] = expected
-        except OSError as install_error:
+        except (OSError, ValueError) as install_error:
             try:
                 for path, expected in written.items():
                     if _is_link_or_junction(path) or path.read_bytes() != expected:
@@ -722,18 +735,22 @@ def install_antigravity_root(root: Path, backup: Path, python: str) -> None:
                         rollback = staging / (path.name + ".restore")
                         rollback.write_bytes(before)
                         rollback.replace(path)
-                if bundle.exists():
-                    bundle.rename(staged)
-                if updating and old_bundle.exists():
-                    old_bundle.rename(bundle)
+                shutil.rmtree(version_dir, ignore_errors=True)
             except OSError as rollback_error:
                 raise OSError(f"{install_error}; rollback incomplete: {rollback_error}; snapshot: {backup}") from install_error
             raise
-    print(f"Antigravity Harness configured for {root}; settings snapshot: {backup}")
+    # Remove superseded runtimes only after the new registration is committed.
+    if legacy_bundle.is_dir() and not _is_link_or_junction(legacy_bundle):
+        shutil.rmtree(legacy_bundle, ignore_errors=True)
+    for old_v in list(versions_dir.iterdir()):
+        if old_v != version_dir and old_v.is_dir() and not _is_link_or_junction(old_v):
+            shutil.rmtree(old_v, ignore_errors=True)
+    print(f"Antigravity Harness configured for {root}; runtime: {version_dir}; settings snapshot: {backup}")
 
 
 def emit_cline(home: Path, core: str, backup: Path | None = None) -> None:
     """Install or refresh Harness-owned Cline files; snapshot differing/stale files before replacement."""
+    import hashlib
     _validate_no_redirect(home, "Cline home")
     if home.exists() and home.resolve() != home:
         raise ValueError(f"Cline home is redirected: {home}")
@@ -746,15 +763,16 @@ def emit_cline(home: Path, core: str, backup: Path | None = None) -> None:
         if source.is_file() and "__pycache__" not in source.parts and source.suffix != ".pyc":
             payload[(Path("skills") / source.relative_to(skills)).as_posix()] = source.read_bytes()
     managed_manifest = home / ".harness-managed.json"
-    prev_managed: list[str] = []
+    prev_hashes: dict[str, str] = {}
     if managed_manifest.exists():
         if _is_link_or_junction(managed_manifest) or not managed_manifest.is_file():
             raise ValueError(f"Cline managed manifest is invalid: {managed_manifest}")
         prev_data = json.loads(managed_manifest.read_text(encoding="utf-8"))
-        if isinstance(prev_data, dict) and isinstance(prev_data.get("files"), list):
-            prev_managed = [str(x) for x in prev_data["files"]]
-    stale_rel = sorted(set(prev_managed) - set(payload.keys()))
-    payload[".harness-managed.json"] = (json.dumps({"files": sorted(payload.keys())}, indent=2) + "\n").encode("utf-8")
+        if isinstance(prev_data, dict) and isinstance(prev_data.get("files"), dict):
+            prev_hashes = {str(k): str(v) for k, v in prev_data["files"].items()}
+    stale_rel = sorted(set(prev_hashes.keys()) - set(payload.keys()))
+    file_hashes = {k: hashlib.sha256(v).hexdigest() for k, v in payload.items()}
+    payload[".harness-managed.json"] = (json.dumps({"files": file_hashes}, indent=2) + "\n").encode("utf-8")
 
     pending: dict[Path, bytes] = {}
     previous: dict[Path, bytes | None] = {}
@@ -779,9 +797,13 @@ def emit_cline(home: Path, core: str, backup: Path | None = None) -> None:
         target = home / rel
         _validate_no_redirect(target, "Cline stale target")
         if target.is_file():
+            current_bytes = target.read_bytes()
+            # Only remove stale files whose content still matches the installer's recorded fingerprint.
+            if hashlib.sha256(current_bytes).hexdigest() != prev_hashes.get(rel):
+                continue
             if backup is None:
                 raise ValueError(f"Cline refresh would remove stale managed file; pass --backup <new-folder>: {target}")
-            removals[target] = target.read_bytes()
+            removals[target] = current_bytes
 
     if backup is not None:
         backup.parent.mkdir(parents=True, exist_ok=True)
@@ -823,7 +845,7 @@ def emit_cline(home: Path, core: str, backup: Path | None = None) -> None:
                 raise OSError(f"Cline stale target changed during install: {target}")
             target.unlink()
             removed[target] = before
-    except OSError as install_error:
+    except (OSError, ValueError) as install_error:
         try:
             for target, content in written.items():
                 _validate_no_redirect(target, "Cline rollback target")
@@ -845,6 +867,8 @@ def emit_cline(home: Path, core: str, backup: Path | None = None) -> None:
                         raise
             for target, before in removed.items():
                 _validate_no_redirect(target, "Cline rollback removed target")
+                if target.exists() or _is_link_or_junction(target):
+                    raise OSError(f"Cline removed target was recreated independently: {target}")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 fd, temp_name = tempfile.mkstemp(prefix=f".{target.name}.restore-", suffix=".tmp",
                                                  dir=target.parent)
@@ -856,7 +880,7 @@ def emit_cline(home: Path, core: str, backup: Path | None = None) -> None:
                 except BaseException:
                     temp.unlink(missing_ok=True)
                     raise
-        except OSError as rollback_error:
+        except (OSError, ValueError) as rollback_error:
             raise OSError(f"{install_error}; rollback incomplete; snapshot: {backup}: {rollback_error}") from install_error
         raise
 
