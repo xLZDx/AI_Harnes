@@ -832,3 +832,5 @@ Kind: SUCCESS. Facts: eliminated parallel doc/test classifiers by moving `safe_n
 Kind: FAILURE. Facts: `str.lstrip("./")` in `route.safe_non_code_path` stripped leading `.` from `.harness/ledger.json`, `.claude/...`, and `.codex/...`. Layer caught it: GPT-PM code review (request 963fb4f6). Rule: use `removeprefix` / `while s.startswith(prefix)` instead of `lstrip` when stripping a literal multi-character prefix.
 
 HK-D02.1 | FAILURE | Delivery attribution used complete ancestry, counting already published history from unrelated open sprints. Layer: approval gate and coverage. Rule: compute the outgoing range from the verified protected destination and preserve rejection of moves, unknown work and outside corrections.
+
+HK-D02.1 | FAILURE | The first scope fix permitted protected ref creation to fall through to legacy approval and did not bind remote identity. Layer: author, found by GPT-PM review. Rule: test the actual hook input for new refs, remote substitutions and unrelated sprint branches whenever approval scope changes.
