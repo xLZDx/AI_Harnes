@@ -840,4 +840,8 @@ HK-D02.1 | FAILURE | The first scope fix permitted protected ref creation to fal
 HK-D02.1 | SHORTCOMING | Round 2 bound the remote at approval time but omitted it from the independent review request. Layer: author, found by GPT-PM. Rule: bind every reviewed delivery identity to the correlated request, including target and remote.
 
 HK-D02.1 | SHORTCOMING | The mixed-history regression test stopped at an earlier invalid receipt and could miss the targeted defect. Layer: tests, found by GPT-PM. Rule: validate prerequisites in the fixture and assert the exact rejection under test.
+
+HK-D02.1 | SHORTCOMING | A real passing test had no usable evidence because installed lifecycle hooks did not record the committed-head snapshot required by the newer ledger. Layer: installation and version compatibility. Rule: match lifecycle schema and path classifier before running release tests, then verify the actual recorded run before proceeding.
+
+HK-D02.1 | FAILURE | The first request for the FUX-36 replacement used an incorrect expansion of the short candidate SHA. Layer: author. Rule: take every full SHA in an approval packet directly from git rev-parse. The incorrect receipt was never used.
 </pre></main></body></html>

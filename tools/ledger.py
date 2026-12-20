@@ -944,8 +944,53 @@ def c_delivery_scope(a, d):
     print(f"HARNESS_DELIVERY_BASE: {a.target} {base} {delivery_remote_fingerprint()}")
 
 
+def check_supersession(task: dict, old: str, tip: str, project: str, base: str | None,
+                       record: dict) -> tuple[str | None, str]:
+    replacement = record.get("replacement", "")
+    target = record.get("target")
+    rid = record.get("request_id", "")
+    if (not base or target not in {"main", "master"} or record.get("base") != base
+            or record.get("head") != tip or record.get("remote") != delivery_remote_fingerprint()
+            or protected_delivery_base(target, tip) != base):
+        return None, "supersession is not bound to this protected delivery"
+    if (not task.get("commits") or old not in task["commits"][:-1]
+            or not isinstance(replacement, str) or not re.fullmatch(r"[0-9a-f]{40}", replacement)
+            or not is_ancestor(replacement, base) or is_ancestor(old, tip)):
+        return None, "supersession requires an older recorded candidate and a protected replacement"
+    if not isinstance(rid, str) or not REQ_ID_RE.fullmatch(rid):
+        return None, "supersession has no valid request ID"
+    reply, why, _ = find_pm_review(rid, tip, project, f"SUPERSEDE {task['id']} {old} {replacement}",
+                                   delivery_scope=(target, base, record["remote"]))
+    return reply, why
+
+
+def c_record_supersession(a, d):
+    sprint, task = find_task(d, a.id)
+    if sprint.get("state") == "closed":
+        sys.exit(f"ledger: cannot supersede a commit in closed sprint {sprint['id']}")
+    tip = head()
+    old, replacement = resolve(a.old), resolve(a.replacement)
+    base = protected_delivery_base(a.target, tip)
+    record = {"replacement": replacement, "target": a.target, "base": base, "head": tip,
+              "remote": delivery_remote_fingerprint(), "request_id": a.request_id}
+    reply, why = check_supersession(task, old, tip, d.get("project") or main_root().name, base, record)
+    if not reply:
+        sys.exit(f"ledger: supersession refused: {why}")
+    records = task.setdefault("commit_supersessions", {}).setdefault(old, {})
+    if tip in records:
+        previous = records[tip]
+        if all(previous.get(key) == value for key, value in record.items()) and previous.get("reply_id") == reply:
+            print(f"{task['id']} supersession already recorded for {tip[:12]}")
+            return
+        sys.exit("ledger: a different supersession is already recorded for this HEAD")
+    records[tip] = {**record, "reply_id": reply, "at": now()}
+    event(d, "record-supersession", task=a.id, old=old, replacement=replacement, head=tip,
+          target=a.target, base=base, request_id=a.request_id, reply_id=reply)
+    print(f"{a.id} supersession recorded: {old[:12]} -> {replacement[:12]} at {tip[:12]}")
+
+
 def sprint_receipt_error(sprint: dict, outgoing_head: str, project: str, sprint_request_id: str,
-                         base: str | None = None) -> str | None:
+                         base: str | None = None, target: str | None = None) -> str | None:
     """Revalidate every commit review and ensure all sprint commits lead to outgoing_head."""
     used = set()
     published = set(git("rev-list", base).splitlines()) if base else set()
@@ -957,7 +1002,19 @@ def sprint_receipt_error(sprint: dict, outgoing_head: str, project: str, sprint_
             commits.append(recorded[-1])
         for sha in commits:
             if not is_ancestor(sha, outgoing_head):
-                return f"recorded commit {task['id']} {sha[:12]} is not an ancestor of outgoing HEAD {outgoing_head[:12]}"
+                record = task.get("commit_supersessions", {}).get(sha, {}).get(outgoing_head)
+                if not isinstance(record, dict):
+                    return f"recorded commit {task['id']} {sha[:12]} is not an ancestor of outgoing HEAD {outgoing_head[:12]}"
+                if record.get("target") != target:
+                    return f"supersession for {task['id']} {sha[:12]} is bound to a different destination"
+                reply, why = check_supersession(task, sha, outgoing_head, project, base, record)
+                if not reply or reply != record.get("reply_id"):
+                    return f"invalid supersession for {task['id']} {sha[:12]}: {why or 'reply changed'}"
+                rid = record["request_id"]
+                if rid in used or rid == sprint_request_id:
+                    return "commit, supersession and sprint approvals must use distinct request IDs"
+                used.add(rid)
+                continue
             receipt = task.get("commit_reviews", {}).get(sha)
             if not receipt:
                 return f"missing commit review receipt for {task['id']} {sha[:12]}"
@@ -1059,7 +1116,7 @@ def c_approve(a, d):
         s = next((item for item in candidates if item["id"] == sprint_id), None)
         if not s:
             sys.exit(f"ledger: sprint {sprint_id} is not the unique active sprint represented by outgoing HEAD {h[:12]}")
-        why = sprint_receipt_error(s, h, d.get("project") or main_root().name, a.request_id, base)
+        why = sprint_receipt_error(s, h, d.get("project") or main_root().name, a.request_id, base, target)
         if why:
             sys.exit(f"ledger: {why}")
         reg = s.get("regression") or {}
@@ -1252,7 +1309,8 @@ def c_check_approval(a, d):
         if not reply or reply != rec.get("reply_id"):
             print(f"push blocked: sprint approval for {sprint['id']} is not verifiable: {why or 'reply ID changed'}", file=sys.stderr)
             return 1
-        why = sprint_receipt_error(sprint, tip, d.get("project") or main_root().name, rec.get("request_id", ""), base)
+        why = sprint_receipt_error(sprint, tip, d.get("project") or main_root().name,
+                                   rec.get("request_id", ""), base, rec.get("delivery_target"))
         if why:
             print(f"push blocked: {why}", file=sys.stderr)
             return 1
@@ -1359,6 +1417,12 @@ def main(argv=None) -> int:
     x.add_argument("--url", help="remote URL provided by Git pre-push")
     x = sub.add_parser("delivery-scope", help="print the approved-range marker to include in the review request")
     x.add_argument("--target", choices=["main", "master"], required=True)
+    x = sub.add_parser("record-supersession", help="record an independently reviewed replacement for an older candidate")
+    x.add_argument("id")
+    x.add_argument("--old", required=True)
+    x.add_argument("--replacement", required=True)
+    x.add_argument("--target", choices=["main", "master"], required=True)
+    x.add_argument("--request-id", required=True)
     x = sub.add_parser("sprint-close"); x.add_argument("id"); x.add_argument("--force", action="store_true")
     x = sub.add_parser("reopen"); x.add_argument("id"); x.add_argument("--reason", required=True)
     x.add_argument("--keep-evidence", action="store_true", help="keep every task's verify and review and the GPT-PM approval (default: clear all of them)")
