@@ -892,6 +892,11 @@ def find_pm_review(request_id: str, h: str, project: str, scope: str | None = No
         scopes = [line.strip() for line in out_text.splitlines() if line.strip().startswith("HARNESS_REVIEW_SCOPE:")]
         if scopes != [f"HARNESS_REVIEW_SCOPE: {scope}"]:
             return None, f"request {request_id} must contain exactly HARNESS_REVIEW_SCOPE: {scope}", None
+        if scope.startswith("SUPERSEDE "):
+            _, old, replacement = scope.rsplit(" ", 2)
+            pairs = [line.strip() for line in lines if line.strip().startswith("SUPERSEDE:")]
+            if pairs != [f"SUPERSEDE: {old} → {replacement}"]:
+                return None, "supersession reply must confirm the exact old and replacement commits", None
     elif reject_scoped and any(line.strip().startswith("HARNESS_REVIEW_SCOPE:") for line in out_text.splitlines()):
         return None, f"request {request_id} is scoped and cannot be used for an unscoped approval", None
     if delivery_scope:
@@ -955,6 +960,7 @@ def check_supersession(task: dict, old: str, tip: str, project: str, base: str |
         return None, "supersession is not bound to this protected delivery"
     if (not task.get("commits") or old not in task["commits"][:-1]
             or not isinstance(replacement, str) or not re.fullmatch(r"[0-9a-f]{40}", replacement)
+            or replacement not in task["commits"]
             or not is_ancestor(replacement, base) or is_ancestor(old, tip)):
         return None, "supersession requires an older recorded candidate and a protected replacement"
     if not isinstance(rid, str) or not REQ_ID_RE.fullmatch(rid):
