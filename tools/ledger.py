@@ -845,7 +845,7 @@ def pm_bridge_messages() -> Path | None:
 
 def find_pm_review(request_id: str, h: str, project: str, scope: str | None = None,
                    verdicts: tuple[str, ...] = ("APPROVE",), reject_scoped: bool = False,
-                   delivery_scope: tuple[str, str] | None = None
+                   delivery_scope: tuple[str, str, str] | None = None
                    ) -> tuple[str | None, str, str | None]:
     """Return (reply ID, error, verdict) for the latest correlated GPT-PM reply matching the requested scope and HEAD."""
     path = pm_bridge_messages()
@@ -895,10 +895,10 @@ def find_pm_review(request_id: str, h: str, project: str, scope: str | None = No
     elif reject_scoped and any(line.strip().startswith("HARNESS_REVIEW_SCOPE:") for line in out_text.splitlines()):
         return None, f"request {request_id} is scoped and cannot be used for an unscoped approval", None
     if delivery_scope:
-        target, base = delivery_scope
+        target, base, remote = delivery_scope
         marker = "HARNESS_DELIVERY_BASE:"
         found = [line.strip() for line in out_text.splitlines() if line.strip().startswith(marker)]
-        expected = f"{marker} {target} {base}"
+        expected = f"{marker} {target} {base} {remote}"
         if found != [expected]:
             return None, f"request {request_id} must contain exactly {expected}", None
     heads = HEAD_LINE.findall(text)  # the reply itself must name the HEAD; our own request text proves nothing
@@ -939,6 +939,11 @@ def delivery_remote_fingerprint(url: str | None = None) -> str:
     return hashlib.sha256(configured.encode("utf-8")).hexdigest()
 
 
+def c_delivery_scope(a, d):
+    base = protected_delivery_base(a.target, head())
+    print(f"HARNESS_DELIVERY_BASE: {a.target} {base} {delivery_remote_fingerprint()}")
+
+
 def sprint_receipt_error(sprint: dict, outgoing_head: str, project: str, sprint_request_id: str,
                          base: str | None = None) -> str | None:
     """Revalidate every commit review and ensure all sprint commits lead to outgoing_head."""
@@ -947,9 +952,9 @@ def sprint_receipt_error(sprint: dict, outgoing_head: str, project: str, sprint_
     for task in sprint["tasks"]:
         recorded = task.get("commits", [])
         commits = [sha for sha in recorded if sha not in published]
-        if recorded and not commits:
+        if recorded and recorded[-1] not in commits:
             # Reachability establishes the delivery range, not the task's review status.
-            commits = recorded[-1:]
+            commits.append(recorded[-1])
         for sha in commits:
             if not is_ancestor(sha, outgoing_head):
                 return f"recorded commit {task['id']} {sha[:12]} is not an ancestor of outgoing HEAD {outgoing_head[:12]}"
@@ -1074,12 +1079,12 @@ def c_approve(a, d):
             sys.exit(f"ledger: sprint {sprint_id} requires a fresh `sprint-regression {sprint_id} --by ... --evidence ...` "
                      f"covering all non-blocked tasks and required roles on outgoing HEAD {h[:12]} after all task verifications")
         reply, why, _ = find_pm_review(a.request_id, h, d.get("project") or main_root().name,
-                                       f"SPRINT {sprint_id}", delivery_scope=(target, base) if base else None)
+                                       f"SPRINT {sprint_id}", delivery_scope=(target, base, remote) if base else None)
     else:
         if active:
             sys.exit(f"ledger: active sprint {active['id']} requires `approve --sprint {active['id']} --request-id <UUID>`")
         reply, why, _ = find_pm_review(a.request_id, h, d.get("project") or main_root().name, reject_scoped=True,
-                                       delivery_scope=(target, base) if base else None)
+                                       delivery_scope=(target, base, remote) if base else None)
     if not reply:
         sys.exit(f"ledger: approval refused: {why}")
     d["approval"] = {"head": h, "by": "GPT-PM", "at": now(), "evidence": a.evidence or "",
@@ -1091,6 +1096,8 @@ def c_approve(a, d):
                              delivery_remote=remote, delivery_branch=branch)
     event(d, "approve", head=h, request_id=a.request_id, reply_id=reply, delivery_base=base, delivery_target=target)
     print(f"approval bound to {h[:12]} (GPT-PM reply {reply})")
+    if not base:
+        print("legacy-only approval: protected delivery requires approve --target with a verified origin baseline")
 
 
 def c_reopen(a, d):
@@ -1177,12 +1184,16 @@ def c_check_approval(a, d):
             if not protected and dest != rec.get("delivery_branch"):
                 print("push blocked: protected approval is not bound to this sprint branch", file=sys.stderr)
                 return 1
+            if protected and source and source != rec.get("delivery_branch"):
+                print("push blocked: protected approval is not bound to this source branch", file=sys.stderr)
+                return 1
             base = protected_delivery_base(target, line[1], advertised)
             if rec.get("delivery_base") != base or rec.get("delivery_target") != target:
                 print("push blocked: approval must be bound to the current protected target", file=sys.stderr)
                 return 1
         delta = outgoing_commits(line[1], base)
-        candidates = sprint_candidates(d, line[1], refs, delta, dest if base and not protected else None)
+        owner_branch = (source if source != dest else None) if protected else dest
+        candidates = sprint_candidates(d, line[1], refs, delta, owner_branch if base else None)
         if len(candidates) > 1:
             print(f"push blocked: outgoing tip {line[1][:12]} matches multiple active sprints ({', '.join(s['id'] for s in candidates)})",
                   file=sys.stderr)
@@ -1237,7 +1248,7 @@ def c_check_approval(a, d):
             return 1
         reply, why, _ = find_pm_review(rec.get("request_id", ""), tip, d.get("project") or main_root().name,
                                        f"SPRINT {sprint['id']}",
-                                       delivery_scope=(rec["delivery_target"], base) if base else None)
+                                       delivery_scope=(rec["delivery_target"], base, rec["delivery_remote"]) if base else None)
         if not reply or reply != rec.get("reply_id"):
             print(f"push blocked: sprint approval for {sprint['id']} is not verifiable: {why or 'reply ID changed'}", file=sys.stderr)
             return 1
@@ -1319,7 +1330,7 @@ def c_status(a, d):
                 print(f"    {t['id']:10} {t['state']:12} {t['risk']:12} {t['title']}")
 
 
-READ_ONLY = {"next", "status", "check-approval"}
+READ_ONLY = {"next", "status", "check-approval", "delivery-scope"}
 
 
 def main(argv=None) -> int:
@@ -1346,6 +1357,8 @@ def main(argv=None) -> int:
     x = sub.add_parser("check-approval")
     x.add_argument("--remote", help="remote name provided by Git pre-push")
     x.add_argument("--url", help="remote URL provided by Git pre-push")
+    x = sub.add_parser("delivery-scope", help="print the approved-range marker to include in the review request")
+    x.add_argument("--target", choices=["main", "master"], required=True)
     x = sub.add_parser("sprint-close"); x.add_argument("id"); x.add_argument("--force", action="store_true")
     x = sub.add_parser("reopen"); x.add_argument("id"); x.add_argument("--reason", required=True)
     x.add_argument("--keep-evidence", action="store_true", help="keep every task's verify and review and the GPT-PM approval (default: clear all of them)")

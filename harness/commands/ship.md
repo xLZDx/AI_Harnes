@@ -15,7 +15,8 @@ Follow skills `harness-flow`, `agent-consensus`, `gpt-pm-gate`.
    Include each commit's verdict, the disposition of findings, and final regression evidence. If PM Bridge does not answer: turn it on yourself
    (`pm_bridge_mode_on`), retry once, then keep the work as local commits, start the next sprint task and return
    to this review when `pm_bridge_health` says OK. Never push without the real APPROVE.
-   Fetch the protected destination and include `HARNESS_DELIVERY_BASE: <main-or-master> <full-base-sha>` in the review packet. Run
+   Fetch the protected destination and include the marker printed by
+   `python .harness-tools/ledger.py delivery-scope --target <main-or-master>` in the review packet. It identifies the baseline and the remote without exposing its URL. Run
    `python .harness-tools/ledger.py approve --target <main-or-master> --sprint <sprint-id> --request-id <full-sprint-request-id>`.
    The ledger checks the per-commit reviews for unpublished commits and a distinct bare APPROVE for this HEAD. If the protected destination moves, review the new range before delivery.
 5. `git push` (the pre-push hook checks the approval), then create or update the sprint's one PR.

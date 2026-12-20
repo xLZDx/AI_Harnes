@@ -834,3 +834,5 @@ Kind: FAILURE. Facts: `str.lstrip("./")` in `route.safe_non_code_path` stripped 
 HK-D02.1 | FAILURE | Delivery attribution used complete ancestry, counting already published history from unrelated open sprints. Layer: approval gate and coverage. Rule: compute the outgoing range from the verified protected destination and preserve rejection of moves, unknown work and outside corrections.
 
 HK-D02.1 | FAILURE | The first scope fix permitted protected ref creation to fall through to legacy approval and did not bind remote identity. Layer: author, found by GPT-PM review. Rule: test the actual hook input for new refs, remote substitutions and unrelated sprint branches whenever approval scope changes.
+
+HK-D02.1 | SHORTCOMING | Round 2 bound the remote at approval time but omitted it from the independent review request. Layer: author, found by GPT-PM. Rule: bind every reviewed delivery identity to the correlated request, including target and remote.

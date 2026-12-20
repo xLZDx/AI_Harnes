@@ -3,6 +3,8 @@ import importlib.util
 import unittest
 import argparse
 import io
+import json
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,6 +22,55 @@ def sprint(name, *commits):
 
 
 class ProtectedDeliveryRangeTests(unittest.TestCase):
+    def test_published_latest_missing_receipt_rejects_mixed_task_history(self):
+        published, outgoing = "published-latest", "new-outgoing"
+        item = sprint("MIXED", outgoing, published)
+        item["tasks"][0]["commit_reviews"][outgoing] = {
+            "request_id": "review", "reply_id": "reply", "verdict": "APPROVE"
+        }
+        with patch.object(ledger, "git", return_value="published-latest"), \
+             patch.object(ledger, "is_ancestor", return_value=True):
+            error = ledger.sprint_receipt_error(item, "tip", "Fitness_App", "sprint-review", "base")
+        self.assertIn("invalid commit review receipt", error)
+
+    def test_protected_source_must_match_bound_sprint_branch(self):
+        args = argparse.Namespace(remote="origin", url="https://example.test/repo.git")
+        data = {"approval": {"delivery_target": "master", "delivery_base": "base",
+                             "delivery_remote": "fingerprint", "delivery_branch": "feature"},
+                "sprints": []}
+        line = "refs/heads/other tip refs/heads/master old-base\n"
+        with patch.object(ledger.sys, "stdin", io.StringIO(line)), \
+             patch.object(ledger, "delivery_remote_fingerprint", return_value="fingerprint"), \
+             patch.object(ledger, "protected_delivery_base", return_value="base"):
+            result = ledger.c_check_approval(args, data)
+        self.assertEqual(1, result)
+
+    def test_delivery_base_review_marker_binds_remote_fingerprint(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            messages = Path(temporary) / "messages.jsonl"
+            request = "request-remote-bound"
+            head = "a" * 40
+            records = [
+                {"direction": "outbound", "reviewRequestId": request, "project": "Fitness_App",
+                 "text": "HARNESS_REVIEW_SCOPE: SPRINT FUX-CLOUD\nHARNESS_DELIVERY_BASE: master base fingerprint\n"},
+                {"direction": "inbound", "reviewRequestId": request, "project": "Fitness_App",
+                 "correlated": True, "replyId": "reply-1",
+                 "text": f"VERDICT: APPROVE\nHEAD: {head}\n"},
+            ]
+            messages.write_text("".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
+            with patch.object(ledger, "pm_bridge_messages", return_value=messages):
+                mismatch = ledger.find_pm_review(
+                    request, head, "Fitness_App", "SPRINT FUX-CLOUD",
+                    delivery_scope=("master", "other-base", "other-fingerprint"),
+                )
+                match = ledger.find_pm_review(
+                    request, head, "Fitness_App", "SPRINT FUX-CLOUD",
+                    delivery_scope=("master", "base", "fingerprint"),
+                )
+            self.assertIsNone(mismatch[0])
+            self.assertIn("HARNESS_DELIVERY_BASE", mismatch[1])
+            self.assertEqual(("reply-1", "", "APPROVE"), match)
+
     def test_old_active_sprint_and_receipts_are_excluded(self):
         old, new = "old-sha", "new-sha"
         data = {"sprints": [sprint("OLD", old), sprint("NEW", new)]}
