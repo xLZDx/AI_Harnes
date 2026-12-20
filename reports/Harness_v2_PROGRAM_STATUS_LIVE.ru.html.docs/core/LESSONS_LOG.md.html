@@ -832,4 +832,6 @@ Kind: SHORTCOMING. Facts: `agent_visibility.py` still carried a regex approximat
 Kind: SUCCESS. Facts: eliminated parallel doc/test classifiers by moving `safe_non_code_path(f, rules)` into `tools/route.py` and consuming it from both `tools/ledger.py` and `harness/hooks/agent_visibility.py` with `FINGERPRINT_VERSION = 3`. Rule: never duplicate path-classification regexes across hooks and tools; share one implementation.
 
 Kind: FAILURE. Facts: `str.lstrip(&quot;./&quot;)` in `route.safe_non_code_path` stripped leading `.` from `.harness/ledger.json`, `.claude/...`, and `.codex/...`. Layer caught it: GPT-PM code review (request 963fb4f6). Rule: use `removeprefix` / `while s.startswith(prefix)` instead of `lstrip` when stripping a literal multi-character prefix.
+
+HK-D02.1 | FAILURE | Delivery attribution used complete ancestry, counting already published history from unrelated open sprints. Layer: approval gate and coverage. Rule: compute the outgoing range from the verified protected destination and preserve rejection of moves, unknown work and outside corrections.
 </pre></main></body></html>

@@ -843,7 +843,8 @@ def pm_bridge_messages() -> Path | None:
 
 
 def find_pm_review(request_id: str, h: str, project: str, scope: str | None = None,
-                   verdicts: tuple[str, ...] = ("APPROVE",), reject_scoped: bool = False
+                   verdicts: tuple[str, ...] = ("APPROVE",), reject_scoped: bool = False,
+                   delivery_scope: tuple[str, str] | None = None
                    ) -> tuple[str | None, str, str | None]:
     """Return (reply ID, error, verdict) for the latest correlated GPT-PM reply matching the requested scope and HEAD."""
     path = pm_bridge_messages()
@@ -892,6 +893,13 @@ def find_pm_review(request_id: str, h: str, project: str, scope: str | None = No
             return None, f"request {request_id} must contain exactly HARNESS_REVIEW_SCOPE: {scope}", None
     elif reject_scoped and any(line.strip().startswith("HARNESS_REVIEW_SCOPE:") for line in out_text.splitlines()):
         return None, f"request {request_id} is scoped and cannot be used for an unscoped approval", None
+    if delivery_scope:
+        target, base = delivery_scope
+        marker = "HARNESS_DELIVERY_BASE:"
+        found = [line.strip() for line in out_text.splitlines() if line.strip().startswith(marker)]
+        expected = f"{marker} {target} {base}"
+        if found != [expected]:
+            return None, f"request {request_id} must contain exactly {expected}", None
     heads = HEAD_LINE.findall(text)  # the reply itself must name the HEAD; our own request text proves nothing
     if not heads or not all(h.startswith(x.lower()) for x in heads):
         return None, f"the {verdict} reply to {request_id} names HEAD {', '.join(heads) or '(none)'}, not {h[:12]}", None
@@ -909,11 +917,27 @@ def find_pm_approve(request_id: str, h: str, project: str) -> tuple[str | None, 
     return reply, why
 
 
-def sprint_receipt_error(sprint: dict, outgoing_head: str, project: str, sprint_request_id: str) -> str | None:
+def protected_delivery_base(target: str, tip: str, advertised: str | None = None) -> str:
+    """Resolve the protected baseline and reject a stale or non-fast-forward delivery."""
+    base = resolve(f"refs/remotes/origin/{target}")
+    if advertised is not None and advertised != base:
+        raise GitError(f"protected {target} changed; fetch before reviewing the outgoing range")
+    if not is_ancestor(base, tip):
+        raise GitError(f"outgoing HEAD is not a fast-forward of protected {target}")
+    return base
+
+
+def outgoing_commits(tip: str, base: str | None) -> set[str] | None:
+    return set(git("rev-list", f"{base}..{tip}").splitlines()) if base else None
+
+
+def sprint_receipt_error(sprint: dict, outgoing_head: str, project: str, sprint_request_id: str,
+                         base: str | None = None) -> str | None:
     """Revalidate every commit review and ensure all sprint commits lead to outgoing_head."""
     used = set()
+    published = set(git("rev-list", base).splitlines()) if base else set()
     for task in sprint["tasks"]:
-        commits = task.get("commits", [])
+        commits = [sha for sha in task.get("commits", []) if sha not in published]
         for sha in commits:
             if not is_ancestor(sha, outgoing_head):
                 return f"recorded commit {task['id']} {sha[:12]} is not an ancestor of outgoing HEAD {outgoing_head[:12]}"
@@ -927,16 +951,20 @@ def sprint_receipt_error(sprint: dict, outgoing_head: str, project: str, sprint_
             reply, why, verdict = find_pm_review(rid, sha, project, f"COMMIT {task['id']}", ("APPROVE", "REVISE"))
             if not reply or reply != receipt.get("reply_id") or verdict != receipt.get("verdict"):
                 return f"invalid commit review receipt for {task['id']} {sha[:12]}: {why or 'reply/verdict changed'}"
-            if sha == commits[-1] and verdict != "APPROVE":
+            if sha == task.get("commits", [])[-1] and verdict != "APPROVE":
                 return f"latest commit of {task['id']} is still marked {verdict}; review the correction before sprint approval"
     return None
 
 
-def sprint_candidates(data: dict, outgoing_head: str, refs: set[str]) -> list[dict]:
+def sprint_candidates(data: dict, outgoing_head: str, refs: set[str], delta: set[str] | None = None) -> list[dict]:
     """Find active sprints named by refs or represented by commits reachable from outgoing_head."""
     candidates = []
     for sprint in data["sprints"]:
         if sprint.get("state") == "closed":
+            continue
+        if delta is not None:
+            if any(delta.intersection(task.get("commits", [])) for task in sprint["tasks"]):
+                candidates.append(sprint)
             continue
         if sprint.get("branch") in refs:
             candidates.append(sprint)
@@ -946,11 +974,16 @@ def sprint_candidates(data: dict, outgoing_head: str, refs: set[str]) -> list[di
     return candidates
 
 
-def unaccounted_protected_sprints(data: dict, refs: set[str], candidates: list[dict]) -> list[str]:
+def unaccounted_protected_sprints(data: dict, refs: set[str], candidates: list[dict],
+                                   delta: set[str] | None = None) -> list[str]:
     """List active work that may have been rewritten and cannot be attributed on a protected target."""
     if not refs & {"main", "master"}:
         return []
     accounted = {sprint["id"] for sprint in candidates}
+    if delta is not None and candidates:
+        attributed = {sha for sprint in candidates for task in sprint["tasks"] for sha in task.get("commits", [])}
+        if all(doc_only_commit(sha) for sha in delta - attributed):
+            return []
     return [sprint["id"] for sprint in data["sprints"] if sprint.get("state") != "closed"
             and sprint["id"] not in accounted and any(task.get("commits") for task in sprint["tasks"])]
 
@@ -987,10 +1020,13 @@ def c_approve(a, d):
         sys.exit("ledger: sprint approval must target current HEAD")
     branch = current_branch()
     refs = {branch} if branch else set()
-    candidates = sprint_candidates(d, h, refs)
+    target = getattr(a, "target", None)
+    base = protected_delivery_base(target, h) if target else None
+    delta = outgoing_commits(h, base)
+    candidates = sprint_candidates(d, h, refs, delta)
     if len(candidates) > 1:
         sys.exit("ledger: outgoing HEAD matches multiple active sprints; resolve the sprint ambiguity before approval")
-    unaccounted = unaccounted_protected_sprints(d, refs, candidates)
+    unaccounted = unaccounted_protected_sprints(d, refs | ({target} if target else set()), candidates, delta)
     if unaccounted:
         sys.exit(f"ledger: approval for main or master refused owing to unaccounted active sprint work: {', '.join(unaccounted)}")
     active = candidates[0] if candidates else None
@@ -998,7 +1034,7 @@ def c_approve(a, d):
         s = next((item for item in candidates if item["id"] == sprint_id), None)
         if not s:
             sys.exit(f"ledger: sprint {sprint_id} is not the unique active sprint represented by outgoing HEAD {h[:12]}")
-        why = sprint_receipt_error(s, h, d.get("project") or main_root().name, a.request_id)
+        why = sprint_receipt_error(s, h, d.get("project") or main_root().name, a.request_id, base)
         if why:
             sys.exit(f"ledger: {why}")
         reg = s.get("regression") or {}
@@ -1018,18 +1054,21 @@ def c_approve(a, d):
             sys.exit(f"ledger: sprint {sprint_id} requires a fresh `sprint-regression {sprint_id} --by ... --evidence ...` "
                      f"covering all non-blocked tasks and required roles on outgoing HEAD {h[:12]} after all task verifications")
         reply, why, _ = find_pm_review(a.request_id, h, d.get("project") or main_root().name,
-                                       f"SPRINT {sprint_id}")
+                                       f"SPRINT {sprint_id}", delivery_scope=(target, base) if base else None)
     else:
         if active:
             sys.exit(f"ledger: active sprint {active['id']} requires `approve --sprint {active['id']} --request-id <UUID>`")
-        reply, why, _ = find_pm_review(a.request_id, h, d.get("project") or main_root().name, reject_scoped=True)
+        reply, why, _ = find_pm_review(a.request_id, h, d.get("project") or main_root().name, reject_scoped=True,
+                                       delivery_scope=(target, base) if base else None)
     if not reply:
         sys.exit(f"ledger: approval refused: {why}")
     d["approval"] = {"head": h, "by": "GPT-PM", "at": now(), "evidence": a.evidence or "",
                      "request_id": a.request_id, "reply_id": reply}
     if sprint_id:
         d["approval"]["sprint"] = sprint_id
-    event(d, "approve", head=h, request_id=a.request_id, reply_id=reply)
+    if base:
+        d["approval"].update(delivery_base=base, delivery_target=target)
+    event(d, "approve", head=h, request_id=a.request_id, reply_id=reply, delivery_base=base, delivery_target=target)
     print(f"approval bound to {h[:12]} (GPT-PM reply {reply})")
 
 
@@ -1066,6 +1105,12 @@ def is_ancestor(a: str, b: str) -> bool:
     raise GitError(f"git merge-base --is-ancestor {a} {b} failed: {r.stderr.decode(errors='replace').strip()}")
 
 
+def doc_only_commit(sha: str) -> bool:
+    route, rules = _route_rules()
+    files = git("diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--root", sha).splitlines()
+    return bool(files) and all(route.is_doc(rules, f) for f in files)
+
+
 def doc_only_since(base: str, tip: str) -> bool:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import route
@@ -1086,6 +1131,7 @@ def c_check_approval(a, d):
     lines = [l.split() for l in (sys.stdin.read() if not sys.stdin.isatty() else "").splitlines() if l.strip()]
     shas = [l[1] for l in lines if len(l) == 4 and set(l[1]) != {"0"}] if lines else [head()]
     sprint_refs = {}
+    rec = d.get("approval") or {}
     for line in lines:
         if len(line) != 4 or set(line[1]) == {"0"}:
             continue
@@ -1093,34 +1139,50 @@ def c_check_approval(a, d):
             current_branch() if line[0] == "HEAD" else None)
         dest = line[2].removeprefix("refs/heads/") if line[2].startswith("refs/heads/") else None
         refs = {ref for ref in (source, dest) if ref}
-        candidates = sprint_candidates(d, line[1], refs)
+        target = dest if dest in {"main", "master"} else rec.get("delivery_target")
+        advertised = line[3] if dest == target else None
+        base = None
+        if target in {"main", "master"} and (advertised is None or set(advertised) != {"0"}):
+            base = protected_delivery_base(target, line[1], advertised)
+            if rec.get("delivery_base") != base or rec.get("delivery_target") != target:
+                print("push blocked: approval must be bound to the current protected target", file=sys.stderr)
+                return 1
+        delta = outgoing_commits(line[1], base)
+        candidates = sprint_candidates(d, line[1], refs, delta)
         if len(candidates) > 1:
             print(f"push blocked: outgoing tip {line[1][:12]} matches multiple active sprints ({', '.join(s['id'] for s in candidates)})",
                   file=sys.stderr)
             return 1
-        unaccounted = unaccounted_protected_sprints(d, {dest} if dest else set(), candidates)
+        destination_refs = {target} if base else ({dest} if dest else set())
+        unaccounted = unaccounted_protected_sprints(d, destination_refs, candidates, delta)
         if unaccounted:
             boundary = "delivery" if candidates else "unscoped delivery"
             print(f"push blocked: {boundary} to main or master has unaccounted active sprint work: {', '.join(unaccounted)}",
                   file=sys.stderr)
             return 1
         if candidates:
-            sprint_refs[(candidates[0]["id"], line[1])] = candidates[0]
+            sprint_refs[(candidates[0]["id"], line[1])] = (candidates[0], base)
     if not lines:
         branch = current_branch()
         refs = {branch} if branch else set()
-        candidates = sprint_candidates(d, shas[-1], refs)
+        target = rec.get("delivery_target")
+        base = protected_delivery_base(target, shas[-1]) if target in {"main", "master"} else None
+        if base and rec.get("delivery_base") != base:
+            print("approval check blocked: the protected target has changed", file=sys.stderr)
+            return 1
+        delta = outgoing_commits(shas[-1], base)
+        candidates = sprint_candidates(d, shas[-1], refs, delta)
         if len(candidates) > 1:
             print(f"approval check blocked: HEAD {shas[-1][:12]} matches multiple active sprints ({', '.join(s['id'] for s in candidates)})",
                   file=sys.stderr)
             return 1
-        unaccounted = unaccounted_protected_sprints(d, refs, candidates)
+        unaccounted = unaccounted_protected_sprints(d, refs | ({target} if base else set()), candidates, delta)
         if unaccounted:
             print(f"approval check blocked: delivery to main or master has unaccounted active sprint work: {', '.join(unaccounted)}",
                   file=sys.stderr)
             return 1
         if candidates:
-            sprint_refs[(candidates[0]["id"], shas[-1])] = candidates[0]
+            sprint_refs[(candidates[0]["id"], shas[-1])] = (candidates[0], base)
     if lines and not shas:
         print("approval check: delete-only push, nothing to check")
         return 0
@@ -1129,23 +1191,23 @@ def c_check_approval(a, d):
             event(dd, "approval-skipped", shas=shas)
         print("approval check skipped by HARNESS_SKIP_APPROVAL=1 (recorded in the ledger)", file=sys.stderr)
         return 0
-    rec = d.get("approval") or {}
     # an approval without the PM Bridge request id was typed, not checked against a GPT-PM reply (2026-11-12 incident)
     ap = rec.get("head") if rec.get("request_id") else None
     if len({sprint_id for sprint_id, _ in sprint_refs}) > 1 or len(sprint_refs) > 1:
         print("push blocked: outgoing refs resolve to multiple active sprint tips; approve one sprint and push one exact tip at a time",
               file=sys.stderr)
         return 1
-    for (sprint_id, tip), sprint in sprint_refs.items():
+    for (sprint_id, tip), (sprint, base) in sprint_refs.items():
         if rec.get("sprint") != sprint["id"] or ap != tip:
             print(f"push blocked: active sprint {sprint['id']} needs an exact sprint-scoped APPROVE for outgoing HEAD {tip[:12]}", file=sys.stderr)
             return 1
         reply, why, _ = find_pm_review(rec.get("request_id", ""), tip, d.get("project") or main_root().name,
-                                       f"SPRINT {sprint['id']}")
+                                       f"SPRINT {sprint['id']}",
+                                       delivery_scope=(rec["delivery_target"], base) if base else None)
         if not reply or reply != rec.get("reply_id"):
             print(f"push blocked: sprint approval for {sprint['id']} is not verifiable: {why or 'reply ID changed'}", file=sys.stderr)
             return 1
-        why = sprint_receipt_error(sprint, tip, d.get("project") or main_root().name, rec.get("request_id", ""))
+        why = sprint_receipt_error(sprint, tip, d.get("project") or main_root().name, rec.get("request_id", ""), base)
         if why:
             print(f"push blocked: {why}", file=sys.stderr)
             return 1
@@ -1246,7 +1308,7 @@ def main(argv=None) -> int:
     x = sub.add_parser("review"); x.add_argument("id"); x.add_argument("--result", choices=["accepted", "changes"], required=True); x.add_argument("--findings", type=int, default=0); x.add_argument("--by", help="reviewer role(s) that ran, comma separated (required for accepted)")
     x = sub.add_parser("tokens"); x.add_argument("id"); x.add_argument("--code", type=int, default=0); x.add_argument("--tests", type=int, default=0); x.add_argument("--docs", type=int, default=0)
     x = sub.add_parser("review-commit"); x.add_argument("id", help="task ID"); x.add_argument("--head", required=True, help="commit hash to review"); x.add_argument("--request-id", required=True, help="scoped PM Bridge review request UUID")
-    x = sub.add_parser("approve"); x.add_argument("--head"); x.add_argument("--sprint", help="sprint ID; requires commit review receipts and a distinct full-sprint APPROVE"); x.add_argument("--request-id", required=True, help="PM Bridge review request id whose GPT-PM reply is APPROVE for this HEAD"); x.add_argument("--evidence", default="", help="optional note")
+    x = sub.add_parser("approve"); x.add_argument("--head"); x.add_argument("--target", choices=["main", "master"], help="protected destination of the outgoing range"); x.add_argument("--sprint", help="sprint ID; requires commit review receipts and a distinct full-sprint APPROVE"); x.add_argument("--request-id", required=True, help="PM Bridge review request id whose GPT-PM reply is APPROVE for this HEAD"); x.add_argument("--evidence", default="", help="optional note")
     sub.add_parser("check-approval")
     x = sub.add_parser("sprint-close"); x.add_argument("id"); x.add_argument("--force", action="store_true")
     x = sub.add_parser("reopen"); x.add_argument("id"); x.add_argument("--reason", required=True)

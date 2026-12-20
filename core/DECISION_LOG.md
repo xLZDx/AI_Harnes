@@ -1219,3 +1219,9 @@ Operator directive (2026-12-13): update `harness/rules/CORE.md`, `harness/agents
 ### Remediate GPT-PM round-7 finding (request 963fb4f6)
 
 - **B02.2 (`tools/route.py`, `harness/hooks/agent_visibility.py`, `tools/ledger.py`):** Replaced `.lstrip("./")` in `route.safe_non_code_path` with `while f.startswith("./"): f = f[2:]` so leading dots on `.harness/`, `.claude/`, `.codex/` are preserved, and bumped `FINGERPRINT_VERSION = 4` / `snapshot_version == 4`.
+
+### HK-D02.1 — Scope approvals to the protected delivery range
+
+Fitness App's proposed delivery at e30412f4d was attributed to unrelated active sprints whose commits were already in the protected destination. Resolve the protected tracking ref, require it to match the advertised destination for protected updates, and require fast-forward ancestry. Attribute only the outgoing range. Bind the review request and approval record to the target and baseline. Keep the fail-closed checks for ambiguous outgoing work, unaccounted code and outstanding corrections on another branch. Existing destinations without verifiable baseline metadata cannot opt into this path.
+
+The Fitness App range contains four commits and maps only to FUX-CLOUD. Independent release blockers remain: missing receipts for two outgoing records and a candidate-only correction outside the approved history. Production deployment was not attempted.

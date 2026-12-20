@@ -15,12 +15,14 @@ Follow skills `harness-flow`, `agent-consensus`, `gpt-pm-gate`.
    Include each commit's verdict, the disposition of findings, and final regression evidence. If PM Bridge does not answer: turn it on yourself
    (`pm_bridge_mode_on`), retry once, then keep the work as local commits, start the next sprint task and return
    to this review when `pm_bridge_health` says OK. Never push without the real APPROVE.
-   `python .harness-tools/ledger.py approve --sprint <sprint-id> --request-id <full-sprint-request-id>` (checks the per-commit reviews and a distinct bare APPROVE for this HEAD).
+   Fetch the protected destination and include `HARNESS_DELIVERY_BASE: <main-or-master> <full-base-sha>` in the review packet. Run
+   `python .harness-tools/ledger.py approve --target <main-or-master> --sprint <sprint-id> --request-id <full-sprint-request-id>`.
+   The ledger checks the per-commit reviews for unpublished commits and a distinct bare APPROVE for this HEAD. If the protected destination moves, review the new range before delivery.
 5. `git push` (the pre-push hook checks the approval), then create or update the sprint's one PR.
 6. Merge it yourself, without asking the operator (operator 2026-11-14), only when the ledger's full-sprint approval is bound to the PR head (`gh pr view --json headRefOid`
    equals the approved HEAD). If the head or reviewed base changed, refresh the full-sprint review for the actual diff. A conflict fix also gets its own commit review. Never enable auto-merge; never force-push or
    delete remote branches. Procedure, every command's exit status is checked:
-   a. Revalidate the sprint receipt with `ledger.py approve --sprint <sprint-id> --head <APPROVED_SHA> --request-id <full-sprint-request-id>`.
+   a. Revalidate the sprint receipt with `ledger.py check-approval` from the approved checkout.
       Then run `gh pr merge <N> --merge --match-head-commit <APPROVED_SHA>`. If GitHub refuses because the head moved, stop and get a new review.
    b. `gh pr view <N> --json state,autoMergeRequest`, up to 3 reads. `state` MERGED is the goal: only then update the main checkout, install and close the sprint.
    c. If an auto-merge request is pending (merge-queue branch): run `gh pr merge <N> --disable-auto`, check its exit status, read the PR again; the cancel is
