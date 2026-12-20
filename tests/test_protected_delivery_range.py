@@ -29,9 +29,10 @@ class ProtectedDeliveryRangeTests(unittest.TestCase):
             "request_id": "review", "reply_id": "reply", "verdict": "APPROVE"
         }
         with patch.object(ledger, "git", return_value="published-latest"), \
-             patch.object(ledger, "is_ancestor", return_value=True):
+             patch.object(ledger, "is_ancestor", return_value=True), \
+             patch.object(ledger, "find_pm_review", return_value=("reply", "", "APPROVE")):
             error = ledger.sprint_receipt_error(item, "tip", "Fitness_App", "sprint-review", "base")
-        self.assertIn("invalid commit review receipt", error)
+        self.assertIn("missing commit review receipt for T1 published", error)
 
     def test_protected_source_must_match_bound_sprint_branch(self):
         args = argparse.Namespace(remote="origin", url="https://example.test/repo.git")

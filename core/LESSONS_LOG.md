@@ -836,3 +836,5 @@ HK-D02.1 | FAILURE | Delivery attribution used complete ancestry, counting alrea
 HK-D02.1 | FAILURE | The first scope fix permitted protected ref creation to fall through to legacy approval and did not bind remote identity. Layer: author, found by GPT-PM review. Rule: test the actual hook input for new refs, remote substitutions and unrelated sprint branches whenever approval scope changes.
 
 HK-D02.1 | SHORTCOMING | Round 2 bound the remote at approval time but omitted it from the independent review request. Layer: author, found by GPT-PM. Rule: bind every reviewed delivery identity to the correlated request, including target and remote.
+
+HK-D02.1 | SHORTCOMING | The mixed-history regression test stopped at an earlier invalid receipt and could miss the targeted defect. Layer: tests, found by GPT-PM. Rule: validate prerequisites in the fixture and assert the exact rejection under test.
