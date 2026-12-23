@@ -479,6 +479,22 @@ def test_two_push_urls_are_refused():
     d.assert_not_approved()
 
 
+def test_second_push_url_refuses_direct_main_push_without_printing_urls():
+    d = Delivery("url_two_main")
+    d.evidence()
+    d.assert_delivers()  # control: the same push to main passes with one push URL
+    second = d.bare.with_name("second.git")
+    ok(h.run(["git", "clone", "-q", "--bare", str(d.bare), str(second)], second.parent))
+    ok(h.git(d.repo, "remote", "set-url", "--push", "origin", str(d.bare)))
+    ok(h.git(d.repo, "remote", "set-url", "--add", "--push", "origin", str(second)))
+    urls = h.git(d.repo, "remote", "get-url", "--push", "--all", "origin").out.splitlines()
+    assert urls == [str(d.bare), str(second)], urls  # the URL handed to the check is still the first one
+    result = d.push("main")
+    refused(result, "exactly one push URL")
+    for path in (d.bare, second):
+        assert str(path) not in result.all and path.as_posix() not in result.all, result.all
+
+
 # ---- (F02) a backslash in a symlink target is not a slash on POSIX --------
 
 _SNAPSHOT = """

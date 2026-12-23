@@ -922,8 +922,16 @@ def outgoing_commits(tip: str, base: str | None) -> set[str] | None:
     return set(git("rev-list", f"{base}..{tip}").splitlines()) if base else None
 
 
+def origin_push_url() -> str:
+    """The one push URL of origin; several would let a delivery reach a remote that was never checked."""
+    urls = git("remote", "get-url", "--push", "--all", "origin").splitlines()
+    if len(urls) != 1:
+        raise GitError("origin must have exactly one push URL for protected delivery")
+    return urls[0]
+
+
 def delivery_remote_fingerprint(url: str | None = None) -> str:
-    configured = git("remote", "get-url", "--push", "origin")
+    configured = origin_push_url()
     if not configured or (url is not None and url != configured):
         raise GitError("delivery remote does not match the configured origin")
     return hashlib.sha256(configured.encode("utf-8")).hexdigest()
@@ -931,11 +939,9 @@ def delivery_remote_fingerprint(url: str | None = None) -> str:
 
 def origin_heads(*refs: str) -> dict[str, str]:
     """What origin's push URL advertises for refs. Fails closed; the URL (it may hold a token) is never printed."""
-    urls = git("remote", "get-url", "--push", "--all", "origin").splitlines()
-    if len(urls) != 1:
-        raise GitError("origin must have exactly one push URL for protected delivery")
+    url = origin_push_url()
     try:
-        r = subprocess.run(["git", "ls-remote", "--", urls[0], *refs], capture_output=True, text=True, encoding="utf-8",
+        r = subprocess.run(["git", "ls-remote", "--", url, *refs], capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=30, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
     except (OSError, subprocess.SubprocessError) as exc:
         raise GitError(f"cannot look up protected branches on origin: {type(exc).__name__}") from None

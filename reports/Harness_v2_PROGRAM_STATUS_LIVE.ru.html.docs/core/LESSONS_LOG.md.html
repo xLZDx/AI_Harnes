@@ -868,4 +868,6 @@ HK-D02.1 | SHORTCOMING | The brief to the test agent said the operator explicitl
 HK-D02.1 | FAILURE | The first HK-D02 delivery gate checked only recorded commits, so an unrecorded code commit reached the protected branch unreviewed; per-commit GPT-PM approvals and the author&#x27;s tests did not see it. Layer: author and tests, found by sprint reviewers. Rule: a delivery gate enumerates the whole outgoing range and refuses what it cannot attribute.
 
 HK-D02.1 | FAILURE | The stale-target fix queried the fetch URL of origin and detected the protected branch from local tracking refs only. Layer: author (implementer) and tests, found by GPT-PM. Rule: a delivery check asks the same endpoint the delivery writes to, and treats an unanswered question as a refusal.
+
+HK-D02.1 | SHORTCOMING | A known gap on the direct push path was filed as a minor backlog item instead of being fixed with the finding it belonged to. Layer: author, found by GPT-PM. Rule: a gap inside the scope of an open major finding is part of that finding and is fixed before the re-review.
 </pre></main></body></html>
