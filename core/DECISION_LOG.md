@@ -1262,3 +1262,5 @@ Rejected: rebase (it would change the SHAs that existing GPT-PM receipts name); 
 Evidence: functional-test-reviewer on the merged tree, named files only: test_hkd01_sync_keep_closed.py 10 passed, test_commit_supersession.py 5 passed, test_protected_delivery_range.py 8 passed. Coverage of the route.py and build.py changes by this run: NOT_RUN.
 
 Also in this session (ERP checkout, not committed there): the uncommitted `.harness-tools/ledger.py` had replaced the `next` command with an older form that offers superseded, deferred and reused tasks; the ERP committed `c_next` was restored and the agent-history archive reading was kept. The upstream `tools/ledger.py` still has the simple form.
+
+HK-D02.1: the merge commit aef745c left the status report and document copies from before the merge (report.py --stage skips during a merge), so they are rebuilt in a separate commit instead of amending a SHA the ledger already recorded.

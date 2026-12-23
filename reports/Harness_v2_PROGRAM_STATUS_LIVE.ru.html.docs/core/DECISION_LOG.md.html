@@ -1154,6 +1154,20 @@ Final review found that an ambiguous workspace could let PreInvocation through. 
 
 GPT-PM request c8f2e098-1062-45c9-bb94-779c57adb420 also identified missing scope fields. Explicit empty workspacePaths and empty cwd are the documented workspace-free state. Missing fields are not that state. A known in-root cwd still activates the guards even when workspacePaths is malformed. Updated the installed adapter and confirmed source byte equality.
 
+### HK-D01: plan/ledger sync keeps operator-closed sprints closed
+
+Problem: `tools/ledger_sync.py` (run by the pre-commit hook) reopened every closed sprint that still had a task not done, either from the plan (NOT_STARTED, PARKED) or from a forced close. In Virtual_scrum_team a dry probe on the live ledger reopened LINK2, PLANFIX, REVIEW1, REVIEW2, S3, U1 and U6 and dropped the `closed` time of S3, U1 and U6, although the operator had moved their open tasks to the backlog and closed the sprints with `ledger.py sprint-close`.
+Decision: after the merge, a sprint that the old ledger holds as `closed` with a `closed` time (only `ledger.py sprint-close` sets it) stays closed with that time while every merged task id was already in the old sprint. A plan that adds a task the sprint did not hold still reopens it, as before; a sprint marked closed without a close time is not protected.
+Rejected: never reopening a closed sprint (a genuinely new plan task would be hidden in closed history); rewriting the plan rows of moved tasks to SUPERSEDED (fixes one project only and loses the backlog link).
+Evidence: the same probe with the fix reports no open sprint for Virtual_scrum_team; with S3-D removed from the old S3 the sprint reopens. Test: tests/test_hkd01_sync_keep_closed.py.
+
+HK-D01 round 1 (GPT-PM MAJOR, request 9a98ef1d): a task the plan adds to an explicitly closed sprint reopened it only when the task was not done. Fix: any added task id, done or not, reopens the sprint and clears its `closed` time. Test: tests/test_hkd01_sync_keep_closed.py, 7 passed, run by functional-test-reviewer on the named file only.
+
+HK-D01 round 2 (GPT-PM MAJOR, request 33e2689e): forcing `open` after an added task was not idempotent: a sprint of only plan-derived done tasks is rebuilt from the plan on the next run and comes back `closed`. Decision: when the plan adds a task to an explicitly closed sprint, `closed` is cleared and the state is derived as plan_ledger derives it (closed only when every non-superseded task is done), so every later run agrees. Rejected: a persistent `reopened` marker in the ledger (new field for every reader, and an all-done sprint has no open work to show). Test: tests/test_hkd01_sync_keep_closed.py, 8 passed.
+
+HK-D01 known limit (python-reviewer MINOR): a closed sprint whose plan roadmap announces more tasks than the ledger holds gets `-PLACEHOLDER-` tasks from report.merge_plan_and_ledger on every sync; their ids are not in the closed sprint, so it reopens with `closed` cleared, as it did before HK-D01. Kept on purpose: an announced but unplanned task is open work the plan still claims, and hiding it in a closed sprint would be the worse error. The operator fixes it in the plan (lower the announced count or mark the row SUPERSEDED).
+
+
 ### Antigravity model denial diagnostics
 
 The affected conversation showed repeated model-policy errors. The operator&#x27;s screenshot showed Gemini 4 Neon Medium selected, and local conversation metadata included its model identifier. Keep the approved Hydrogen Medium and Neon Low pairs. Treat their exact display labels as equivalent to their model identifiers, and distinguish out-of-policy models from missing model, event, or workspace metadata. Keep one model hook through the existing personal registration for D:/Repo and preserve the original configuration in a local backup. No Antigravity or Gemini invocation was performed.
@@ -1241,4 +1255,15 @@ The installed lifecycle handlers predated committed-head evidence. Installed the
 The prior candidate b3e8dfcccbc9 is already covered by the protected implementation in 217f5f40c. Keep the candidate in the task history. Record an independent PM review of the exact candidate, protected replacement, remote, base, and outgoing revision. Verify the real review and the existing protected ancestry again at approval and delivery. The latest task commit remains mandatory. Two concurrent record operations are serialized by the ledger lock; identical retries are idempotent, and interruption before atomic write leaves the prior ledger intact.
 
 GPT-PM approved the supersession implementation at 34f1571, request 517c9dd7-e116-48d3-aaab-065dfa8ed629. Native verification passed all 12 targeted tests. To address the independent review, require the published replacement to be linked to the same task and require the reviewer reply to repeat the exact pair in addition to the correlated request marker and HEAD. The concern about concurrent writes was checked against main(): it dispatches this mutating command inside the existing ledger lock. No separate lock is needed.
+
+### HK-D02.1: join the merged HK-D01 work into the local main
+
+Problem: local main held 14 unpushed commits (test-cadence rules, Antigravity workspace export, HK-D02 delivery scope) while origin/main held the 5 commits of PR 34 (HK-D01, plan sync keeps operator-closed sprints closed). An install from either side alone would miss the other side&#x27;s fixes.
+Decision: merge origin/main into local main with a merge commit; both sides of the two logs are kept and the generated report copies are rebuilt. Nothing is pushed by this step.
+Rejected: rebase (it would change the SHAs that existing GPT-PM receipts name); reset to origin/main (loses the local commits).
+Evidence: functional-test-reviewer on the merged tree, named files only: test_hkd01_sync_keep_closed.py 10 passed, test_commit_supersession.py 5 passed, test_protected_delivery_range.py 8 passed. Coverage of the route.py and build.py changes by this run: NOT_RUN.
+
+Also in this session (ERP checkout, not committed there): the uncommitted `.harness-tools/ledger.py` had replaced the `next` command with an older form that offers superseded, deferred and reused tasks; the ERP committed `c_next` was restored and the agent-history archive reading was kept. The upstream `tools/ledger.py` still has the simple form.
+
+HK-D02.1: the merge commit aef745c left the status report and document copies from before the merge (report.py --stage skips during a merge), so they are rebuilt in a separate commit instead of amending a SHA the ledger already recorded.
 </pre></main></body></html>
