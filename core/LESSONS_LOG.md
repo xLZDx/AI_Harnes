@@ -870,3 +870,5 @@ HK-D02.1 | FAILURE | The stale-target fix queried the fetch URL of origin and de
 HK-D02.1 | SHORTCOMING | A known gap on the direct push path was filed as a minor backlog item instead of being fixed with the finding it belonged to. Layer: author, found by GPT-PM. Rule: a gap inside the scope of an open major finding is part of that finding and is fixed before the re-review.
 
 HK-D02.1 | SHORTCOMING | Contract changes to the ledger (--by, --request-id, verify before approval) left 23 existing tests red for several commits because only the new or named test files were run. Layer: author and test scoping. Rule: when a command's required arguments change, run every test file that calls that command in the same sprint step.
+
+HK-D02.1 | FAILURE | A long delivery effort started without checking for other sessions and branches working on the same repository; two of them were changing the same ledger.py and taking the same backlog numbers. Layer: author planning, found by the repeat-work reminder. Rule: before the first change in a shared repository list branches, worktrees and live sessions, and recheck before each delivery step.

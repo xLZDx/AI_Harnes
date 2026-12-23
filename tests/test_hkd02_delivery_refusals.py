@@ -592,5 +592,89 @@ def test_without_origin_remote_approval_is_unaffected_and_adding_it_blocks_the_o
         assert "bound to a protected target" in result.all, result.all
 
 
+# ---- (F04) a sprint whose baseline already holds the outgoing head --------
+
+UNACCOUNTED = "unaccounted active sprint work: S2"
+
+
+def _open_s2(d, start):
+    """Open S2 with its baseline at `start`, record one task commit after it, return to the outgoing branch."""
+    ok(h.git(d.repo, "checkout", "-q", "-b", "sprint/s2", start))
+    ok(d.ledger("sprint-add", "--id", "S2", "--title", "two", "--branch", "sprint/s2"))
+    ok(d.ledger("task-add", "--sprint", "S2", "--id", "S2-T1", "--title", "u", "--risk", "local"))
+    d.task_commit("s2.py", "s2 = 1\n", "S2-T1")
+    ok(h.git(d.repo, "checkout", "-q", "sprint/s1"))
+
+
+def _outgoing_without_sprint(name):
+    """sprint/s1 carries one code commit on top of main and belongs to no sprint."""
+    d = Delivery(name, sprint=False)
+    d.commit("out.py", "out = 1\n")
+    return d
+
+
+def _set_base(d, value):
+    data = d.data()
+    sprint = next(s for s in data["sprints"] if s["id"] == "S2")
+    if value is None:
+        del sprint["base"]
+    else:
+        sprint["base"] = value
+    d.write(data)
+
+
+def _all_refuse_unaccounted(d):
+    for result in (d.push(), d.push("main"), d.manual_check()):
+        refused(result, UNACCOUNTED)
+
+
+def test_head_at_or_before_a_sprint_baseline_is_not_blocked_by_it():
+    for where in ("equals", "precedes"):
+        d = _outgoing_without_sprint("base_" + where)
+        tip = h.head(d.repo)
+        start = tip
+        if where == "precedes":
+            ok(h.git(d.repo, "checkout", "-q", "-b", "later"))
+            start = d.commit("later.py", "later = 1\n")
+            ok(h.git(d.repo, "checkout", "-q", "sprint/s1"))
+        _open_s2(d, start)
+        s2 = d.data()["sprints"][0]
+        assert s2["base"] == start and s2["tasks"][0]["commits"], s2  # the sprint has recorded work
+        assert h.head(d.repo) == tip
+        ok(d.approve(sprint=False))
+        assert d.data()["approval"]["head"] == tip
+        ok(d.push())
+        ok(d.push("main"))
+        ok(d.manual_check())
+
+
+def test_head_newer_than_a_sprint_baseline_without_its_commits_is_refused():
+    d = _outgoing_without_sprint("base_newer")
+    ok(d.approve(sprint=False))
+    ok(d.push("main"))  # control: delivered before S2 exists
+    _open_s2(d, "main")  # baseline is older than the outgoing head
+    _all_refuse_unaccounted(d)
+    data = d.data()
+    data["approval"] = None
+    d.write(data)
+    refused(d.approve(sprint=False), UNACCOUNTED)
+    d.assert_not_approved()
+
+
+def test_sprint_with_missing_or_unknown_baseline_still_blocks():
+    for label, value in (("absent", None), ("empty", ""), ("unknown", "f" * 40)):
+        d = _outgoing_without_sprint("base_" + label)
+        _open_s2(d, h.head(d.repo))
+        ok(d.approve(sprint=False))  # control: with the real baseline this sprint does not block
+        ok(d.push("main"))
+        _set_base(d, value)
+        _all_refuse_unaccounted(d)
+        data = d.data()
+        data["approval"] = None
+        d.write(data)
+        refused(d.approve(sprint=False), UNACCOUNTED)
+        d.assert_not_approved()
+
+
 if __name__ == "__main__":
     sys.exit(h.run_all(globals()))

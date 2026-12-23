@@ -1114,8 +1114,18 @@ def sprint_candidates(data: dict, outgoing_head: str, refs: set[str], delta: set
     return candidates
 
 
+def predates_sprint(tip: str | None, sprint: dict) -> bool:
+    """True when the outgoing head is already in the sprint's baseline. No base or a failed lookup keeps blocking."""
+    if not tip or not sprint.get("base"):
+        return False
+    try:
+        return is_ancestor(tip, sprint["base"])
+    except GitError:
+        return False
+
+
 def unaccounted_protected_sprints(data: dict, refs: set[str], candidates: list[dict],
-                                   delta: set[str] | None = None) -> list[str]:
+                                   delta: set[str] | None = None, tip: str | None = None) -> list[str]:
     """List active work that may have been rewritten and cannot be attributed on a protected target."""
     if not refs & {"main", "master"}:
         return []
@@ -1125,7 +1135,8 @@ def unaccounted_protected_sprints(data: dict, refs: set[str], candidates: list[d
         if all(doc_only_commit(sha) for sha in delta - attributed):
             return []
     return [sprint["id"] for sprint in data["sprints"] if sprint.get("state") != "closed"
-            and sprint["id"] not in accounted and any(task.get("commits") for task in sprint["tasks"])]
+            and sprint["id"] not in accounted and any(task.get("commits") for task in sprint["tasks"])
+            and not predates_sprint(tip, sprint)]
 
 
 def c_review_commit(a, d):
@@ -1175,7 +1186,7 @@ def c_approve(a, d):
     candidates = sprint_candidates(d, h, refs, delta, branch if branch != target else None)
     if len(candidates) > 1:
         sys.exit("ledger: outgoing HEAD matches multiple active sprints; resolve the sprint ambiguity before approval")
-    unaccounted = unaccounted_protected_sprints(d, refs | ({target} if target else set()), candidates, delta)
+    unaccounted = unaccounted_protected_sprints(d, refs | ({target} if target else set()), candidates, delta, h)
     if unaccounted:
         sys.exit(f"ledger: approval for main or master refused owing to unaccounted active sprint work: {', '.join(unaccounted)}")
     stray = unrecorded_code_commits(delta, candidates) if base else []
@@ -1330,7 +1341,7 @@ def c_check_approval(a, d):
                   file=sys.stderr)
             return 1
         destination_refs = {target} if base else ({dest} if dest else set())
-        unaccounted = unaccounted_protected_sprints(d, destination_refs, candidates, delta)
+        unaccounted = unaccounted_protected_sprints(d, destination_refs, candidates, delta, line[1])
         if unaccounted:
             boundary = "delivery" if candidates else "unscoped delivery"
             print(f"push blocked: {boundary} to main or master has unaccounted active sprint work: {', '.join(unaccounted)}",
@@ -1363,7 +1374,7 @@ def c_check_approval(a, d):
             print(f"approval check blocked: HEAD {shas[-1][:12]} matches multiple active sprints ({', '.join(s['id'] for s in candidates)})",
                   file=sys.stderr)
             return 1
-        unaccounted = unaccounted_protected_sprints(d, refs | ({target} if base else set()), candidates, delta)
+        unaccounted = unaccounted_protected_sprints(d, refs | ({target} if base else set()), candidates, delta, shas[-1])
         if unaccounted:
             print(f"approval check blocked: delivery to main or master has unaccounted active sprint work: {', '.join(unaccounted)}",
                   file=sys.stderr)
