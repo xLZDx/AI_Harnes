@@ -418,5 +418,163 @@ def test_rename_to_another_path_after_the_run_is_not_evidence():
     refused(r.verify(), "agent run bound to")
 
 
+# ---- (F01) the push URL is the remote that counts -------------------------
+
+def _split_urls(d):
+    """origin fetches from a second bare copy and pushes to d.bare."""
+    fetch = d.bare.with_name("fetch.git")
+    ok(h.run(["git", "clone", "-q", "--bare", str(d.bare), str(fetch)], fetch.parent))
+    ok(h.git(d.repo, "remote", "set-url", "origin", str(fetch)))
+    ok(h.git(d.repo, "remote", "set-url", "--push", "origin", str(d.bare)))
+    return fetch
+
+
+def _move_main(bare, sha_repo):
+    """Give `bare` a main SHA of its own without touching the repository under test."""
+    other = h.fresh("hkd02_move") / "clone"
+    ok(h.run(["git", "clone", "-q", "-b", "main", str(bare), str(other)], other.parent))
+    for key, value in (("user.name", "o"), ("user.email", "o@o"), ("core.autocrlf", "false")):
+        ok(h.git(other, "config", key, value))
+    h.commit(other, sha_repo + ".py", "p = 1\n", "moved")
+    ok(h.git(other, "push", "-q", "origin", "main"))
+
+
+def test_moved_fetch_url_main_does_not_block_delivery_to_push_url():
+    d = Delivery("url_fetch_moved")
+    _move_main(_split_urls(d), "fetchside")
+    d.evidence()
+    d.assert_delivers()
+    ok(d.manual_check())
+
+
+def test_moved_push_url_main_refuses_although_fetch_url_is_current():
+    d = Delivery("url_push_moved")
+    _split_urls(d)
+    d.evidence()
+    d.assert_delivers()
+    _move_main(d.bare, "pushside")
+    refused(d.push(), "changed on origin")
+    refused(d.manual_check(), "changed on origin")
+    data = d.data()
+    data["approval"] = None
+    d.write(data)
+    refused(d.approve(), "changed on origin")
+    d.assert_not_approved()
+
+
+def test_two_push_urls_are_refused():
+    d = Delivery("url_two")
+    d.evidence()
+    d.assert_delivers()
+    second = d.bare.with_name("second.git")
+    ok(h.run(["git", "clone", "-q", "--bare", str(d.bare), str(second)], second.parent))
+    ok(h.git(d.repo, "remote", "set-url", "--push", "origin", str(d.bare)))
+    ok(h.git(d.repo, "remote", "set-url", "--add", "--push", "origin", str(second)))
+    refused(d.push(), "exactly one push URL")
+    refused(d.manual_check(), "exactly one push URL")
+    data = d.data()
+    data["approval"] = None
+    d.write(data)
+    refused(d.approve(), "exactly one push URL")
+    d.assert_not_approved()
+
+
+# ---- (F02) a backslash in a symlink target is not a slash on POSIX --------
+
+_SNAPSHOT = """
+import os, sys, pathlib
+sys.path.insert(0, sys.argv[1])
+import agent_visibility as av
+platform, target = sys.argv[2], sys.argv[3]
+if platform != "real":  # only the hook's view of os and of this one path is replaced
+    class Os:
+        name = platform
+        def readlink(self, p): return target
+        def __getattr__(self, n): return getattr(os, n)
+    av.os = Os()
+    real_is_symlink = pathlib.Path.is_symlink
+    pathlib.Path.is_symlink = lambda p: p.name == "link" or real_is_symlink(p)
+print(av._product_diff_snapshot(os.getcwd())[1])
+"""
+
+
+def _link_digest(target):
+    """Independent formula: sha256 of path, mode and the git blob id of the link target."""
+    oid = hashlib.sha1(b"blob %d\0" % len(target) + target).hexdigest()
+    return hashlib.sha256(b"link\x00" + f"120000:{oid}".encode("ascii") + b"\x00").hexdigest()
+
+
+def _snapshot(repo, platform, target):
+    return ok(h.run([h.PY, "-I", "-c", _SNAPSHOT, str(HOOKS), platform, target], repo)).out.strip()
+
+
+def test_simulated_backslash_link_target_is_kept_on_posix_only():
+    repo = h.mk_repo("hkd02_link_sim")
+    ok(h.git(repo, "config", "core.symlinks", "false"))
+    oid = ok(h.git(repo, "hash-object", "-w", "--stdin", inp="old")).out.strip()
+    ok(h.git(repo, "update-index", "--add", "--cacheinfo", f"120000,{oid},link"))
+    ok(h.git(repo, "commit", "-q", "-m", "link"))
+    (repo / "link").write_bytes(b"d\\f")
+    assert _snapshot(repo, "posix", "d\\f") == _link_digest(b"d\\f")
+    assert _snapshot(repo, "posix", "d/f") == _link_digest(b"d/f")
+    assert _snapshot(repo, "nt", "d\\f") == _link_digest(b"d/f")  # control: Git for Windows stores "/"
+
+
+def test_real_backslash_symlink_on_posix():
+    probe = h.fresh("hkd02_link_probe") / "l"
+    try:
+        probe.symlink_to("x")
+    except (OSError, NotImplementedError) as exc:
+        print(f"SKIP real symlink test: cannot create symlinks here ({type(exc).__name__}: {exc})")
+        return
+    if sys.platform == "win32":
+        print("SKIP real symlink test: Windows treats a backslash as a path separator; POSIX behaviour not observable")
+        return
+    repo = h.mk_repo("hkd02_link_real")
+    (repo / "link").symlink_to("d\\f")
+    assert _snapshot(repo, "real", "") == _link_digest(b"d\\f")
+
+
+# ---- (F03) origin has main but no local tracking ref -----------------------
+
+def _drop_tracking(d):
+    ok(h.git(d.repo, "update-ref", "-d", f"refs/remotes/origin/{d.target}"))
+    assert h.git(d.repo, "for-each-ref", "refs/remotes").out.strip() == ""
+
+
+def test_untracked_origin_target_still_requires_target():
+    for target in ("main", "master"):
+        d = Delivery("untracked_" + target, target=target)
+        d.evidence()
+        _drop_tracking(d)
+        refused(d.approve(target=False), "--target")
+        d.assert_not_approved()
+
+
+def test_untracked_unreachable_origin_refuses_sprint_approval():
+    d = Delivery("untracked_gone")
+    d.evidence()
+    _drop_tracking(d)
+    d.bare.rename(d.bare.with_name("gone.git"))
+    result = d.approve(target=False)
+    refused(result, "cannot look up")
+    assert str(d.bare) not in result.all and d.bare.as_posix() not in result.all, result.all
+    d.assert_not_approved()
+
+
+def test_without_origin_remote_approval_is_unaffected_and_adding_it_blocks_the_old_approval():
+    d = Delivery("no_origin")
+    d.evidence()
+    ok(h.git(d.repo, "remote", "remove", "origin"))
+    ok(d.approve(target=False))
+    assert d.data()["approval"]["head"] == h.head(d.repo)
+    ok(d.manual_check())
+    ok(h.git(d.repo, "remote", "add", "origin", str(d.bare)))  # never fetched
+    # not refused(): this refusal message itself contains "approval bound"
+    for result in (d.manual_check(), d.push()):
+        assert result.rc != 0 and "Traceback" not in result.all, result.all
+        assert "bound to a protected target" in result.all, result.all
+
+
 if __name__ == "__main__":
     sys.exit(h.run_all(globals()))

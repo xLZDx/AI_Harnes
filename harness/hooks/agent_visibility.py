@@ -461,7 +461,7 @@ def _product_diff_snapshot(cwd: str, deadline: float | None = None) -> tuple[str
             r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, input=inp, timeout=left)
             if r.returncode != 0:
                 raise OSError("git failed")
-            return r.stdout.decode("utf-8", errors="replace")
+            return r.stdout.decode("utf-8", errors="surrogateescape")  # paths keep their exact bytes
 
         top_root = Path(run(cwd, "rev-parse", "--show-toplevel").strip())
         head_sha = run(top_root, "rev-parse", "HEAD").strip()
@@ -497,7 +497,12 @@ def _product_diff_snapshot(cwd: str, deadline: float | None = None) -> tuple[str
             elif mode == "160000":
                 after[rel] = (mode, run(fp, "rev-parse", "HEAD").strip())
             elif mode == "120000":  # a link is stored as its target text, never filtered
-                target = os.fsencode(os.readlink(fp)).replace(b"\\", b"/") if fp.is_symlink() else fp.read_bytes()
+                if fp.is_symlink():
+                    target = os.fsencode(os.readlink(fp))
+                    if os.name == "nt":  # Git for Windows stores "/"; on POSIX a backslash is an ordinary character
+                        target = target.replace(b"\\", b"/")
+                else:
+                    target = fp.read_bytes()
                 after[rel] = (mode, run(top_root, "hash-object", "--no-filters", "--stdin", inp=target).strip())
             else:
                 if "\n" in rel:
@@ -505,7 +510,7 @@ def _product_diff_snapshot(cwd: str, deadline: float | None = None) -> tuple[str
                 regular.append(rel)
         if regular:  # --stdin-paths applies each path's clean filters and line-ending rules, like --path
             oids = run(top_root, "hash-object", "--stdin-paths",
-                       inp="".join(rel + "\n" for rel in regular).encode("utf-8")).split()
+                       inp="".join(rel + "\n" for rel in regular).encode("utf-8", errors="surrogateescape")).split()
             if len(oids) != len(regular):
                 return head_sha, ""
             after.update({rel: (modes[rel], oid) for rel, oid in zip(regular, oids)})
@@ -516,7 +521,7 @@ def _product_diff_snapshot(cwd: str, deadline: float | None = None) -> tuple[str
             old = before.get(rel)
             if old == (mode, oid) or (mode == "000000" and (old is None or old[0] == "000000")):
                 continue  # stat or line-ending noise: a commit would not change this path
-            h.update(rel.encode("utf-8") + b"\0")
+            h.update(rel.encode("utf-8", errors="surrogateescape") + b"\0")
             h.update(b"<deleted-or-nonfile>" if mode == "000000" else f"{mode}:{oid}".encode("ascii"))
             h.update(b"\0")
         return head_sha, h.hexdigest()

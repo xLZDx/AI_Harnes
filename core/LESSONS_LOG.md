@@ -864,3 +864,5 @@ HK-D02.1 | SHORTCOMING | A GPT-PM commit review request without the sprint name 
 HK-D02.1 | SHORTCOMING | The brief to the test agent said the operator explicitly approved the test change, while the only answer was an automatic one on silence. Layer: author. Rule: state an auto-accepted answer as auto-accepted, never as the operator's approval.
 
 HK-D02.1 | FAILURE | The first HK-D02 delivery gate checked only recorded commits, so an unrecorded code commit reached the protected branch unreviewed; per-commit GPT-PM approvals and the author's tests did not see it. Layer: author and tests, found by sprint reviewers. Rule: a delivery gate enumerates the whole outgoing range and refuses what it cannot attribute.
+
+HK-D02.1 | FAILURE | The stale-target fix queried the fetch URL of origin and detected the protected branch from local tracking refs only. Layer: author (implementer) and tests, found by GPT-PM. Rule: a delivery check asks the same endpoint the delivery writes to, and treats an unanswered question as a refusal.

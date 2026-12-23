@@ -427,11 +427,14 @@ def _commit_product_diff_hash(base_sha: str, target_sha: str) -> str:
     agent_visibility._product_diff_snapshot builds the same digest from the working tree (FINGERPRINT_VERSION)."""
     if not base_sha or not target_sha:
         return ""
-    try:
-        tokens = git("diff-tree", "--no-commit-id", "-r", "--raw", "--no-abbrev", "--no-renames", "-z",
-                     base_sha, target_sha).split("\0")
-    except GitError:
+    try:  # bytes, not git(): a path that is not UTF-8 must keep its exact bytes in the digest
+        r = subprocess.run(["git", "diff-tree", "--no-commit-id", "-r", "--raw", "--no-abbrev", "--no-renames", "-z",
+                            base_sha, target_sha], capture_output=True)
+    except OSError:
         return ""
+    if r.returncode != 0:
+        return ""
+    tokens = r.stdout.decode("utf-8", errors="surrogateescape").split("\0")
     entries: dict[str, tuple[str, str]] = {}
     for meta, rel in zip(tokens[0::2], tokens[1::2]):
         parts = meta.split()
@@ -441,7 +444,7 @@ def _commit_product_diff_hash(base_sha: str, target_sha: str) -> str:
     h = hashlib.sha256()
     for rel in sorted(entries):
         mode, oid = entries[rel]
-        h.update(rel.encode("utf-8") + b"\0")
+        h.update(rel.encode("utf-8", errors="surrogateescape") + b"\0")
         h.update(b"<deleted-or-nonfile>" if mode == "000000" else f"{mode}:{oid}".encode("ascii"))
         h.update(b"\0")
     return h.hexdigest()
@@ -926,23 +929,35 @@ def delivery_remote_fingerprint(url: str | None = None) -> str:
     return hashlib.sha256(configured.encode("utf-8")).hexdigest()
 
 
+def origin_heads(*refs: str) -> dict[str, str]:
+    """What origin's push URL advertises for refs. Fails closed; the URL (it may hold a token) is never printed."""
+    urls = git("remote", "get-url", "--push", "--all", "origin").splitlines()
+    if len(urls) != 1:
+        raise GitError("origin must have exactly one push URL for protected delivery")
+    try:
+        r = subprocess.run(["git", "ls-remote", "--", urls[0], *refs], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=30, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise GitError(f"cannot look up protected branches on origin: {type(exc).__name__}") from None
+    if r.returncode != 0:
+        raise GitError(f"cannot look up protected branches on origin (git ls-remote exit {r.returncode})")
+    rows = (line.split("\t") for line in r.stdout.splitlines())
+    return {row[1]: row[0] for row in rows if len(row) == 2 and row[1] in refs}
+
+
 def has_protected_origin() -> bool:
-    return any(git("show-ref", "--verify", "--hash", f"refs/remotes/origin/{name}", check=False)
-               for name in ("main", "master"))
+    if any(git("show-ref", "--verify", "--hash", f"refs/remotes/origin/{name}", check=False)
+           for name in ("main", "master")):
+        return True
+    if "origin" not in git("remote").splitlines():
+        return False
+    return bool(origin_heads("refs/heads/main", "refs/heads/master"))  # never fetched is not the same as absent
 
 
 def require_current_target(target: str, base: str) -> None:
     """Fail closed unless origin itself still advertises the local origin/<target> baseline."""
     ref = f"refs/heads/{target}"
-    try:
-        r = subprocess.run(["git", "ls-remote", "origin", ref], capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=30, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise GitError(f"cannot look up protected {target} on origin: {type(exc).__name__}") from exc
-    if r.returncode != 0:
-        raise GitError(f"cannot look up protected {target} on origin: {r.stderr.strip()}")
-    found = [line.split("\t")[0] for line in r.stdout.splitlines() if line.split("\t")[1:] == [ref]]
-    if found != [base]:
+    if origin_heads(ref).get(ref) != base:
         raise GitError(f"protected {target} changed on origin; fetch before reviewing the outgoing range")
 
 
