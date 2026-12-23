@@ -944,6 +944,16 @@ def delivery_remote_fingerprint(url: str | None = None) -> str:
     return hashlib.sha256(configured.encode("utf-8")).hexdigest()
 
 
+def pushes_to_origin(remote: str | None, url: str | None) -> bool:
+    """True when Git's pre-push arguments name origin: by name, or by origin's one push URL. A push to a literal URL
+    hands the hook that URL as both arguments."""
+    if not remote or not url:
+        return False
+    if remote == "origin":
+        return True
+    return remote == url and git("remote", "get-url", "--push", "--all", "origin", check=False).splitlines() == [url]
+
+
 def c_delivery_scope(a, d):
     base = protected_delivery_base(a.target, head())
     print(f"HARNESS_DELIVERY_BASE: {a.target} {base} {delivery_remote_fingerprint()}")
@@ -1238,7 +1248,7 @@ def c_check_approval(a, d):
             print("push blocked: protected branch creation requires a separate bootstrap", file=sys.stderr)
             return 1
         if target in {"main", "master"}:
-            if getattr(a, "remote", None) != "origin" or not getattr(a, "url", None):
+            if not pushes_to_origin(getattr(a, "remote", None), getattr(a, "url", None)):
                 print("push blocked: protected delivery is restricted to origin with verified remote identity", file=sys.stderr)
                 return 1
             if rec.get("delivery_remote") != delivery_remote_fingerprint(a.url):
