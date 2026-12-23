@@ -862,3 +862,5 @@ HK-D02.1 | SHORTCOMING | The merge commit kept the previous status report and do
 HK-D02.1 | SHORTCOMING | A GPT-PM commit review request without the sprint name came back as RESEND with no verdict. Layer: author. Rule: put the sprint id and name, the task id and the full HEAD in the first lines of every review request.
 
 HK-D02.1 | SHORTCOMING | The brief to the test agent said the operator explicitly approved the test change, while the only answer was an automatic one on silence. Layer: author. Rule: state an auto-accepted answer as auto-accepted, never as the operator's approval.
+
+HK-D02.1 | FAILURE | The first HK-D02 delivery gate checked only recorded commits, so an unrecorded code commit reached the protected branch unreviewed; per-commit GPT-PM approvals and the author's tests did not see it. Layer: author and tests, found by sprint reviewers. Rule: a delivery gate enumerates the whole outgoing range and refuses what it cannot attribute.
