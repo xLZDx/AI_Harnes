@@ -228,6 +228,21 @@ def build(plan: dict, old: dict) -> tuple[dict, dict]:
     for sp in merged["sprints"]:  # a sprint that gained planned (unverified) tasks is no longer closed
         if sp.get("state") == "closed" and any(t.get("state") not in ("done", "superseded") for t in sp["tasks"]):
             sp["state"] = "open"
+    # HK-D01: a sprint closed by `ledger.py sprint close` (it sets `closed`) stays closed, with its close time, while the plan
+    # adds no task it did not already hold: open tasks it was closed with were the operator's decision (moved to the backlog).
+    closed_before = {sp["id"]: sp for sp in old.get("sprints", []) if sp.get("state") == "closed" and sp.get("closed")}
+    for sp in merged["sprints"]:
+        was = closed_before.get(sp["id"])
+        if was is None:
+            continue
+        held = {norm(t["id"]) for t in was.get("tasks", [])}
+        if all(norm(t["id"]) in held for t in sp["tasks"]):
+            sp["state"], sp["closed"] = "closed", was["closed"]
+        else:  # the operator closed a smaller sprint: the close time is dropped and the state is derived as plan_ledger does
+            # (closed only when every non-superseded task is done), so a later run that rebuilds it from the plan agrees
+            kept = [t for t in sp["tasks"] if t.get("state") != "superseded"]
+            sp["state"] = "closed" if kept and all(t.get("state") == "done" for t in kept) else "open"
+            sp["closed"] = None
     merged.setdefault("project", plan.get("project") or old.get("project"))
     return merged, stats
 
