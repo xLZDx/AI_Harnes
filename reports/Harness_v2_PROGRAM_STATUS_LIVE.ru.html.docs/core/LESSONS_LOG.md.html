@@ -862,4 +862,6 @@ HK-D02.1 | SHORTCOMING | Local main stayed diverged from origin/main after PR 34
 HK-D02.1 | SHORTCOMING | The merge commit kept the previous status report and document copies because report.py --stage skips during a merge, and the follow-up commit aabb016 carried no lessons entry: the entry was written inside a command that the decision-log gate refused as a whole. Layer: author, found by checking the commit&#x27;s file list. Rule: after a merge commit rebuild the report, and after a gate refusal rerun every step of the refused command.
 
 HK-D02.1 | SHORTCOMING | A GPT-PM commit review request without the sprint name came back as RESEND with no verdict. Layer: author. Rule: put the sprint id and name, the task id and the full HEAD in the first lines of every review request.
+
+HK-D02.1 | SHORTCOMING | The brief to the test agent said the operator explicitly approved the test change, while the only answer was an automatic one on silence. Layer: author. Rule: state an auto-accepted answer as auto-accepted, never as the operator&#x27;s approval.
 </pre></main></body></html>

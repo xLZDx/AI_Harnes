@@ -58,27 +58,37 @@ class CommitSupersessionTests(unittest.TestCase):
         record = self.record()
         with patch.object(ledger, "delivery_remote_fingerprint", return_value=REMOTE), \
              patch.object(ledger, "protected_delivery_base", return_value=BASE), \
-             patch.object(ledger, "is_ancestor", return_value=True):
+             patch.object(ledger, "is_ancestor", side_effect=lambda a, b: a == REPLACEMENT and b == BASE), \
+             patch.object(ledger, "find_pm_review", return_value=("supersede-reply", "", "APPROVE")) as review:
             reply, why = ledger.check_supersession(item, TIP, TIP, "Fitness_App", BASE, record)
         self.assertIsNone(reply)
         self.assertIn("older recorded candidate", why)
+        review.assert_not_called()
 
     def test_rejects_mismatched_head_base_remote_or_unprotected_replacement(self):
         item = TASK
+        unbound = "supersession is not bound to this protected delivery"
+        unprotected = "supersession requires an older recorded candidate and a protected replacement"
         cases = [
-            self.record(head="f" * 40),
-            self.record(base="f" * 40),
-            self.record(replacement="not-a-sha"),
-            self.record(remote="f" * 64),
-            self.record(request_id="bad"),
+            (self.record(head="f" * 40), unbound),
+            (self.record(base="f" * 40), unbound),
+            (self.record(replacement="not-a-sha"), unprotected),
+            # a recorded, well-formed commit that is not an ancestor of the protected base
+            (self.record(replacement=TIP), unprotected),
+            (self.record(remote="f" * 64), unbound),
+            (self.record(request_id="bad"), "supersession has no valid request ID"),
         ]
-        for record in cases:
+        for record, refusal in cases:
             with self.subTest(record=record):
                 with patch.object(ledger, "delivery_remote_fingerprint", return_value=REMOTE), \
                      patch.object(ledger, "protected_delivery_base", return_value=BASE), \
-                     patch.object(ledger, "is_ancestor", side_effect=lambda a, b: a == REPLACEMENT and b == BASE):
-                    reply, _ = ledger.check_supersession(item, OLD, TIP, "Fitness_App", BASE, record)
+                     patch.object(ledger, "is_ancestor", side_effect=lambda a, b: a == REPLACEMENT and b == BASE), \
+                     patch.object(ledger, "find_pm_review",
+                                  return_value=("supersede-reply", "", "APPROVE")) as review:
+                    reply, why = ledger.check_supersession(item, OLD, TIP, "Fitness_App", BASE, record)
                 self.assertIsNone(reply)
+                self.assertEqual(refusal, why)
+                review.assert_not_called()
 
     def test_rejects_revoked_or_reused_supersession_request(self):
         item = {"id": "FUX-36", "commits": [OLD, REPLACEMENT, TIP], "commit_reviews": {

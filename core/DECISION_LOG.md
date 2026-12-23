@@ -1268,3 +1268,5 @@ HK-D02.1: the merge commit aef745c left the status report and document copies fr
 HK-D02.1: the lessons entry missing from aabb016 is added in a following commit instead of rewriting history.
 
 HK-D02.1: GPT-PM request e0516b5b-c9c0-461b-95e5-841b32a017fb returned APPROVE for the commit range 3315c96..d8f9519 (0 blocker, 0 major, 2 non-blocking minor: placeholder tasks can reopen a closed sprint, and the older HK-D01 log sentence about reopening is superseded by its own round 2 entry). Request bd280e77-06bf-45e5-a9f1-167d2c6b0574 returned no verdict because it named no sprint. This is not a full-sprint approval; nothing is pushed.
+
+HK-D02.1: the two supersession tests named in B92 now assert their own refusal and that the review lookup is not called; the test agent removed each guard in a temporary copy and saw a failure (5 passed on the real source). The question whether to review and publish HK-D02 was auto-answered with its recommended option while the operator was silent; push and merge still rest only on the standing rule that requires a real GPT-PM APPROVE for the exact head.
