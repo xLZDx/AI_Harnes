@@ -878,3 +878,5 @@ HK-PUSHURL | SHORTCOMING | The first copy of the approval verifier refused only 
 HK-PUSHURL | SHORTCOMING | Installed hooks were copied into the source on the assumption that newer and already installed meant correct; review found four MAJOR defects in the copied code. Layer: author. Rule: a port is reviewed and tested as new code, with a negative case for every destructive or approval path.
 
 HK-PUSHURL | SHORTCOMING | The first fixes for F01, F03 and F04 handled only the reviewer's examples and a second review found the neighbouring forms. Layer: author. Rule: fix a deny-pattern finding as a class (any prefix, any position, file versus directory, before and after the last check) and test the class.
+
+HK-PUSHURL | SHORTCOMING | Replacing a tool's removal with own deletion lost its handling of read-only entries and left worktrees half removed. Layer: author. Rule: when replacing a destructive tool call, list what it handled and test each, and check every blocker before the first deletion.

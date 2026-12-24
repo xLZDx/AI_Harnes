@@ -6,6 +6,8 @@ The push gate is the source rules_gate, driven through the S46 fixture.
 """
 import importlib.util
 import json
+import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -65,6 +67,18 @@ if mode:
             os.mkdir(old[0])
         return res
     m.git = racing
+if mode.startswith("after-check:"):
+    rel = mode.split(":", 1)[1]
+    real_check = m.worktree_check
+    def checked(folder):
+        res = real_check(folder)
+        if res[0] and os.path.basename(folder).startswith("removing-"):
+            f = os.path.join(folder, *rel.split("/"))
+            os.makedirs(os.path.dirname(f), exist_ok=True)
+            with open(f, "w", encoding="utf-8") as fh:
+                fh.write("written after the check\n")
+        return res
+    m.worktree_check = checked
 sys.argv = [src, *sys.argv[6:]]
 m.main()
 """
@@ -101,10 +115,12 @@ with m.locked():
 class Box:
     """A main repository with one registered, clean, merged worktree directly under a temporary scratch root."""
 
-    def __init__(self, name, harness=False):
+    def __init__(self, name, harness=False, tracked=()):
         self.main = h.mk_repo(name + "_main")
         h.commit(self.main, ".gitignore", "*.db\n.env*\nnode_modules/\n__pycache__/\n", "ignore rules")
         h.commit(self.main, "sub/deeper/keep.py", "x = 1\n", "nested folder")
+        for rel in tracked:
+            h.commit(self.main, rel, "tracked\n", "tracked file")
         (self.main / ".git" / "info" / "exclude").write_text(".harness/\nprivate.cfg\nnode_modules\n.dart_tool\n", encoding="utf-8")
         self.root = h.fresh(name + "_root").resolve()
         self.wt = self.root / "wt"
@@ -200,7 +216,7 @@ def _leftovers(box):
     return sorted(p.name for p in box.root.iterdir() if p.name.startswith("removing-"))
 
 
-def test_f01b_file_appearing_after_the_last_inspection_is_preserved_in_place():
+def test_f01b_file_written_before_the_move_refuses_and_is_preserved_in_place():
     box = Box("s48_f01b_late")
     rc, res = box.clean(mode="before-move")
     assert (rc, res["status"]) == (1, "refused") and "late.db" in res["reason"], res
@@ -238,6 +254,140 @@ def test_f01b_when_the_old_path_is_taken_the_folder_is_kept_and_named():
     aside = Path(res["left"])
     assert aside.parent == box.root and aside.name.startswith("removing-"), res
     assert (aside / "late.db").is_file() and (aside / "sub" / "deeper" / "keep.py").is_file()
+
+
+# ---- F01: changes made after the last check of the moved folder -----------------------------------------------------
+
+def _written_after_check_survives(rel):
+    box = Box("s48_after")
+    box.put("node_modules/p/index.js")
+    rc, res = box.clean(mode="after-check:" + rel)
+    assert rc != 0 and res["status"] in ("refused", "partial"), res
+    where = Path(res["left"]) if "left" in res else box.wt
+    assert (where / rel).read_text(encoding="utf-8") == "written after the check\n", res
+    assert (where / ".git").is_file(), res
+
+
+def test_f01c_ignored_file_written_after_the_check_survives():
+    _written_after_check_survives("late.db")
+
+
+def test_f01c_untracked_file_written_after_the_check_survives():
+    _written_after_check_survives("new.txt")
+
+
+def test_f01c_file_in_a_new_folder_written_after_the_check_survives():
+    _written_after_check_survives("fresh/dir/late.txt")
+
+
+def test_f01c_new_file_in_node_modules_written_after_the_check_survives():
+    _written_after_check_survives("node_modules/p/late.js")
+
+
+def test_f01c_tracked_file_modified_after_the_check_keeps_its_new_content():
+    _written_after_check_survives("sub/deeper/keep.py")
+
+
+def test_f01c_full_removal_of_nested_non_ascii_and_regenerable_content():
+    box = Box("s48_full", tracked=("a/b/c/d/leaf.txt", "a/b/donn\u00e9es-\u0444\u0430\u0439\u043b.txt"))
+    for rel in ("__pycache__/m.cpython-314.pyc", "a/b/__pycache__/n.pyc", "node_modules/p/lib/index.js",
+                "a/node_modules/\u00fc.js"):
+        box.put(rel)
+    assert (box.wt / "a" / "b" / "donn\u00e9es-\u0444\u0430\u0439\u043b.txt").is_file()
+    rc, res = box.clean()
+    assert (rc, res["status"]) == (0, "removed"), res
+    assert not box.wt.exists() and list(box.root.iterdir()) == [], list(box.root.iterdir())
+    listing = h.git(box.main, "worktree", "list", "--porcelain").out
+    assert listing.count("worktree ") == 1 and box.registration() is None, listing
+
+
+def test_f01c_junction_in_node_modules_leaves_the_outside_folder_untouched():
+    box = Box("s48_junction")
+    outside = h.fresh("s48_outside")
+    (outside / "sub").mkdir()
+    files = [outside / "a.txt", outside / "sub" / "b.db"]
+    for f in files:
+        f.write_text("outside\n", encoding="utf-8")
+    box.put("node_modules/p/index.js")
+    link = box.wt / "node_modules" / "linked"
+    r = h.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], box.wt)
+    assert r.rc == 0 and (link / "a.txt").is_file(), r.all
+    rc, res = box.clean()
+    assert all(f.is_file() and f.read_text(encoding="utf-8") == "outside\n" for f in files), res
+    assert (rc, res["status"]) == (0, "removed") and not box.wt.exists(), res
+
+
+# ---- F01: entries that cannot be unlinked are found before anything is deleted ---------------------------------------
+
+def _snapshot(box):
+    files = {p.relative_to(box.wt).as_posix(): p.read_bytes() for p in box.wt.rglob("*") if p.is_file()}
+    status = h.git(box.wt, "status", "--porcelain", "--ignored", "--untracked-files=all")
+    assert status.rc == 0, status.all
+    return files, status.out
+
+
+def _refused_with_nothing_removed(box):
+    before = _snapshot(box)
+    rc, res = box.clean()
+    assert (rc, res["status"]) == (1, "refused") and "nothing removed" in res["reason"], res
+    assert _snapshot(box) == before, res
+    assert box.registration() and "\nlocked" not in box.registration() and not _leftovers(box), res
+
+
+def _read_only_refuses_then_is_removed(rel, ignored):
+    box = Box("s48_ro")
+    box.put("node_modules/p/index.js")
+    if ignored:
+        box.put(rel)
+    os.chmod(box.wt / rel, stat.S_IREAD)
+    _refused_with_nothing_removed(box)
+    assert not (box.wt / rel).stat().st_mode & stat.S_IWRITE, "cleanup must not change attributes"
+    os.chmod(box.wt / rel, stat.S_IREAD | stat.S_IWRITE)
+    rc, res = box.clean()
+    assert (rc, res["status"]) == (0, "removed"), res
+    assert not box.wt.exists() and box.registration() is None and not _leftovers(box)
+
+
+def test_f01d_read_only_tracked_file_refuses_before_any_deletion():
+    _read_only_refuses_then_is_removed("sub/deeper/keep.py", ignored=False)
+
+
+def test_f01d_read_only_file_in_node_modules_refuses_before_any_deletion():
+    _read_only_refuses_then_is_removed("node_modules/p/ro.js", ignored=True)
+
+
+def test_f01d_nested_repository_in_node_modules_refuses_before_any_deletion():
+    box = Box("s48_nested")
+    box.put("node_modules/dep/index.js")
+    box.put("node_modules/p/index.js")
+    r = h.git(box.wt / "node_modules" / "dep", "init", "-q")
+    assert r.rc == 0, r.all
+    _refused_with_nothing_removed(box)
+
+
+def test_f01d_read_only_folder_refuses_before_any_deletion():
+    box = Box("s48_rodir")
+    box.put("node_modules/p/index.js")
+    folder = box.wt / "sub" / "deeper"
+    os.chmod(folder, stat.S_IREAD)
+    _refused_with_nothing_removed(box)
+    assert not folder.stat().st_mode & stat.S_IWRITE, "cleanup must not change attributes"
+    os.chmod(folder, stat.S_IREAD | stat.S_IWRITE)
+    rc, res = box.clean()
+    assert (rc, res["status"]) == (0, "removed"), res
+    assert not box.wt.exists() and box.registration() is None and not _leftovers(box)
+
+
+def test_f01d_read_only_top_folder_refuses_before_any_deletion():
+    box = Box("s48_rootro")
+    box.put("node_modules/p/index.js")
+    os.chmod(box.wt, stat.S_IREAD)
+    _refused_with_nothing_removed(box)
+    assert not box.wt.stat().st_mode & stat.S_IWRITE, "cleanup must not change attributes"
+    os.chmod(box.wt, stat.S_IREAD | stat.S_IWRITE)
+    rc, res = box.clean()
+    assert (rc, res["status"]) == (0, "removed"), res
+    assert not box.wt.exists() and box.registration() is None and not _leftovers(box)
 
 
 # ---- F02: ledger write lock -----------------------------------------------------------------------------------------

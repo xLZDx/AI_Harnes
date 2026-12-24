@@ -13,8 +13,9 @@ Checks, all fail closed:
      the root, not a reparse point, and its physical path equals its lexical path.
   2. Git worktree: `.git` must be a FILE and the folder must be listed by the main repository's `git worktree list`
      (a standalone repository is refused); status must be empty including all untracked files; HEAD must be merged
-     into the default branch. Removal is done by `git worktree remove` WITHOUT --force, so git itself re-checks
-     cleanliness at the moment of removal. Git runs with every GIT_* environment variable removed.
+     into the default branch. No ignored file outside a regenerable cache directory may exist. Removal unlinks only
+     the files listed and re-checked beforehand and drops directories with rmdir, so a file created meanwhile stays.
+     Git runs with every GIT_* environment variable removed.
 Ownership and release come from trusted data, never from arguments alone: a worktree needs a readable Harness
 ledger (when the repository has .harness/) with its branch's sprint closed or creation by the calling session
 (worktree-policy ledger, CLAUDE_CODE_SESSION_ID), and no open sprint or unfinished task naming it; a detached HEAD is
@@ -75,7 +76,7 @@ def is_link(p: str) -> bool:
 def git(args: list[str], cwd: str) -> tuple[int, str]:
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     try:
-        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=120, env=env)
+        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, encoding="utf-8", errors="surrogateescape", timeout=120, env=env)
         return r.returncode, r.stdout.strip()
     except Exception as exc:  # noqa: BLE001
         return 1, type(exc).__name__
@@ -232,6 +233,87 @@ def reserve_ledger(main_repo: str):
     return lock
 
 
+def fingerprint(path: str):
+    st = lstat_or_none(path)
+    return None if st is None else (st.st_size, st.st_mtime_ns, st.st_mode)
+
+
+def manifest(folder: str) -> dict | None:
+    """Every file cleanup may delete, with its state now: tracked files and ignored files inside regenerable
+    directories. None when git cannot list them."""
+    code, tracked = git(["ls-files", "-z"], folder)
+    code2, status = git(["status", "--porcelain", "-z", "--ignored", "--untracked-files=all"], folder)
+    if code != 0 or code2 != 0:
+        return None
+    names = [n for n in tracked.split("\0") if n]
+    names += [e[3:] for e in status.split("\0")
+              if e.startswith("!! ") and REGENERABLE_DIRS & set(e[3:].split("/")[:-1])]
+    return {n: fingerprint(os.path.join(folder, n)) for n in names}
+
+
+def undeletable(folder: str, files: dict) -> str | None:
+    """Something removal cannot take away: a read-only file or folder (attributes are never changed) or a nested
+    repository git lists as a directory. Found before the first deletion, so nothing is left half removed."""
+    for name, seen in files.items():
+        if name.endswith("/") or (seen is not None and stat.S_ISREG(seen[2]) and not seen[2] & stat.S_IWRITE):
+            return name[:120]
+    if not os.stat(folder).st_mode & stat.S_IWRITE:
+        return "the worktree folder itself"
+    pending = [folder]
+    while pending:
+        try:
+            entries = [e.path for e in os.scandir(pending.pop())]
+        except OSError:
+            return "a folder that cannot be listed"
+        for path in entries:
+            if is_link(path) or not os.path.isdir(path):
+                continue
+            if not os.stat(path).st_mode & stat.S_IWRITE:
+                return os.path.relpath(path, folder)[:120]
+            pending.append(path)
+    return None
+
+
+def remove_empty_dirs(folder: str) -> None:
+    """rmdir bottom-up: it never removes a directory that still holds something, and a link or junction is removed
+    as a link without entering it."""
+    try:
+        entries = [e.path for e in os.scandir(folder)]
+    except OSError:
+        return
+    for path in entries:
+        linked = is_link(path)
+        if not linked and os.path.isdir(path):
+            remove_empty_dirs(path)
+        if linked or os.path.isdir(path):
+            try:
+                os.rmdir(path)
+            except OSError:
+                pass
+
+
+def delete_inspected(folder: str, files: dict) -> list[str]:
+    """Unlink each listed file that is still what it was and is not reached through a link, then the empty
+    directories. Returns what is left besides the `.git` file; anything that appeared later is in it."""
+    real_root = os.path.normcase(os.path.realpath(folder))
+    for name, seen in files.items():
+        path = os.path.join(folder, name)
+        parent = os.path.relpath(os.path.dirname(path), folder)
+        if os.path.normcase(os.path.realpath(os.path.dirname(path))) != os.path.normcase(
+                os.path.normpath(os.path.join(real_root, parent))):
+            continue  # reached through a link or junction: the real file lives elsewhere
+        if seen is not None and fingerprint(path) == seen:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass  # reported below as left behind
+    remove_empty_dirs(folder)
+    try:
+        return sorted(e.name for e in os.scandir(folder) if e.name != ".git")
+    except OSError:
+        return ["<unreadable>"]
+
+
 def restore(aside: str, target: str, main_repo: str, raw: str, reason: str) -> None:
     """Put a worktree that must be kept back where it was; report where it is when that is not possible."""
     if not os.path.exists(target) and git(["worktree", "move", aside, target], main_repo)[0] == 0:
@@ -326,19 +408,30 @@ def main() -> None:
         git(["worktree", "unlock", target], main_repo)
         if not (ok2 and rel2):
             out("refused", 1, path=raw, reason=f"changed while reserved: {rel_why2}")
-        # A file may appear after that check, and `worktree remove` deletes ignored files. Under a random name no
-        # writer of the old path can reach the folder, so the next check is the last word on what gets deleted.
+        # `git worktree remove` deletes whatever is in the folder, including an ignored file created a moment ago,
+        # so it never runs on a folder with content. Only the files listed here are unlinked; directories go with
+        # rmdir. The list is taken before the last check, so a later change is either seen there or keeps the file.
         aside = os.path.join(root, f"removing-{uuid.uuid4().hex}")
         if git(["worktree", "move", target, aside], main_repo)[0] != 0:
             out("refused", 1, path=raw, reason="cannot move the worktree aside (in use or locked)")
+        files = manifest(aside)
         ok3, why3, _ = worktree_check(aside)
-        if not ok3:
+        if files is None or not ok3:
             restore(aside, target, main_repo, raw, f"changed before removal: {why3}")
-        code, _ = git(["worktree", "remove", aside], main_repo)  # no --force: git re-checks cleanliness now
-        if code != 0:
-            restore(aside, target, main_repo, raw, "git worktree remove refused (changed since the check or locked)")
-        if os.path.exists(aside):
-            out("partial", 2, path=raw, left=aside, reason="git removed the registration but files remain")
+        stuck = undeletable(aside, files)
+        if stuck:
+            restore(aside, target, main_repo, raw, f"read-only file or nested repository, nothing removed: {stuck}")
+        left = delete_inspected(aside, files)
+        if left:
+            restore(aside, target, main_repo, raw, "content appeared, changed or could not be deleted and is kept "
+                    f"({', '.join(left)[:200]}); files already removed are committed on the branch")
+        try:
+            os.unlink(os.path.join(aside, ".git"))
+            os.rmdir(aside)
+        except OSError:
+            out("partial", 2, path=raw, left=aside, reason="the emptied folder could not be removed")
+        if git(["worktree", "remove", aside], main_repo)[0] != 0:  # the folder is gone: drops its registration
+            out("partial", 2, path=raw, reason="folder removed but its worktree registration remains")
         out("removed", 0, path=raw, reason=why)
 
     # Safe fallback (GPT-PM round 5, 2026-12-11): no exact ownership registry exists for folders that are not git
