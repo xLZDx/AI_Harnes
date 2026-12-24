@@ -898,3 +898,5 @@ HK-PUSHURL | SHORTCOMING | The first copy of the approval verifier refused only 
 HK-D02.1 | SHORTCOMING | The ported push gate changed the accepted push form and the blocked-marker rule without updating the older gate tests, which only the joined tree showed. Layer: the porting branch ran its own tests only. Rule: a change of an accepted command form runs every test file of that gate before the commit.
 
 HK-D02.1 | SUCCESS | The report rebuild after the second branch merge was done as a planned step in its own commit.
+
+HK-D02.1 | SUCCESS | The set-aside test updates waited in git stash until the operator confirmed them, then all 70 tests of the three files passed. Why it worked: the edits stayed separate from the merge commits, so the confirmation covered exactly the reviewed diff.

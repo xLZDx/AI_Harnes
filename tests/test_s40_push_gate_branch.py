@@ -78,26 +78,35 @@ def outgoing_ledger_problems(repo, sprints):
         "sprints": sprints,
         "events": [],
     }), encoding="utf-8", newline="\n")
-    messages_path = repo / "pm-messages.jsonl"
+    # Temporary PM Bridge root (registry and message log), never the real one.
+    pm = hv2.fresh(repo.name + "-pm")
+    (pm / "config").mkdir()
+    (pm / "state").mkdir()
+    common = g(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    (pm / "config" / "projects.json").write_text(json.dumps(
+        {"projects": [{"projectId": project, "repoRoots": [str(Path(common).parent)]}]}), encoding="utf-8")
+    url = g(repo, "remote", "get-url", "origin")
+    target = g(repo, "ls-remote", url, "refs/heads/main").split()[0]
+    base = g(repo, "merge-base", head, target)
+    sprint_id = next(s["id"] for s in sprints if s["branch"] == "feat/mine")
+    messages_path = pm / "state" / "messages.jsonl"
     records = [
         {"direction": "outbound", "reviewRequestId": request_id, "project": project,
-         "text": f"Review exact HEAD {head}"},
+         "text": f"HEAD: {head}\nHARNESS_REVIEW_SCOPE: SPRINT {sprint_id}\nBASE: {base}\nTARGET: {target}"},
         {"direction": "inbound", "reviewRequestId": request_id, "project": project,
          "correlated": True, "replyId": reply_id, "text": f"APPROVE\nHEAD: {head}"},
     ]
     messages_path.write_text("".join(json.dumps(record) + "\n" for record in records),
                              encoding="utf-8", newline="\n")
-    previous_messages = os.environ.get("HARNESS_PM_BRIDGE_MESSAGES")
-    os.environ["HARNESS_PM_BRIDGE_MESSAGES"] = str(messages_path)
+    previous = {k: os.environ.pop(k, None) for k in ("HARNESS_PM_BRIDGE_ROOT", "HARNESS_LEDGER")}
+    os.environ["HARNESS_PM_BRIDGE_ROOT"] = str(pm)
     try:
         rg = load("rules_gate_outgoing_mod", HOOKS / "rules_gate.py")
-        problems = rg.push_problems(
-            str(repo), args=("origin", "feat/mine:refs/heads/feat/mine"))
+        problems = rg.push_problems(str(repo), args=(
+            "--no-follow-tags", "--recurse-submodules=no", url, f"{head}:refs/heads/feat/mine"))
     finally:
-        if previous_messages is None:
-            os.environ.pop("HARNESS_PM_BRIDGE_MESSAGES", None)
-        else:
-            os.environ["HARNESS_PM_BRIDGE_MESSAGES"] = previous_messages
+        os.environ.pop("HARNESS_PM_BRIDGE_ROOT", None)
+        os.environ.update({k: v for k, v in previous.items() if v is not None})
     assert problems is not None, "outgoing push path unexpectedly found no harness ledger"
     return problems
 
@@ -105,7 +114,11 @@ def outgoing_ledger_problems(repo, sprints):
 def setup_outgoing_repo(name):
     repo = mk_repo(name)
     g(repo, "checkout", "-q", "-b", "feat/mine")
-    g(repo, "remote", "add", "origin", "https://example.invalid/s40-fixture.git")
+    remote = hv2.fresh(name + "-remote")
+    g(remote, "init", "-q", "--bare", "-b", "main")
+    url = remote.resolve().as_uri()
+    g(repo, "remote", "add", "origin", url)
+    g(repo, "push", "-q", "origin", "main")
     return repo
 
 
@@ -185,7 +198,8 @@ def test_symbolic_ref_error_refuses_instead_of_falling_back():
     finally:
         agentio.run_git = run_git
 
-    assert any("branch" in problem.lower() for problem in problems), problems
+    assert any("cannot determine checked-out branch" in problem and "simulated Git failure" in problem
+               for problem in problems), problems
 
 
 def test_symbolic_ref_malformed_result_refuses_instead_of_falling_back():
@@ -279,7 +293,7 @@ def test_selected_sprint_with_non_list_tasks_fails_closed():
 
     problems = ledger_problems(repo, sprints, approval)
 
-    assert any("task" in problem.lower() for problem in problems), problems
+    assert any("sprint MINE has invalid tasks: expected a list" in p for p in problems), problems
 
 
 def test_selected_sprint_without_tasks_key_fails_closed():
@@ -291,7 +305,7 @@ def test_selected_sprint_without_tasks_key_fails_closed():
 
     problems = ledger_problems(repo, [selected], approval)
 
-    assert any("task" in problem.lower() for problem in problems), problems
+    assert any("sprint MINE has invalid tasks: expected a list" in p for p in problems), problems
 
 
 def test_selected_sprint_with_scalar_task_fails_closed():
@@ -302,7 +316,7 @@ def test_selected_sprint_with_scalar_task_fails_closed():
 
     problems = ledger_problems(repo, sprints, approval)
 
-    assert any("task" in problem.lower() for problem in problems), problems
+    assert any("expected each task to be an object" in p for p in problems), problems
 
 
 def test_empty_branch_never_matches_empty_branch_name():
@@ -374,11 +388,11 @@ def test_malformed_block_marker_is_rejected_by_current_and_outgoing_paths():
     approval = {"head": g(current_repo, "rev-parse", "HEAD"),
                 "request_id": "11111111-2222-4333-8444-555555555555"}
     current_problems = ledger_problems(current_repo, sprints, approval)
-    assert current_problems and any("MINE.1" in problem for problem in current_problems), current_problems
+    assert any("invalid blocked marker for task MINE.1" in p for p in current_problems), current_problems
 
     outgoing_repo = setup_outgoing_repo("s40v")
     outgoing_problems = outgoing_ledger_problems(outgoing_repo, sprints)
-    assert outgoing_problems and any("MINE.1" in problem for problem in outgoing_problems), outgoing_problems
+    assert any("invalid blocked marker for task MINE.1" in p for p in outgoing_problems), outgoing_problems
 
 
 def test_missing_task_collection_is_rejected_by_current_and_outgoing_paths():
@@ -390,11 +404,11 @@ def test_missing_task_collection_is_rejected_by_current_and_outgoing_paths():
     approval = {"head": g(current_repo, "rev-parse", "HEAD"),
                 "request_id": "11111111-2222-4333-8444-555555555555"}
     current_problems = ledger_problems(current_repo, [selected], approval)
-    assert current_problems, current_problems
+    assert any("sprint MINE has invalid tasks: expected a list" in p for p in current_problems), current_problems
 
     outgoing_repo = setup_outgoing_repo("s40x")
     outgoing_problems = outgoing_ledger_problems(outgoing_repo, [selected])
-    assert outgoing_problems, outgoing_problems
+    assert any("sprint MINE has invalid tasks: expected a list" in p for p in outgoing_problems), outgoing_problems
 
 
 def test_ordinary_open_task_is_rejected_by_current_and_outgoing_paths():
@@ -405,11 +419,11 @@ def test_ordinary_open_task_is_rejected_by_current_and_outgoing_paths():
     approval = {"head": g(current_repo, "rev-parse", "HEAD"),
                 "request_id": "11111111-2222-4333-8444-555555555555"}
     current_problems = ledger_problems(current_repo, sprints, approval)
-    assert current_problems and any("MINE.1" in problem for problem in current_problems), current_problems
+    assert any("neither verified/done" in p and "MINE.1 (implemented)" in p for p in current_problems), current_problems
 
     outgoing_repo = setup_outgoing_repo("s40z")
     outgoing_problems = outgoing_ledger_problems(outgoing_repo, sprints)
-    assert outgoing_problems and any("MINE.1" in problem for problem in outgoing_problems), outgoing_problems
+    assert any("neither verified/done" in p and "MINE.1 (implemented)" in p for p in outgoing_problems), outgoing_problems
 
 
 def test_string_false_blocked_marker_does_not_skip_open_task():
@@ -422,7 +436,7 @@ def test_string_false_blocked_marker_does_not_skip_open_task():
 
     problems = ledger_problems(repo, sprints, approval)
 
-    assert problems and any("MINE.1" in problem for problem in problems), problems
+    assert any("invalid blocked marker for task MINE.1" in p for p in problems), problems
 
 
 def main():
