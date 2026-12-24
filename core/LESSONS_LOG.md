@@ -886,3 +886,5 @@ HK-PUSHURL | SHORTCOMING | Two GPT-PM reviews ended EXACT_COMMIT_VERIFICATION NO
 HK-D02.1 | SHORTCOMING | Two parallel branches gave the same backlog ids B94-B98 to different items. Layer: no check for duplicate ids across branches. Rule: before adding backlog rows read the ids used on every live branch and worktree.
 
 HK-D02.1 | SHORTCOMING | A merged branch brought tests whose fixtures set a task state by hand, which the other branch's new verify requirement rejects. Layer: each branch was green alone. Rule: after joining two branches run both sides' test files on the joined tree before the commit.
+
+HK-D02.1 | SUCCESS | The report rebuild after the merge was planned as its own step and checked for entries of both branches, following the lesson from aef745c.

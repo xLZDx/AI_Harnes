@@ -1296,3 +1296,5 @@ HK-PUSHURL review 2: GPT-PM request c2f9a6b4-51d8-4a0e-8b73-4e1d2c9f7a55 returne
 HK-D02.1: merged claude/origin-url-push (cd2ec59, HK-PUSHURL) into hk-d02-protected-delivery. Backlog ids were taken twice: the HK-D02 rows B94-B98 are now B104-B108 (B99-B103 are in use by the uncommitted work of the b94-rules-gate session); earlier HK-D02 log lines and commit messages that say B94-B98 refer to those rows. The uncommitted work on claude/b94-rules-gate and claude/hooks-align is not part of this merge.
 
 HK-D02.1 merge evidence (named files, after reruns): 109 of 112 passed. 2 failures in test_s44_origin_url_push.py: its fixture marks a task verified without a verify record, which ad69d7e now requires (passes on a probe copy with the record). 1 failure in test_hkd02_delivery_refusals.py::test_two_push_urls_are_refused: the test helper stops at delivery-scope before its own assertion (same on ad69d7e). test_ssh_literal_url_push_is_accepted: NOT_RUN on the merged tree after a load-related first failure.
+
+HK-D02.1: the status report and document copies are rebuilt after merge commit 6b06c7a, because report.py --stage skips during a merge.
