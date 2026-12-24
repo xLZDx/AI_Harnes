@@ -78,26 +78,34 @@ def outgoing_ledger_problems(repo, sprints):
         "sprints": sprints,
         "events": [],
     }), encoding="utf-8", newline="\n")
-    messages_path = repo / "pm-messages.jsonl"
+    url = g(repo, "remote", "get-url", "origin")
+    pm = repo / "pm"
+    (pm / "config").mkdir(parents=True)
+    (pm / "state").mkdir()
+    (pm / "config" / "projects.json").write_text(json.dumps(
+        {"projects": [{"projectId": project, "repoRoots": [str(repo)]}]}), encoding="utf-8")
+    messages_path = pm / "state" / "messages.jsonl"
+    tip = g(repo, "ls-remote", "origin", "refs/heads/main").split()[0]
+    base = g(repo, "merge-base", head, tip)
     records = [
         {"direction": "outbound", "reviewRequestId": request_id, "project": project,
-         "text": f"Review exact HEAD {head}"},
+         "text": f"HARNESS_REVIEW_SCOPE: SPRINT MINE\nHEAD: {head}\nBASE: {base}\nTARGET: {tip}\n"},
         {"direction": "inbound", "reviewRequestId": request_id, "project": project,
          "correlated": True, "replyId": reply_id, "text": f"APPROVE\nHEAD: {head}"},
     ]
     messages_path.write_text("".join(json.dumps(record) + "\n" for record in records),
                              encoding="utf-8", newline="\n")
-    previous_messages = os.environ.get("HARNESS_PM_BRIDGE_MESSAGES")
-    os.environ["HARNESS_PM_BRIDGE_MESSAGES"] = str(messages_path)
+    previous_messages = os.environ.get("HARNESS_PM_BRIDGE_ROOT")
+    os.environ["HARNESS_PM_BRIDGE_ROOT"] = str(pm)
     try:
         rg = load("rules_gate_outgoing_mod", HOOKS / "rules_gate.py")
         problems = rg.push_problems(
-            str(repo), args=("origin", "feat/mine:refs/heads/feat/mine"))
+            str(repo), args=("--no-follow-tags", "--recurse-submodules=no", url, f"{head}:refs/heads/feat/mine"))
     finally:
         if previous_messages is None:
-            os.environ.pop("HARNESS_PM_BRIDGE_MESSAGES", None)
+            os.environ.pop("HARNESS_PM_BRIDGE_ROOT", None)
         else:
-            os.environ["HARNESS_PM_BRIDGE_MESSAGES"] = previous_messages
+            os.environ["HARNESS_PM_BRIDGE_ROOT"] = previous_messages
     assert problems is not None, "outgoing push path unexpectedly found no harness ledger"
     return problems
 
@@ -105,7 +113,10 @@ def outgoing_ledger_problems(repo, sprints):
 def setup_outgoing_repo(name):
     repo = mk_repo(name)
     g(repo, "checkout", "-q", "-b", "feat/mine")
-    g(repo, "remote", "add", "origin", "https://example.invalid/s40-fixture.git")
+    bare = hv2.fresh(name + "_origin")
+    g(bare, "init", "-q", "--bare", "--initial-branch=main")
+    g(repo, "remote", "add", "origin", bare.as_uri())
+    g(repo, "push", "-q", bare.as_uri(), "main:refs/heads/main")
     return repo
 
 
