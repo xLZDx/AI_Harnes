@@ -914,4 +914,6 @@ HK-D02.1 | SHORTCOMING | Two parallel branches numbered new backlog rows from th
 HK-D02.1 | FAILURE | I reported the removal of the Antigravity model block as unauthorized and started restoring it; the decision log held the operator&#x27;s request. My search used words that did not occur in the entry and I did not read the commit&#x27;s own log additions. Layer: author; caught by the implementation agent before any commit. Rule: before calling a removal unauthorized, read the decision and lessons additions of the commit that removed it.
 
 HK-D02.1 | SHORTCOMING | Under load the 8 s budget of agent_visibility can leave snapshot_ok=false, so a real tester run is silently not evidence, and two refusal tests expect the same message and can pass without testing staleness. Layer: test run on a loaded machine. Rule: a refusal test for stale evidence first asserts that the evidence was valid (snapshot_ok true).
+
+HK-D02.1 | SUCCESS | Rerunning only the four failed tests one at a time separated load failures from merge regressions without another full run of the 27 minute file. Why it worked: the failures named the evidence path, and the rerun also read snapshot_ok.
 </pre></main></body></html>
