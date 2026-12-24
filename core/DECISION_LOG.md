@@ -1306,3 +1306,5 @@ HK-PUSHURL cleanup decision: the question how to finish scratch_cleanup.py after
 HK-PUSHURL quarantine tests (functional-test-reviewer): test_s48 17/0 and test_s47 ac6 2/0.
 
 HK-PUSHURL review 7: GPT-PM request 90e4ad12-cf8b-4d4c-846e-ae57bc617817 returned APPROVE for head ddda55f43089cb68e938597d3c6aff67081045d5 (0 blocker, 0 major, 3 minor = B105-B107). Commit approval of the source only: not a delivery approval, not an install, and no authority to delete quarantined content. This entry's commit is records only and was not sent for review.
+
+HK-PUSHURL install: nothing was installed. The install question for `_pm_approval.py` and `scratch_cleanup.py` was auto-accepted after 10 minutes (question policy ledger, 2026-12-24T03:03:09Z); the task requires the operator's explicit yes, so it was not treated as one.
