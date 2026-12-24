@@ -30,10 +30,10 @@ Fx = s46.Fx
 CLEANUP = h.SRC / "harness" / "hooks" / "scratch_cleanup.py"
 SID = "s48-session"
 
-# argv: cleanup source, temp scratch root, probe output file ("" = no probe), lock-probe source, race mode ("" = none), cleanup args
+# argv: cleanup source, temp scratch root, probe output file ("" = no probe), lock-probe source, cleanup args
 RUNNER = r"""
-import importlib.util, json, os, subprocess, sys
-src, root, probe_out, probe_src, mode = sys.argv[1:6]
+import importlib.util, json, subprocess, sys
+src, root, probe_out, probe_src = sys.argv[1:5]
 spec = importlib.util.spec_from_file_location("scratch_cleanup_s48", src)
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
@@ -41,45 +41,15 @@ m.SCRATCH_ROOT = root
 if probe_out:
     real = m.git
     def wrapped(args, cwd):
-        if args[:2] in (["worktree", "lock"], ["worktree", "unlock"], ["worktree", "move"],
-                        ["worktree", "remove"]):
-            r = subprocess.run([sys.executable, "-I", "-c", probe_src, cwd], capture_output=True, text=True)
+        if args[:2] in (["worktree", "lock"], ["worktree", "unlock"], ["worktree", "move"], ["switch", "--detach"]):
+            r = subprocess.run([sys.executable, "-I", "-c", probe_src, probe_main], capture_output=True, text=True)
             with open(probe_out, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps([args[1], r.stdout.strip()]) + "\n")
+                fh.write(json.dumps([args[0] if args[0] != "worktree" else args[1], r.stdout.strip()]) + "\n")
         return real(args, cwd)
+    import os
+    probe_main = os.getcwd()
     m.git = wrapped
-def late(folder):
-    os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(folder, "late.db"), "w", encoding="utf-8") as fh:
-        fh.write("late\n")
-if mode:
-    inner, old = m.git, []
-    def racing(args, cwd):
-        if args[:2] == ["worktree", "unlock"]:
-            old.append(args[2])
-        if args[:2] == ["worktree", "remove"] and mode == "old-path":
-            late(old[0])
-        res = inner(args, cwd)
-        if args[:2] == ["worktree", "unlock"] and mode == "before-move":
-            late(args[2])
-        if args[:2] == ["worktree", "move"] and mode == "no-way-back" and args[2] == old[0]:
-            late(args[3])
-            os.mkdir(old[0])
-        return res
-    m.git = racing
-if mode.startswith("after-check:"):
-    rel = mode.split(":", 1)[1]
-    real_check = m.worktree_check
-    def checked(folder):
-        res = real_check(folder)
-        if res[0] and os.path.basename(folder).startswith("removing-"):
-            f = os.path.join(folder, *rel.split("/"))
-            os.makedirs(os.path.dirname(f), exist_ok=True)
-            with open(f, "w", encoding="utf-8") as fh:
-                fh.write("written after the check\n")
-        return res
-    m.worktree_check = checked
-sys.argv = [src, *sys.argv[6:]]
+sys.argv = [src, *sys.argv[5:]]
 m.main()
 """
 
@@ -115,13 +85,13 @@ with m.locked():
 class Box:
     """A main repository with one registered, clean, merged worktree directly under a temporary scratch root."""
 
-    def __init__(self, name, harness=False, tracked=()):
+    def __init__(self, name, harness=False, tracked=(), sprint=None):
         self.main = h.mk_repo(name + "_main")
         h.commit(self.main, ".gitignore", "*.db\n.env*\nnode_modules/\n__pycache__/\n", "ignore rules")
         h.commit(self.main, "sub/deeper/keep.py", "x = 1\n", "nested folder")
         for rel in tracked:
             h.commit(self.main, rel, "tracked\n", "tracked file")
-        (self.main / ".git" / "info" / "exclude").write_text(".harness/\nprivate.cfg\nnode_modules\n.dart_tool\n", encoding="utf-8")
+        (self.main / ".git" / "info" / "exclude").write_text(".harness/\nprivate.cfg\n", encoding="utf-8")
         self.root = h.fresh(name + "_root").resolve()
         self.wt = self.root / "wt"
         r = h.git(self.main, "worktree", "add", "-q", "-b", "scratch/x", str(self.wt))
@@ -134,7 +104,7 @@ class Box:
             (self.main / ".harness").mkdir()
             self.ledger = self.main / ".harness" / "ledger.json"
             self.ledger.write_text(json.dumps({"project": "p", "sprints": [
-                {"id": "S1", "state": "closed", "branch": "scratch/x", "tasks": []}]}), encoding="utf-8")
+                sprint or {"id": "S1", "state": "closed", "branch": "scratch/x", "tasks": []}]}), encoding="utf-8")
 
     def put(self, rel):
         f = self.wt / rel
@@ -142,252 +112,187 @@ class Box:
         f.write_text("precious\n", encoding="utf-8")
         return f
 
-    def clean(self, *extra, probe_out="", mode=""):
-        r = h.run([h.PY, "-I", "-c", RUNNER, str(CLEANUP), str(self.root), str(probe_out), PROBE, mode, *extra,
-                   str(self.wt)], self.main,
-                  {"CLAUDE_CODE_SESSION_ID": SID, "USERPROFILE": str(self.home), "HOME": str(self.home),
+    def clean(self, *extra, probe_out="", path=None, sid=SID):
+        r = h.run([h.PY, "-I", "-c", RUNNER, str(CLEANUP), str(self.root), str(probe_out), PROBE, *extra,
+                   str(path or self.wt)], self.main,
+                  {"CLAUDE_CODE_SESSION_ID": sid, "USERPROFILE": str(self.home), "HOME": str(self.home),
                    "PYTHONDONTWRITEBYTECODE": "1"})
         assert r.out.strip(), r.all
         return r.rc, json.loads(r.out.strip().splitlines()[-1])
 
-    def registration(self):
-        """The porcelain block of the worktree, or None when it is no longer registered."""
+    def registration(self, at=None):
+        """The porcelain block of the worktree at `at`, or None when nothing is registered there."""
         listing = h.git(self.main, "worktree", "list", "--porcelain").out
         for block in listing.split("\n\n"):
-            if block.startswith("worktree ") and Path(block.splitlines()[0][9:]).resolve() == self.wt:
+            if block.startswith("worktree ") and Path(block.splitlines()[0][9:]).resolve() == (at or self.wt):
                 return block
         return None
+
+    def quarantined(self):
+        q = self.root / "_quarantine"
+        return sorted(q.iterdir()) if q.is_dir() else []
 
 
 def probe_lock(main):
     return h.run([h.PY, "-I", "-c", PROBE, str(main)], main).out.strip()
 
 
-# ---- F01: ignored files ---------------------------------------------------------------------------------------------
-
-def test_f01_ignored_file_refuses_and_preserves_the_worktree():
-    bad = []
-    for rel in ("local.db", ".env.local", "private.cfg", "sub/deeper/local.db", "sub/new/private.cfg"):
-        box = Box("s48_f01")
-        kept = box.put(rel)
-        assert h.git(box.wt, "status", "--porcelain", "--untracked-files=all").out == "", rel  # really ignored
-        for extra in (("--dry-run",), ()):
-            rc, res = box.clean(*extra)
-            if not (rc == 1 and res["status"] == "refused" and "ignored file" in res["reason"]
-                    and kept.is_file() and kept.read_text(encoding="utf-8") == "precious\n" and box.registration()):
-                bad.append((rel, extra, rc, res, kept.is_file()))
-                break
-    assert not bad, bad
+def snapshot(folder):
+    """Content and write permission of every file under `folder`."""
+    return {p.relative_to(folder).as_posix(): (p.read_bytes(), bool(p.stat().st_mode & stat.S_IWRITE))
+            for p in folder.rglob("*") if p.is_file()}
 
 
-def test_f01_only_regenerable_ignored_content_does_not_block():
-    box = Box("s48_f01_regen")
-    for rel in ("__pycache__/a.cpython-314.pyc", "sub/deeper/__pycache__/local.db", "node_modules/p/index.js",
-                "sub/node_modules/p/.env",
-                ".dart_tool/cache.db", "sub/.dart_tool/x/local.db"):
+def quarantine(box):
+    """Run the cleanup, require success, return (moved folder, result, snapshot taken before)."""
+    before = snapshot(box.wt)
+    rc, res = box.clean()
+    assert (rc, res["status"]) == (0, "quarantined"), res
+    moved = Path(res["moved_to"])
+    assert moved.parent == box.root / "_quarantine" and moved.name.startswith("wt-"), res
+    assert not box.wt.exists() and box.quarantined() == [moved], res
+    assert box.registration(moved) and box.registration() is None
+    return moved, res, before
+
+
+def refused_unmoved(box, needle, **kw):
+    before = snapshot(box.wt)
+    block = box.registration()
+    rc, res = box.clean(**kw)
+    assert (rc, res["status"]) == (1, "refused") and needle in res["reason"], (needle, res)
+    assert snapshot(box.wt) == before and box.registration() == block and not box.quarantined(), res
+
+
+def listed(rel, ignored):
+    return any(rel == e or (e.endswith("/") and rel.startswith(e)) for e in ignored)
+
+
+# ---- F01: a released worktree is moved, never deleted ---------------------------------------------------------------
+
+IGNORED = ("local.db", ".env.local", "private.cfg", "sub/deeper/local.db", "sub/new/private.cfg",
+           "node_modules/p/index.js", "sub/__pycache__/m.pyc")
+
+
+def test_f01_every_file_is_intact_in_quarantine_and_ignored_files_are_listed():
+    box = Box("s48_q_all", tracked=("a/b/c/leaf.txt", "a/donn\u00e9es.txt"))
+    for rel in IGNORED:
         box.put(rel)
-    rc, res = box.clean()
-    assert (rc, res["status"]) == (0, "removed"), res
-    assert not box.wt.exists() and box.registration() is None
+    moved, res, before = quarantine(box)
+    assert snapshot(moved) == before
+    assert set(IGNORED) <= set(before) and "a/donn\u00e9es.txt" in before
+    missing = [rel for rel in IGNORED if not listed(rel, res["ignored"])]
+    assert not missing, (missing, res["ignored"])
 
 
-def test_f01_one_valuable_file_beside_regenerable_content_still_blocks():
-    box = Box("s48_f01_mixed")
+def test_f01_all_ignored_files_are_listed_beyond_twenty():
+    box = Box("s48_q_many")
+    names = [f"f{i:02}.db" for i in range(25)]
+    for rel in names:
+        box.put(rel)
+    moved, res, before = quarantine(box)
+    assert sorted(res["ignored"]) == names, res["ignored"]
+    assert snapshot(moved) == before
+
+
+def test_f01_read_only_files_and_folders_and_nested_repository_are_kept():
+    box = Box("s48_q_ro")
+    box.put("node_modules/p/ro.js")
+    box.put("node_modules/dep/index.js")
+    assert h.git(box.wt / "node_modules" / "dep", "init", "-q").rc == 0
+    for rel in ("sub/deeper/keep.py", "node_modules/p/ro.js", "sub/deeper", ""):
+        os.chmod(box.wt / rel, stat.S_IREAD)
+    moved, res, before = quarantine(box)
+    assert snapshot(moved) == before
+    assert not before["sub/deeper/keep.py"][1] and not before["node_modules/p/ro.js"][1]
+
+
+def test_f01_junction_target_is_untouched():
+    box = Box("s48_q_junction")
+    outside = h.fresh("s48_outside")
+    (outside / "sub").mkdir()
+    for f in (outside / "a.txt", outside / "sub" / "b.db"):
+        f.write_text("outside\n", encoding="utf-8")
+    kept = snapshot(outside)
     box.put("node_modules/p/index.js")
-    kept = box.put("sub/local.db")
-    rc, res = box.clean()
-    assert (rc, res["status"]) == (1, "refused") and "sub/local.db" in res["reason"], res
-    assert kept.is_file() and (box.wt / "node_modules" / "p" / "index.js").is_file()
+    r = h.run(["cmd", "/c", "mklink", "/J", str(box.wt / "node_modules" / "linked"), str(outside)], box.wt)
+    assert r.rc == 0, r.all
+    moved, res, before = quarantine(box)
+    assert snapshot(outside) == kept
+    assert (moved / "node_modules" / "linked" / "a.txt").read_text(encoding="utf-8") == "outside\n"
 
 
-def test_f01a_ignored_file_named_like_a_regenerable_folder_is_preserved():
-    bad = []
-    for rel in ("node_modules", ".dart_tool", "sub/deeper/node_modules", "sub/.dart_tool"):
-        box = Box("s48_f01a")
-        kept = box.put(rel)
-        assert h.git(box.wt, "status", "--porcelain", "--untracked-files=all").out == "", rel
-        rc, res = box.clean()
-        if not (rc == 1 and "ignored file" in res["reason"] and kept.is_file() and box.registration()):
-            bad.append((rel, rc, res, kept.is_file()))
-    assert not bad, bad
+def test_f01_merged_branch_can_be_deleted_after_quarantine():
+    box = Box("s48_q_branch")
+    assert h.git(box.main, "branch", "-d", "scratch/x").rc != 0  # held by the worktree before
+    moved, res, before = quarantine(box)
+    assert res["branch_released"] is True, res
+    r = h.git(box.main, "branch", "-d", "scratch/x")
+    assert r.rc == 0, r.all
+    assert snapshot(moved) == before
 
 
-def _leftovers(box):
-    return sorted(p.name for p in box.root.iterdir() if p.name.startswith("removing-"))
+def test_f01_dirty_and_unmerged_are_refused_unmoved():
+    box = Box("s48_q_dirty")
+    (box.wt / "sub" / "deeper" / "keep.py").write_text("x = 2\n", encoding="utf-8")
+    refused_unmoved(box, "tracked or untracked changes")
+    box = Box("s48_q_untracked")
+    box.put("new.txt")
+    refused_unmoved(box, "tracked or untracked changes")
+    box = Box("s48_q_unmerged")
+    h.commit(box.wt, "only_here.py", "y = 1\n", "not merged")
+    refused_unmoved(box, "not merged")
 
 
-def test_f01b_file_written_before_the_move_refuses_and_is_preserved_in_place():
-    box = Box("s48_f01b_late")
-    rc, res = box.clean(mode="before-move")
-    assert (rc, res["status"]) == (1, "refused") and "late.db" in res["reason"], res
-    assert (box.wt / "late.db").read_text(encoding="utf-8") == "late\n"
-    assert (box.wt / "sub" / "deeper" / "keep.py").is_file() and box.registration() and not _leftovers(box)
-    assert "\nlocked" not in box.registration()
+def test_f01_unreleased_is_refused_unmoved():
+    refused_unmoved(Box("s48_q_owner"), "not created by this session", sid="someone-else")
+    refused_unmoved(Box("s48_q_open", harness=True, sprint={
+        "id": "S1", "state": "active", "branch": "scratch/x", "tasks": []}), "still open")
+    refused_unmoved(Box("s48_q_task", harness=True, sprint={
+        "id": "S1", "state": "active", "branch": "other", "tasks": [
+            {"id": "T1", "state": "pending", "note": "uses wt"}]}), "still names this folder")
+    box = Box("s48_q_detached")
+    assert h.git(box.wt, "switch", "-q", "--detach").rc == 0
+    refused_unmoved(box, "detached HEAD")
 
 
-def test_f01b_file_written_to_the_old_path_after_the_move_survives():
-    box = Box("s48_f01b_old")
-    rc, res = box.clean(mode="old-path")
-    assert (rc, res["status"]) == (0, "removed"), res
-    assert (box.wt / "late.db").read_text(encoding="utf-8") == "late\n"
-    assert box.registration() is None and not _leftovers(box)
+def test_f01_dry_run_moves_nothing():
+    box = Box("s48_q_dry", harness=True)
+    box.put("local.db")
+    before, block = snapshot(box.wt), box.registration()
+    rc, res = box.clean("--dry-run")
+    assert (rc, res["status"]) == (0, "eligible"), res
+    assert snapshot(box.wt) == before and box.registration() == block
+    assert not (box.root / "_quarantine").exists()
 
 
-def test_f01b_failed_move_refuses_without_deleting():
-    box = Box("s48_f01b_busy")
+def test_f01_failed_move_refuses():
+    box = Box("s48_q_busy")
+    box.put("local.db")
     busy = subprocess.Popen([h.PY, "-I", "-c", "import sys; print('in', flush=True); sys.stdin.readline()"],
                             cwd=str(box.wt), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         assert busy.stdout.readline().strip() == "in"  # a process standing in the folder blocks its rename
-        rc, res = box.clean()
+        refused_unmoved(box, "cannot move")
     finally:
         busy.communicate("\n", timeout=60)
-    assert (rc, res["status"]) == (1, "refused") and "cannot move" in res["reason"], res
-    assert (box.wt / "sub" / "deeper" / "keep.py").is_file() and (box.wt / ".git").is_file()
-    assert box.registration() and not _leftovers(box)
 
 
-def test_f01b_when_the_old_path_is_taken_the_folder_is_kept_and_named():
-    box = Box("s48_f01b_stuck")
-    rc, res = box.clean(mode="no-way-back")
-    assert (rc, res["status"]) == (2, "partial"), res
-    aside = Path(res["left"])
-    assert aside.parent == box.root and aside.name.startswith("removing-"), res
-    assert (aside / "late.db").is_file() and (aside / "sub" / "deeper" / "keep.py").is_file()
+def test_f01_quarantine_and_its_children_cannot_be_passed_back():
+    box = Box("s48_q_back")
+    box.put("local.db")
+    moved, res, before = quarantine(box)
+    for path in (box.root / "_quarantine", moved):
+        for extra in (("--dry-run",), ()):
+            rc, again = box.clean(*extra, path=path)
+            assert (rc, again["status"]) == (1, "refused") and "direct child" in again["reason"], (path, again)
+    assert snapshot(moved) == before and box.quarantined() == [moved]
 
 
-# ---- F01: changes made after the last check of the moved folder -----------------------------------------------------
-
-def _written_after_check_survives(rel):
-    box = Box("s48_after")
-    box.put("node_modules/p/index.js")
-    rc, res = box.clean(mode="after-check:" + rel)
-    assert rc != 0 and res["status"] in ("refused", "partial"), res
-    where = Path(res["left"]) if "left" in res else box.wt
-    assert (where / rel).read_text(encoding="utf-8") == "written after the check\n", res
-    assert (where / ".git").is_file(), res
-
-
-def test_f01c_ignored_file_written_after_the_check_survives():
-    _written_after_check_survives("late.db")
-
-
-def test_f01c_untracked_file_written_after_the_check_survives():
-    _written_after_check_survives("new.txt")
-
-
-def test_f01c_file_in_a_new_folder_written_after_the_check_survives():
-    _written_after_check_survives("fresh/dir/late.txt")
-
-
-def test_f01c_new_file_in_node_modules_written_after_the_check_survives():
-    _written_after_check_survives("node_modules/p/late.js")
-
-
-def test_f01c_tracked_file_modified_after_the_check_keeps_its_new_content():
-    _written_after_check_survives("sub/deeper/keep.py")
-
-
-def test_f01c_full_removal_of_nested_non_ascii_and_regenerable_content():
-    box = Box("s48_full", tracked=("a/b/c/d/leaf.txt", "a/b/donn\u00e9es-\u0444\u0430\u0439\u043b.txt"))
-    for rel in ("__pycache__/m.cpython-314.pyc", "a/b/__pycache__/n.pyc", "node_modules/p/lib/index.js",
-                "a/node_modules/\u00fc.js"):
-        box.put(rel)
-    assert (box.wt / "a" / "b" / "donn\u00e9es-\u0444\u0430\u0439\u043b.txt").is_file()
-    rc, res = box.clean()
-    assert (rc, res["status"]) == (0, "removed"), res
-    assert not box.wt.exists() and list(box.root.iterdir()) == [], list(box.root.iterdir())
-    listing = h.git(box.main, "worktree", "list", "--porcelain").out
-    assert listing.count("worktree ") == 1 and box.registration() is None, listing
-
-
-def test_f01c_junction_in_node_modules_leaves_the_outside_folder_untouched():
-    box = Box("s48_junction")
-    outside = h.fresh("s48_outside")
-    (outside / "sub").mkdir()
-    files = [outside / "a.txt", outside / "sub" / "b.db"]
-    for f in files:
-        f.write_text("outside\n", encoding="utf-8")
-    box.put("node_modules/p/index.js")
-    link = box.wt / "node_modules" / "linked"
-    r = h.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], box.wt)
-    assert r.rc == 0 and (link / "a.txt").is_file(), r.all
-    rc, res = box.clean()
-    assert all(f.is_file() and f.read_text(encoding="utf-8") == "outside\n" for f in files), res
-    assert (rc, res["status"]) == (0, "removed") and not box.wt.exists(), res
-
-
-# ---- F01: entries that cannot be unlinked are found before anything is deleted ---------------------------------------
-
-def _snapshot(box):
-    files = {p.relative_to(box.wt).as_posix(): p.read_bytes() for p in box.wt.rglob("*") if p.is_file()}
-    status = h.git(box.wt, "status", "--porcelain", "--ignored", "--untracked-files=all")
-    assert status.rc == 0, status.all
-    return files, status.out
-
-
-def _refused_with_nothing_removed(box):
-    before = _snapshot(box)
-    rc, res = box.clean()
-    assert (rc, res["status"]) == (1, "refused") and "nothing removed" in res["reason"], res
-    assert _snapshot(box) == before, res
-    assert box.registration() and "\nlocked" not in box.registration() and not _leftovers(box), res
-
-
-def _read_only_refuses_then_is_removed(rel, ignored):
-    box = Box("s48_ro")
-    box.put("node_modules/p/index.js")
-    if ignored:
-        box.put(rel)
-    os.chmod(box.wt / rel, stat.S_IREAD)
-    _refused_with_nothing_removed(box)
-    assert not (box.wt / rel).stat().st_mode & stat.S_IWRITE, "cleanup must not change attributes"
-    os.chmod(box.wt / rel, stat.S_IREAD | stat.S_IWRITE)
-    rc, res = box.clean()
-    assert (rc, res["status"]) == (0, "removed"), res
-    assert not box.wt.exists() and box.registration() is None and not _leftovers(box)
-
-
-def test_f01d_read_only_tracked_file_refuses_before_any_deletion():
-    _read_only_refuses_then_is_removed("sub/deeper/keep.py", ignored=False)
-
-
-def test_f01d_read_only_file_in_node_modules_refuses_before_any_deletion():
-    _read_only_refuses_then_is_removed("node_modules/p/ro.js", ignored=True)
-
-
-def test_f01d_nested_repository_in_node_modules_refuses_before_any_deletion():
-    box = Box("s48_nested")
-    box.put("node_modules/dep/index.js")
-    box.put("node_modules/p/index.js")
-    r = h.git(box.wt / "node_modules" / "dep", "init", "-q")
-    assert r.rc == 0, r.all
-    _refused_with_nothing_removed(box)
-
-
-def test_f01d_read_only_folder_refuses_before_any_deletion():
-    box = Box("s48_rodir")
-    box.put("node_modules/p/index.js")
-    folder = box.wt / "sub" / "deeper"
-    os.chmod(folder, stat.S_IREAD)
-    _refused_with_nothing_removed(box)
-    assert not folder.stat().st_mode & stat.S_IWRITE, "cleanup must not change attributes"
-    os.chmod(folder, stat.S_IREAD | stat.S_IWRITE)
-    rc, res = box.clean()
-    assert (rc, res["status"]) == (0, "removed"), res
-    assert not box.wt.exists() and box.registration() is None and not _leftovers(box)
-
-
-def test_f01d_read_only_top_folder_refuses_before_any_deletion():
-    box = Box("s48_rootro")
-    box.put("node_modules/p/index.js")
-    os.chmod(box.wt, stat.S_IREAD)
-    _refused_with_nothing_removed(box)
-    assert not box.wt.stat().st_mode & stat.S_IWRITE, "cleanup must not change attributes"
-    os.chmod(box.wt, stat.S_IREAD | stat.S_IWRITE)
-    rc, res = box.clean()
-    assert (rc, res["status"]) == (0, "removed"), res
-    assert not box.wt.exists() and box.registration() is None and not _leftovers(box)
+def test_f01_source_contains_no_deletion_call():
+    text = CLEANUP.read_text(encoding="utf-8")
+    found = [w for w in ("unlink", "rmdir", "rmtree", "os.remove", "removedirs", "worktree remove",
+                         '"worktree", "remove"', "--force") if w in text]
+    assert not found, found
 
 
 # ---- F02: ledger write lock -----------------------------------------------------------------------------------------
@@ -398,36 +303,31 @@ def test_f02_refuses_while_another_process_holds_the_ledger_lock():
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=h.base_env())
     try:
         assert holder.stdout.readline().strip() == "held"
-        rc, res = box.clean()
-        assert (rc, res["status"]) == (1, "refused") and "locked by a writer" in res["reason"], res
-        block = box.registration()
-        assert box.wt.is_dir() and block and "\nlocked" not in block, block
+        refused_unmoved(box, "locked by a writer")
+        assert "\nlocked" not in box.registration()
         assert holder.poll() is None, "the holder must still have held the lock during the cleanup"
     finally:
         holder.communicate("\n", timeout=60)
     assert holder.returncode == 0
-    rc, res = box.clean()  # the same folder is removable once the writer is gone
-    assert (rc, res["status"]) == (0, "removed"), res
+    quarantine(box)
 
 
-def test_f02_writer_cannot_take_the_lock_until_removal_is_over():
+def test_f02_writer_cannot_take_the_lock_until_the_move_is_over():
     box = Box("s48_f02_probe", harness=True)
     seen = box.home / "probe.jsonl"
     assert probe_lock(box.main) == "free"  # the probe can succeed
     rc, res = box.clean(probe_out=seen)
-    assert (rc, res["status"]) == (0, "removed"), res
+    assert (rc, res["status"]) == (0, "quarantined"), res
     rows = [json.loads(x) for x in seen.read_text(encoding="utf-8").splitlines()]
-    assert rows == [["lock", "held"], ["unlock", "held"], ["move", "held"], ["remove", "held"]], rows
+    assert rows == [["lock", "held"], ["unlock", "held"], ["move", "held"], ["switch", "held"]], rows
     assert probe_lock(box.main) == "free"
 
 
 def test_f02_lock_is_free_after_a_refusal_made_under_the_lock():
     box = Box("s48_f02_refusal", harness=True)
-    r = h.git(box.main, "worktree", "lock", str(box.wt))  # refused after the ledger lock has been taken
-    assert r.rc == 0, r.all
-    rc, res = box.clean()
-    assert (rc, res["status"]) == (1, "refused") and "already locked" in res["reason"], res
-    assert box.wt.is_dir() and probe_lock(box.main) == "free"
+    assert h.git(box.main, "worktree", "lock", str(box.wt)).rc == 0  # refused after the ledger lock has been taken
+    refused_unmoved(box, "already locked")
+    assert probe_lock(box.main) == "free"
 
 
 # ---- F03: primary-branch synchronization ----------------------------------------------------------------------------
