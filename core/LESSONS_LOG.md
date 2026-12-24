@@ -888,3 +888,5 @@ HK-D02.1 | SHORTCOMING | Two parallel branches gave the same backlog ids B94-B98
 HK-D02.1 | SHORTCOMING | A merged branch brought tests whose fixtures set a task state by hand, which the other branch's new verify requirement rejects. Layer: each branch was green alone. Rule: after joining two branches run both sides' test files on the joined tree before the commit.
 
 HK-D02.1 | SUCCESS | The report rebuild after the merge was planned as its own step and checked for entries of both branches, following the lesson from aef745c.
+
+HK-D02.1 | SHORTCOMING | A test helper asserted success of delivery-scope before the refusal the test was about, so the test failed without reaching its own assertion. Layer: test author. Rule: in a refusal test take every prerequisite while the input is still valid, then add the fault, then assert the refusal with a control.

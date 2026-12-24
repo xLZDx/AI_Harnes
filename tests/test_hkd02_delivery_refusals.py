@@ -466,6 +466,7 @@ def test_two_push_urls_are_refused():
     d = Delivery("url_two")
     d.evidence()
     d.assert_delivers()
+    marker = d.marker()  # delivery-scope itself refuses two push URLs, so take it while there is one
     second = d.bare.with_name("second.git")
     ok(h.run(["git", "clone", "-q", "--bare", str(d.bare), str(second)], second.parent))
     ok(h.git(d.repo, "remote", "set-url", "--push", "origin", str(d.bare)))
@@ -475,8 +476,14 @@ def test_two_push_urls_are_refused():
     data = d.data()
     data["approval"] = None
     d.write(data)
-    refused(d.approve(), "exactly one push URL")
+    sha = h.head(d.repo)
+    rid = d.reply("SPRINT S1", sha, marker)
+    args = ("approve", "--target", "main", "--sprint", "S1", "--head", sha, "--request-id", rid)
+    refused(d.ledger(*args), "exactly one push URL")
     d.assert_not_approved()
+    ok(h.git(d.repo, "config", "--unset-all", "remote.origin.pushurl"))
+    ok(h.git(d.repo, "remote", "set-url", "--push", "origin", str(d.bare)))
+    ok(d.ledger(*args))  # control: the same request is approved once there is one push URL again
 
 
 def test_second_push_url_refuses_direct_main_push_without_printing_urls():

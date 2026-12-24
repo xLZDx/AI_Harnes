@@ -1300,4 +1300,6 @@ HK-D02.1: merged claude/origin-url-push (cd2ec59, HK-PUSHURL) into hk-d02-protec
 HK-D02.1 merge evidence (named files, after reruns): 109 of 112 passed. 2 failures in test_s44_origin_url_push.py: its fixture marks a task verified without a verify record, which ad69d7e now requires (passes on a probe copy with the record). 1 failure in test_hkd02_delivery_refusals.py::test_two_push_urls_are_refused: the test helper stops at delivery-scope before its own assertion (same on ad69d7e). test_ssh_literal_url_push_is_accepted: NOT_RUN on the merged tree after a load-related first failure.
 
 HK-D02.1: the status report and document copies are rebuilt after merge commit 6b06c7a, because report.py --stage skips during a merge.
+
+HK-D02.1: the operator confirmed fixing the three failures of the merge: the s44 fixture now records the passing verify, and test_two_push_urls_are_refused now reaches approve, asserts the refusal and has a one-URL control. Evidence: the fixed hkd02 test passed, both affected s44 tests passed, the ssh test passed. The full s44 file hit the time limit; three of its tests are NOT_RUN in this step.
 </pre></main></body></html>
