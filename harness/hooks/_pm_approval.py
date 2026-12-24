@@ -26,6 +26,14 @@ NEGATIVE_LINE = re.compile(r"^[\s*#>_]*(?:(?:FINAL_)?VERDICT\s*:\s*)?(?:REVISE|R
 # A verdict line that starts with BLOCKED refuses whatever follows it; without the VERDICT label only a line that is
 # nothing but BLOCKED does, so prose such as "Blocked items: none" is not a verdict.
 BLOCKED_LINE = re.compile(r"^[\s*#>_`]*(?:(?:FINAL_)?VERDICT[\s*_`]*:[\s*_`]*BLOCKED\b|BLOCKED[\s*_.`]*$)", re.I)
+DECORATION_RE = re.compile(r"[`*]|__|~~")
+# A list marker is dropped only before a verdict label or a line that is nothing but a negative verdict, so a
+# findings line such as "- Modify the helper" stays prose.
+LIST_MARKER_RE = re.compile(r"^\s*(?:[-+]|\d+[.)])\s+(?=(?:FINAL_)?VERDICT|(?:REVISE|REJECT|MODIFY|RESEND|BLOCKED|"
+                            r"REQUEST[_ ]CHANGES|CHANGES[_ ]REQUESTED|NOT APPROVED)\s*[.!]?\s*$)", re.I)
+VERDICT_LABEL = re.compile(r"^[\s#>_]*(?:FINAL_)?VERDICT\s*:", re.I)
+# Any line that carries the marker before its first letter, however it is decorated (list, quote, number).
+ANY_SCOPE_LINE = re.compile(r"^[^A-Za-z\n]*HARNESS_REVIEW_SCOPE\b.*$", re.I | re.M)
 HEAD_LINE = re.compile(r"^[\s*#>_]*HEAD\s*:\s*`?([0-9a-f]{7,64})`?\s*$", re.I | re.M)
 SCOPE_LINE = re.compile(r"^[\s*#>_]*HARNESS_REVIEW_SCOPE\s*:\s*(COMMIT|SPRINT)\s+(\S+)\s*$", re.I | re.M)
 BASE_LINE = re.compile(r"^[\s*#>_]*BASE\s*:\s*`?([0-9a-f]{40}|[0-9a-f]{64})`?\s*$", re.I | re.M)
@@ -68,7 +76,8 @@ def registered_project(repo_main_root: Path) -> tuple[str | None, str]:
 
 def find_pm_approve(request_id: str, sha: str, ledger_project: str, repo_main_root: Path,
                     sprint_id: str | None = None) -> tuple[str | None, str, dict]:
-    """(reply id, '', lines) when the request approves `sha`; with `sprint_id` the request must be exactly one
+    """(reply id, '', lines) when the request approves `sha`. Without `sprint_id` (primary-branch
+    synchronization) the request is unscoped or a full-sprint review; with `sprint_id` the request must be exactly one
     `HARNESS_REVIEW_SCOPE: SPRINT <sprint_id>` with one `BASE:` and one `TARGET:` full sha, returned in `lines`
     for the caller to compare with the live integration state. Otherwise (None, reason, {})."""
     if not REQ_ID_RE.fullmatch(request_id or "") or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha or ""):
@@ -108,15 +117,25 @@ def find_pm_approve(request_id: str, sha: str, ledger_project: str, repo_main_ro
         return None, f"no correlated GPT-PM reply to request {request_id}", {}
     text = str(replies[-1].get("text") or "")  # only the newest reply decides
     lines = text.splitlines()
-    if any(NEGATIVE_LINE.match(ln) or BLOCKED_LINE.match(ln) for ln in lines) or not any(APPROVE_LINE.match(ln) for ln in lines):
+    bare = [LIST_MARKER_RE.sub("", DECORATION_RE.sub("", ln)) for ln in lines]  # refusals ignore decoration
+    refused = any(NEGATIVE_LINE.match(ln) or BLOCKED_LINE.match(ln)
+                  or (VERDICT_LABEL.match(ln) and not APPROVE_LINE.match(ln)) for ln in bare)
+    if refused or not any(APPROVE_LINE.match(ln) for ln in lines):
         return None, f"the latest GPT-PM reply to {request_id} is not a bare APPROVE", {}
     heads = HEAD_LINE.findall(text)
     if not heads or not all(len(x) >= 7 and sha.lower().startswith(x.lower()) for x in heads):
         return None, f"the APPROVE reply to {request_id} does not name HEAD {sha[:12]}", {}
     found: dict = {}
+    if sprint_id is None and ANY_SCOPE_LINE.search(req):
+        scopes = SCOPE_LINE.findall(req)
+        if (len(ANY_SCOPE_LINE.findall(req)) != 1 or len(scopes) != 1 or scopes[0][0].upper() != "SPRINT"
+                or len(BASE_LINE.findall(req)) != 1 or len(TARGET_LINE.findall(req)) != 1):
+            return None, (f"request {request_id} is scoped: a primary-branch synchronization needs an unscoped "
+                          "review or a full-sprint review with `BASE:` and `TARGET:`, never a single-commit one"), {}
     if sprint_id is not None:
         scopes = SCOPE_LINE.findall(req)
-        if len(scopes) != 1 or scopes[0][0].upper() != "SPRINT" or scopes[0][1] != sprint_id:
+        if (len(ANY_SCOPE_LINE.findall(req)) != 1 or len(scopes) != 1 or scopes[0][0].upper() != "SPRINT"
+                or scopes[0][1] != sprint_id):
             return None, (f"request {request_id} is not a full-sprint review of {sprint_id} "
                           f"(needs one line `HARNESS_REVIEW_SCOPE: SPRINT {sprint_id}`)"), {}
         bases, targets = BASE_LINE.findall(req), TARGET_LINE.findall(req)

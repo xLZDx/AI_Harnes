@@ -25,6 +25,7 @@ Prints one JSON line and appends it to the audit log; exit 0 removed / eligible,
 """
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import re
@@ -33,6 +34,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _agentio  # noqa: E402 - Harness-owned, installed beside this script
 
 SCRATCH_ROOT = r"D:\tmp\scratch_worktrees"
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}")
@@ -80,6 +84,22 @@ def same_path(a: str, b: str) -> bool:
     return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
 
+# Ignored content under these directory names is rebuilt by the tool that made it; any other ignored file is kept.
+REGENERABLE_DIRS = {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".dart_tool", "node_modules"}
+
+
+def valuable_ignored(target: str) -> tuple[bool, str]:
+    """(True, path) for the first ignored file outside a regenerable directory; (True, reason) when git cannot say."""
+    code, listing = git(["status", "--porcelain", "-z", "--ignored", "--untracked-files=all",
+                         "--ignore-submodules=none"], target)
+    if code != 0:
+        return True, "git status --ignored failed"
+    for entry in listing.split("\0"):
+        if entry.startswith("!! ") and not REGENERABLE_DIRS & set(entry[3:].rstrip("/").split("/")):
+            return True, entry[3:][:120]
+    return False, ""
+
+
 def worktree_check(target: str) -> tuple[bool, str, str | None]:
     if not os.path.isfile(os.path.join(target, ".git")):
         return False, "has a .git directory: standalone repository, not a scratch worktree", None
@@ -96,6 +116,9 @@ def worktree_check(target: str) -> tuple[bool, str, str | None]:
         return False, "git status failed", main
     if porcelain:
         return False, "worktree has tracked or untracked changes", main
+    kept, what = valuable_ignored(target)
+    if kept:
+        return False, f"worktree holds an ignored file that removal would delete: {what}", main
     for ref in ("origin/HEAD", "origin/main", "origin/master", "main", "master"):
         if git(["rev-parse", "--verify", "--quiet", ref], main)[0] == 0:
             if git(["merge-base", "--is-ancestor", "HEAD", ref], target)[0] == 0:
@@ -192,6 +215,19 @@ def worktree_released(target: str, main_repo: str) -> tuple[bool, str]:
     return False, "no closed sprint for this branch and the folder was not created by this session"
 
 
+def reserve_ledger(main_repo: str):
+    """Take the lock every ledger writer takes (`.harness/ledger.lock`) and keep it until this process exits, so no
+    task can start depending on the folder between the last check and the removal. None when it cannot be taken;
+    a repository without .harness/ has no such writers."""
+    if not os.path.isdir(os.path.join(main_repo, ".harness")):
+        return True
+    lock = _agentio.file_lock(Path(main_repo) / ".harness" / "ledger", wait=30.0)
+    if not lock.__enter__():
+        return None
+    atexit.register(lock.__exit__, None, None, None)  # out() ends the process with sys.exit
+    return lock
+
+
 def lock_ancestors(path: str) -> list | None:
     """Hold every ancestor of the scratch root and the root itself without delete sharing for the whole run, so the
     containment checked at the start cannot be changed by renaming or replacing a parent. None if any cannot be held."""
@@ -269,6 +305,9 @@ def main() -> None:
             out("refused", 1, path=raw, reason=why)
         if dry:
             out("eligible", 0, path=raw, reason=why)
+        reservation = reserve_ledger(main_repo)
+        if reservation is None:
+            out("refused", 1, path=raw, reason="the Harness ledger is locked by a writer; try again")
         if git(["worktree", "lock", "--reason", "scratch_cleanup", target], main_repo)[0] != 0:
             out("refused", 1, path=raw, reason="could not reserve the worktree (already locked by someone)")
         ok2, why2, _ = worktree_check(target)

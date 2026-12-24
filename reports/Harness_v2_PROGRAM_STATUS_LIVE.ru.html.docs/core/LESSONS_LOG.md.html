@@ -876,4 +876,6 @@ HK-PUSHURL | SHORTCOMING | Two GPT-PM reviews ended EXACT_COMMIT_VERIFICATION NO
 HK-PUSHURL | SHORTCOMING | A test brief asked go_gate to refuse MCP write tools without checking the hook&#x27;s registered matcher, so one test failed on behaviour that predates the change. Layer: author. Rule: read the hook&#x27;s matcher in registry.json before writing an acceptance criterion about which tools it refuses.
 
 HK-PUSHURL | SHORTCOMING | The first copy of the approval verifier refused only the exact line `VERDICT: BLOCKED`; the test agent showed that `VERDICT: BLOCKED (B1)` beside an APPROVE passed. Layer: author. Rule: a refusal pattern for a verdict matches by line prefix and is tested with trailing text.
+
+HK-PUSHURL | SHORTCOMING | Installed hooks were copied into the source on the assumption that newer and already installed meant correct; review found four MAJOR defects in the copied code. Layer: author. Rule: a port is reviewed and tested as new code, with a negative case for every destructive or approval path.
 </pre></main></body></html>
