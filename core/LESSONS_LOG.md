@@ -896,3 +896,5 @@ HK-PUSHURL | SHORTCOMING | A test brief asked go_gate to refuse MCP write tools 
 HK-PUSHURL | SHORTCOMING | The first copy of the approval verifier refused only the exact line `VERDICT: BLOCKED`; the test agent showed that `VERDICT: BLOCKED (B1)` beside an APPROVE passed. Layer: author. Rule: a refusal pattern for a verdict matches by line prefix and is tested with trailing text.
 
 HK-D02.1 | SHORTCOMING | The ported push gate changed the accepted push form and the blocked-marker rule without updating the older gate tests, which only the joined tree showed. Layer: the porting branch ran its own tests only. Rule: a change of an accepted command form runs every test file of that gate before the commit.
+
+HK-D02.1 | SUCCESS | The report rebuild after the second branch merge was done as a planned step in its own commit.
