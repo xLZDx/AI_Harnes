@@ -1309,4 +1309,4 @@ HK-PUSHURL review 7: GPT-PM request 90e4ad12-cf8b-4d4c-846e-ae57bc617817 returne
 
 HK-PUSHURL install: nothing was installed. The install question for `_pm_approval.py` and `scratch_cleanup.py` was auto-accepted after 10 minutes (question policy ledger, 2026-12-24T03:03:09Z); the task requires the operator's explicit yes, so it was not treated as one.
 
-HK-PUSHURL cleanup behaviour: session local_77e18f36 reports that the operator answered in its chat: keep the quarantine as approved in ddda55f, nothing is deleted. Relayed by another session, so it confirms the design and is not permission to install. The CLAUDE.md wording (B107) changes after an install, not before.
+HK-PUSHURL cleanup behaviour: recommended option auto-accepted, not confirmed by the operator, reversible. The quarantine as approved in ddda55f stays as the non-destructive default. (An earlier version of this entry recorded an operator answer relayed by session local_77e18f36; that session then corrected itself: the question hook had auto-accepted it.) No installation without the operator's own yes.
