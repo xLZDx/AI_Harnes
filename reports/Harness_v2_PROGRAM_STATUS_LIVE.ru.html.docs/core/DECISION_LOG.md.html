@@ -1306,4 +1306,6 @@ HK-PUSHURL review 6: GPT-PM request a780129c-6908-40dc-bb6f-4778debe9a54 returne
 HK-PUSHURL cleanup decision: the question how to finish scratch_cleanup.py after three failed reviews got no answer from the operator, so the recommended option was accepted automatically (not an operator statement): the script deletes nothing, it moves a released worktree to `_quarantine` under the scratch root, detaches its HEAD and lists every ignored file. Rejected: dropping the script from the branch (the installed copy keeps deleting ignored files) and handle-based deletion (large, no sure approval). Revert if the operator disagrees. The global CLAUDE.md still describes removal and is not edited here.
 
 HK-PUSHURL quarantine tests (functional-test-reviewer): test_s48 17/0 and test_s47 ac6 2/0.
+
+HK-PUSHURL review 7: GPT-PM request 90e4ad12-cf8b-4d4c-846e-ae57bc617817 returned APPROVE for head ddda55f43089cb68e938597d3c6aff67081045d5 (0 blocker, 0 major, 3 minor = B105-B107). Commit approval of the source only: not a delivery approval, not an install, and no authority to delete quarantined content. This entry&#x27;s commit is records only and was not sent for review.
 </pre></main></body></html>
