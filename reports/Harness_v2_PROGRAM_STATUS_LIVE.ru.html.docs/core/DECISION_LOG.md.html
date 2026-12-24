@@ -1312,4 +1312,6 @@ HK-PUSHURL review 7: GPT-PM request 90e4ad12-cf8b-4d4c-846e-ae57bc617817 returne
 HK-PUSHURL install: nothing was installed. The install question for `_pm_approval.py` and `scratch_cleanup.py` was auto-accepted after 10 minutes (question policy ledger, 2026-12-24T03:03:09Z); the task requires the operator&#x27;s explicit yes, so it was not treated as one.
 
 HK-PUSHURL cleanup behaviour: recommended option auto-accepted, not confirmed by the operator, reversible. The quarantine as approved in ddda55f stays as the non-destructive default. (An earlier version of this entry recorded an operator answer relayed by session local_77e18f36; that session then corrected itself: the question hook had auto-accepted it.) No installation without the operator&#x27;s own yes.
+
+HK-PUSHURL installed: after the operator&#x27;s own &quot;yes, install both&quot; in chat, `_pm_approval.py` and `scratch_cleanup.py` of branch claude/b94-rules-gate were copied to the installed Claude hooks, after checking that the diff still equalled the one shown. Both import; hashes equal the source. Previous versions are in `.claude/backups/hk-pushurl-20261224`. `rules_gate.py` was not installed (B103). Open: the global CLAUDE.md still says cleanup removes worktrees (B107).
 </pre></main></body></html>
