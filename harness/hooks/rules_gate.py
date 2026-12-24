@@ -684,84 +684,66 @@ def _safe_find_ledger(cwd: str):
         return None, "not a git repository"
 
 
+DELIVERY_FORM = ("git push --no-follow-tags --recurse-submodules=no <remote URL> "
+                 "<full approved sha>:refs/heads/<branch>")
+
+
 def _resolve_outgoing_push(cwd: str, args: tuple[str, ...]):
-    """Resolve only a plain configured-remote push with one explicit source:destination refspec."""
+    """Accept only a push whose every effect is fixed by the command itself (GPT-PM 72cb86f MAJOR-01):
+    `git push --no-follow-tags --recurse-submodules=no <URL> <full sha>:refs/heads/<branch>`.
+    A URL (not a remote name) means no remote.<name>.* setting (push refspecs, mirror, pushurl) is consulted; the two
+    flags override push.followTags and push.recurseSubmodules from any config; the object id cannot move. The URL must
+    be the single push URL of a configured remote, and no url.*.insteadOf / pushInsteadOf rewrite may exist.
+    Returns ((remote name, destination branch, sha, destination branch, url), None) or (None, reason)."""
     import _agentio
-    bad = "push destination/refspec is ambiguous; use `git push <remote> <branch>:refs/heads/<branch>`"
-    if "--command-scoped-env" in args:
-        return None, "wrapped, environment-modified or compound push is unsupported; use a standalone git push or git -C push"
-    remote, specs, i = None, [], 0
-    valued = {"--repo", "--receive-pack", "--exec", "--push-option", "-o"}
-    while i < len(args):
-        a = args[i]
-        if a in ("-u", "--set-upstream", "--porcelain", "--progress", "--quiet", "-q", "--verbose", "-v"):
-            i += 1; continue
-        if a in ("--force", "-f", "--force-with-lease", "--force-if-includes", "--mirror", "--all", "--tags",
-                 "--follow-tags", "--delete", "-d", "--atomic", "--prune", "--no-verify", "--receive-pack") or a.startswith("+"):
-            return None, bad + " (force, mirror, deletion, or special push option denied)"
-        if a.startswith("--"):
-            if a not in valued or i + 1 >= len(args) or a != "--repo":
-                return None, bad
-            if remote is not None:
-                return None, bad
-            remote = args[i + 1]; i += 2; continue
-        if a.startswith("-"):
-            return None, bad
-        if remote is None:
-            remote = a
+    bad = "push form not accepted; use `" + DELIVERY_FORM + "`"
+    if "--command-scoped-env" in args or "--global-config-override" in args:
+        return None, "wrapped, -c/config-overridden, environment-modified or compound push is unsupported; use " + DELIVERY_FORM
+    flags, words = set(), []
+    for a in args:
+        if a in ("--no-follow-tags", "--recurse-submodules=no", "--porcelain", "--progress", "--quiet", "-q",
+                 "--verbose", "-v"):
+            flags.add(a)
+        elif a.startswith("-") or a.startswith("+"):
+            return None, bad + f" (option {a} denied)"
         else:
-            specs.append(a)
-        i += 1
-    if not remote or len(specs) != 1:
+            words.append(a)
+    if not {"--no-follow-tags", "--recurse-submodules=no"} <= flags or len(words) != 2:
         return None, bad
-    if re.search(r"[$`%*?\[\]]", remote + specs[0]):
+    url, spec = words
+    if re.search(r"[$`%*?\[\]\s]", url + spec):
         return None, bad
-    configured = _agentio.run_git(["remote", "get-url", "--push", "--all", remote], cwd=cwd)
-    fetched = _agentio.run_git(["remote", "get-url", "--all", remote], cwd=cwd)
-    push_urls = configured.stdout.splitlines()
-    fetch_urls = fetched.stdout.splitlines()
-    if (configured.returncode or fetched.returncode or len(push_urls) != 1 or len(fetch_urls) != 1
-            or not push_urls[0].strip() or push_urls[0].strip() != fetch_urls[0].strip()):
-        return None, "push remote is not a configured remote with a resolvable push URL"
-    for key, allowed in (("push.followTags", {"false"}), ("push.recurseSubmodules", {"false", "no", "off", "0"}),
-                         (f"remote.{remote}.mirror", {"false"})):
-        cfg_args = ["config", "--get-all", key]
-        if key != "push.recurseSubmodules":
-            cfg_args.insert(1, "--type=bool")
-        cfg = _agentio.run_git(cfg_args, cwd=cwd)
-        if cfg.returncode == 1 and not cfg.stdout.strip():
-            continue
-        values = [v.strip().lower() for v in cfg.stdout.splitlines()]
-        if cfg.returncode != 0 or len(values) != 1 or values[0] not in allowed:
-            return None, f"configured {key} may add writes beyond the explicit branch refspec, or cannot be read safely"
-    spec = specs[0]
-    if ":" in spec:
-        src, dst = spec.split(":", 1)
-    elif re.fullmatch(r"[A-Za-z0-9._/-]+", spec) and not spec.startswith("-"):
-        # Git's explicit `git push origin branch` maps the branch to the same remote branch.
-        src = spec
-        dst = spec if spec.startswith("refs/heads/") else "refs/heads/" + spec
-    else:
+    # A literal URL only: a scheme URL or scp-like user@host:path, never something git could read as a remote name.
+    if not re.fullmatch(r"(?:https|ssh|file)://[^\s]+|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^\s]+", url):
+        return None, bad + " (the destination must be a literal https://, ssh://, file:// or user@host:path URL)"
+    listing = _agentio.run_git(["remote"], cwd=cwd)
+    if listing.returncode:
+        return None, "configured remotes cannot be read"
+    if url in listing.stdout.split():
+        return None, "the destination is also a remote name; use the literal URL"
+    owners = []
+    for name in listing.stdout.split():
+        pushed = _agentio.run_git(["remote", "get-url", "--push", "--all", name], cwd=cwd)
+        urls = [u.strip() for u in pushed.stdout.splitlines() if u.strip()]
+        if pushed.returncode == 0 and urls == [url]:
+            owners.append(name)
+    if len(owners) != 1:
+        return None, "the URL must be the single push URL of exactly one configured remote"
+    rewrite = _agentio.run_git(["config", "--get-regexp", r"^url\..*\.(insteadof|pushinsteadof)$"], cwd=cwd)
+    if rewrite.returncode not in (0, 1) or rewrite.stdout.strip():
+        return None, "url.*.insteadOf / pushInsteadOf is configured or unreadable; it can redirect the push URL"
+    if ":" not in spec:
         return None, bad + " (implicit destination is not accepted)"
-    if not src or not dst or dst.startswith("+") or not dst.startswith("refs/heads/") or not re.fullmatch(r"refs/heads/[A-Za-z0-9._/-]+", dst):
+    src, dst = spec.split(":", 1)
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", src):
+        return None, bad + " (source must be the full commit id, not a branch or HEAD)"
+    if not re.fullmatch(r"refs/heads/[A-Za-z0-9._/-]+", dst):
         return None, bad + " (deletions and non-branch destinations are denied)"
-    if src == "HEAD":
-        branch = _agentio.run_git(["symbolic-ref", "--quiet", "--short", "HEAD"], cwd=cwd)
-        src_branch = branch.stdout.strip() if branch.returncode == 0 else ""
-        rev = "HEAD"
-    else:
-        if src.startswith("refs/heads/"):
-            src_branch = src[len("refs/heads/"):]
-            rev = src
-        elif re.fullmatch(r"[A-Za-z0-9._/-]+", src):
-            src_branch = src
-            rev = "refs/heads/" + src
-        else:
-            return None, bad + " (source must be a branch name or HEAD)"
-    resolved = _agentio.run_git(["rev-parse", "--verify", rev + "^{commit}"], cwd=cwd)
-    if resolved.returncode or not re.fullmatch(r"[0-9a-f]{40,64}", resolved.stdout.strip()):
-        return None, "outgoing source branch cannot be resolved to a commit"
-    return (remote, src_branch, resolved.stdout.strip(), dst[len("refs/heads/"):]), None
+    resolved = _agentio.run_git(["rev-parse", "--verify", src + "^{commit}"], cwd=cwd)
+    if resolved.returncode or resolved.stdout.strip() != src:
+        return None, "outgoing source is not an existing commit"
+    branch = dst[len("refs/heads/"):]
+    return (url, branch, src, branch), None
 
 
 def push_problems(cwd: str, fallback: str = "", args: tuple[str, ...] | None = None) -> list[str] | None:
@@ -808,31 +790,46 @@ def _outgoing_ledger_problems(cwd: str, led: Path, args: tuple[str, ...]) -> lis
         return ["no correlated GPT-PM approval is recorded for the outgoing commit"]
     if approval.get("head") != sha:
         return ["recorded GPT-PM approval head does not equal the outgoing source commit"]
-    # Reuse the project's own PM Bridge verifier, which validates request, project, latest correlated reply,
-    # bare APPROVE verdict and exact SHA in the reply. Its location follows the installed ledger.
+    # Trusted, Harness-owned verifier: the project's own files are read as data, never executed (BLOCKER-01).
     common = _agentio.run_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd)
-    top = _agentio.run_git(["rev-parse", "--show-toplevel"], cwd=cwd)
-    if common.returncode or top.returncode:
+    if common.returncode or not common.stdout.strip():
         return ["repository root cannot be resolved for PM approval verification"]
     common_path = Path(common.stdout.strip())
-    repo_root = Path(top.stdout.strip())
-    common_root = common_path.parent if common_path.name == ".git" else common_path
-    ledger_script = next((p for p in (common_root / ".harness-tools" / "ledger.py", repo_root / "tools" / "ledger.py") if p.is_file()), None)
-    if ledger_script is None:
-        return ["project ledger PM approval verifier is unavailable"]
-    try:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("rules_gate_project_ledger", ledger_script)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        reply, why = module.find_pm_approve(request_id, sha, data.get("project") or repo_root.name)
-    except Exception:
-        return ["project ledger PM approval verifier failed"]
-    if not reply or approval.get("reply_id") != reply:
-        return [why or "outgoing SHA has no matching recorded GPT-PM reply id"]
+    repo_root = common_path.parent if common_path.name == ".git" else common_path
     if any(not isinstance(s, dict) for s in data["sprints"]):
         return ["ledger unreadable or malformed"]
     active = next((s for s in data["sprints"] if s.get("state") != "closed" and s.get("branch") == branch), None)
+    if active is not None and not isinstance(active.get("id"), str):
+        return ["active sprint has no id"]
+    import _pm_approval
+    reply, why, lines = _pm_approval.find_pm_approve(request_id, sha, data.get("project") or repo_root.name, repo_root,
+                                                    sprint_id=active["id"] if active is not None else None)
+    if not reply or approval.get("reply_id") != reply:
+        return [why or "outgoing SHA has no matching recorded GPT-PM reply id"]
+    if active is not None:
+        # The sprint review must match the integration state that is live now (MAJOR-03): TARGET is the remote's
+        # current main/master tip and BASE is the merge-base of the outgoing commit with it.
+        live = _agentio.run_git(["ls-remote", remote, "refs/heads/main", "refs/heads/master"], cwd=cwd)
+        rows = [line.split() for line in live.stdout.splitlines()]
+        if not live.returncode and len(rows) == 2:
+            # Both main and master exist (a stale one left behind): the target is the remote's default branch,
+            # read from its HEAD symref; anything else than exactly main or master fails closed.
+            head = _agentio.run_git(["ls-remote", "--symref", remote, "HEAD"], cwd=cwd)
+            ref = next((line.split()[1] for line in head.stdout.splitlines()
+                        if line.startswith("ref:") and len(line.split()) >= 3 and line.split()[2] == "HEAD"), "")
+            if head.returncode or ref not in ("refs/heads/main", "refs/heads/master"):
+                return ["the remote has both main and master and its default branch cannot be read as one of them"]
+            rows = [row for row in rows if len(row) == 2 and row[1] == ref]
+        if live.returncode or len(rows) != 1 or len(rows[0]) != 2 or not re.fullmatch(r"[0-9a-f]{40,64}", rows[0][0]):
+            return ["the remote's main/master tip cannot be read as exactly one ref"]
+        tip = rows[0][0].lower()
+        if tip != lines["target"]:
+            return [f"approved TARGET {lines['target'][:12]} is not the live {rows[0][1]} tip {tip[:12]}: re-review the sprint"]
+        mb = _agentio.run_git(["merge-base", sha, tip], cwd=cwd)
+        if mb.returncode or not mb.stdout.strip():
+            return [f"merge-base with the remote {rows[0][1]} tip cannot be computed (fetch it first)"]
+        if mb.stdout.strip().lower() != lines["base"]:
+            return [f"approved BASE {lines['base'][:12]} is not the merge-base {mb.stdout.strip()[:12]} with the live tip"]
     if active is None:
         # A published primary tip may synchronize a main/master target once all rules are satisfied.
         if destination not in ("main", "master"):
@@ -868,23 +865,21 @@ def _sprint_task_problems(sprint: dict) -> list[str]:
     if any(not isinstance(task, dict) for task in tasks):
         return [f"sprint {sprint_id} has invalid tasks: expected each task to be an object"]
 
+    import _agentio
     open_ = []
     for task in tasks:
         blocked = task.get("blocked")
-        if blocked is not None and blocked is not False:
-            cause = blocked.get("cause") if isinstance(blocked, dict) else None
-            blocked_at = blocked.get("at") if isinstance(blocked, dict) else None
-            if (not isinstance(blocked, dict)
-                    or blocked.get("class") not in ("OPERATOR", "EXTERNAL", "PROHIBITED")
-                    or not isinstance(cause, str) or len(cause.strip()) < 10
-                    or not isinstance(blocked_at, str) or not blocked_at.strip()):
-                return [f"sprint {sprint_id} has invalid blocked marker for task {task.get('id')}"]
-        if task.get("state") in ("verified", "done") or isinstance(blocked, dict):
+        if blocked is not None and blocked is not False and not _agentio.valid_blocked_marker(blocked):
+            return [f"sprint {sprint_id} has invalid blocked marker for task {task.get('id')}"]
+        if task.get("state") in _agentio.DISPOSITION_STATES and not _agentio.valid_disposition(task):
+            return [f"sprint {sprint_id} has a {task.get('state')} task without a recorded disposition: {task.get('id')}"]
+        if (task.get("state") in ("verified", "done") or isinstance(blocked, dict)
+                or _agentio.valid_disposition(task)):
             continue
         open_.append(f"{task.get('id')} ({task.get('state')})")
 
     if open_:
-        return [f"sprint {sprint_id} has tasks that are neither verified/done nor explicitly blocked: "
+        return [f"sprint {sprint_id} has tasks that are neither verified/done nor explicitly blocked or dispositioned: "
                 + ", ".join(open_[:12]) + (" ..." if len(open_) > 12 else "")]
     return []
 

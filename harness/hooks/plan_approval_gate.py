@@ -55,6 +55,7 @@ import hashlib
 import os
 import re
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -65,6 +66,11 @@ import _agentio as agentio  # noqa: E402
 GO_RE = re.compile(r"^(?:GO|ГО)[.!?]?$", re.IGNORECASE)
 PROMPT_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 MAX_SEEN_PROMPT_IDS = 4096
+# Prompt receipts: wait longer for the marker lock and retry, because subagents and the
+# Stop hook write to the same session at the same time (a 0.5 s wait dropped operator prompts).
+PROMPT_LOCK_WAIT_SECONDS = 5.0
+PROMPT_RECORD_ATTEMPTS = 3
+PROMPT_RECORD_RETRY_SECONDS = 0.5
 PERMISSION_MODES = frozenset({"default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions"})
 
 
@@ -555,7 +561,7 @@ def record_prompt_event(data: dict) -> bool:
         "source_id": None,
     }
     try:
-        with agentio.file_lock(path, wait=0.5) as got:
+        with agentio.file_lock(path, wait=PROMPT_LOCK_WAIT_SECONDS) as got:
             if not got:
                 return False
             value = _read_marker(path)
@@ -918,6 +924,27 @@ def allow():
     sys.exit(0)
 
 
+def _log_prompt_record_failure(data: dict, error: str) -> None:
+    """Best-effort, value-free line about a prompt whose receipt could not be written.
+
+    Only validated identifiers and a fixed error code or exception class name are kept;
+    raw exception messages may carry paths or input text and are never written."""
+    try:
+        session_id = data.get("session_id")
+        if not (isinstance(session_id, str) and re.fullmatch(r"[0-9A-Za-z-]{1,64}", session_id)):
+            session_id = None
+        prompt_id = data.get("prompt_id")
+        prompt_id = prompt_id.lower() if _valid_prompt_id(prompt_id) else None
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", error):
+            error = "unknown"
+        line = json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                           "session_id": session_id, "prompt_id": prompt_id, "error": error})
+        with open(state_dir() / "prompt_record_failures.log", "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except Exception:  # noqa: BLE001 - logging must never block the prompt
+        pass
+
+
 def deny(reason: str, event_name: str | None = None) -> None:
     if event_name == "PreToolUse":
         print(json.dumps({"hookSpecificOutput": {
@@ -960,13 +987,19 @@ def main():
             return
         if os.environ.get("CLAUDE_PLAN_APPROVAL_GATE", "").lower() == "off":
             allow()
-        try:
-            recorded = record_prompt_event(data)
-        except Exception:
-            recorded = False
-        if recorded:
-            return
-        deny("The operator prompt could not be recorded safely; it was not processed.", event_name)
+        error = "record_returned_false"
+        for attempt in range(PROMPT_RECORD_ATTEMPTS):
+            try:
+                if record_prompt_event(data):
+                    return
+            except Exception as exc:  # noqa: BLE001 - logged below, never blocks the operator
+                error = type(exc).__name__
+            if attempt + 1 < PROMPT_RECORD_ATTEMPTS:
+                time.sleep(PROMPT_RECORD_RETRY_SECONDS)
+        # Fail open for the prompt itself: an unrecorded prompt has no receipt, so it can never
+        # authorize a plan exit (that path still fails closed), but the operator's message is not lost.
+        _log_prompt_record_failure(data, error)
+        allow()
         return
 
     if not _valid_pretool_event(data):
