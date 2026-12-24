@@ -872,3 +872,17 @@ HK-D02.1 | SHORTCOMING | A known gap on the direct push path was filed as a mino
 HK-D02.1 | SHORTCOMING | Contract changes to the ledger (--by, --request-id, verify before approval) left 23 existing tests red for several commits because only the new or named test files were run. Layer: author and test scoping. Rule: when a command's required arguments change, run every test file that calls that command in the same sprint step.
 
 HK-D02.1 | FAILURE | A long delivery effort started without checking for other sessions and branches working on the same repository; two of them were changing the same ledger.py and taking the same backlog numbers. Layer: author planning, found by the repeat-work reminder. Rule: before the first change in a shared repository list branches, worktrees and live sessions, and recheck before each delivery step.
+
+HK-PUSHURL | FAILURE | Two push gates contradicted each other: rules_gate accepted only a literal-URL push and check-approval accepted only the remote name origin, so the operator had to push an approved sprint by hand. Layer: tests (each gate was tested alone, the hook arguments were typed by the test and not produced by git). Rule: test a chain of gates with one real git push through the installed hook, not with hand-written hook arguments.
+
+HK-PUSHURL | SHORTCOMING | `git apply --ignore-whitespace` onto an installed LF file rewrote all of it with CRLF; `grep -c` in Git Bash reported no CR in either file and hid it, the plain diff showed every line changed. Layer: author, caught before anything else read the file; bytes restored and the diff reduced to the two hunks. Rule: after patching a file outside its repository workflow, count CRLF and LF bytes and diff against a saved copy.
+
+HK-PUSHURL | SUCCESS | Running the old regression file on the parent commit showed the same 5 failing names, and one read-only check-approval on the real SITE approval showed the installed fix on the case that had failed. Rule: attribute a failing test with a parent-commit run, and finish a gate fix on the real record that was refused.
+
+HK-PUSHURL | SHORTCOMING | The first test wrote the saved approval by hand and the report called the run complete; the closing-claim hook and GPT-PM F03 pointed at the untested real approve command, which a local fixture could cover. Layer: author. Rule: before listing a path as NOT_RUN, check whether a local fake (fake ssh, synthetic agent events) can run it.
+
+HK-PUSHURL | SHORTCOMING | Two GPT-PM reviews ended EXACT_COMMIT_VERIFICATION NOT_VERIFIED: the reviewer read the main checkout because the request named no worktree path and attached no diff. Layer: author. Rule: put the worktree's absolute path in a review request for a commit that is not in the main checkout, or attach the diff.
+
+HK-D02.1 | SHORTCOMING | Two parallel branches gave the same backlog ids B94-B98 to different items. Layer: no check for duplicate ids across branches. Rule: before adding backlog rows read the ids used on every live branch and worktree.
+
+HK-D02.1 | SHORTCOMING | A merged branch brought tests whose fixtures set a task state by hand, which the other branch's new verify requirement rejects. Layer: each branch was green alone. Rule: after joining two branches run both sides' test files on the joined tree before the commit.
