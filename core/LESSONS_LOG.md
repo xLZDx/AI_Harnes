@@ -870,3 +870,7 @@ HK-PUSHURL | SUCCESS | Running the old regression file on the parent commit show
 HK-PUSHURL | SHORTCOMING | The first test wrote the saved approval by hand and the report called the run complete; the closing-claim hook and GPT-PM F03 pointed at the untested real approve command, which a local fixture could cover. Layer: author. Rule: before listing a path as NOT_RUN, check whether a local fake (fake ssh, synthetic agent events) can run it.
 
 HK-PUSHURL | SHORTCOMING | Two GPT-PM reviews ended EXACT_COMMIT_VERIFICATION NOT_VERIFIED: the reviewer read the main checkout because the request named no worktree path and attached no diff. Layer: author. Rule: put the worktree's absolute path in a review request for a commit that is not in the main checkout, or attach the diff.
+
+HK-PUSHURL | SHORTCOMING | A test brief asked go_gate to refuse MCP write tools without checking the hook's registered matcher, so one test failed on behaviour that predates the change. Layer: author. Rule: read the hook's matcher in registry.json before writing an acceptance criterion about which tools it refuses.
+
+HK-PUSHURL | SHORTCOMING | The first copy of the approval verifier refused only the exact line `VERDICT: BLOCKED`; the test agent showed that `VERDICT: BLOCKED (B1)` beside an APPROVE passed. Layer: author. Rule: a refusal pattern for a verdict matches by line prefix and is tested with trailing text.
