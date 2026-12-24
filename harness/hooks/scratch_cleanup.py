@@ -1,30 +1,30 @@
 #!/usr/bin/env python3
-"""Trusted scratch-folder cleanup (operator 2026-12-11).
+"""Trusted scratch-folder cleanup (operator 2026-12-11; no automatic deletion since 2026-12-24).
 
-Scratch folders under SCRATCH_ROOT are removed at task or sprint close when no other task needs them. Shell gates
-keep blocking every recursive force delete; this helper is the one sanctioned way to remove a scratch folder.
+A scratch worktree under SCRATCH_ROOT that no other task needs is moved into SCRATCH_ROOT/_quarantine at task or
+sprint close. This script deletes nothing: the operator removes quarantined folders by hand. Its output lists the
+ignored files each one holds.
 
 Usage:
   python scratch_cleanup.py [--dry-run] <path>                       registered git worktree
-  Any other folder is refused and preserved (no exact ownership record); the operator removes it by hand.
+  Any other folder is refused and left where it is (no exact ownership record).
 
 Checks, all fail closed:
   1. Containment: the root is fixed in this file and is not a link; the path is literal (no `..`), a direct child of
      the root, not a reparse point, and its physical path equals its lexical path.
   2. Git worktree: `.git` must be a FILE and the folder must be listed by the main repository's `git worktree list`
      (a standalone repository is refused); status must be empty including all untracked files; HEAD must be merged
-     into the default branch. Removal is done by `git worktree remove` WITHOUT --force, so git itself re-checks
-     cleanliness at the moment of removal. Git runs with every GIT_* environment variable removed.
+     into the default branch. Git runs with every GIT_* environment variable removed.
 Ownership and release come from trusted data, never from arguments alone: a worktree needs a readable Harness
 ledger (when the repository has .harness/) with its branch's sprint closed or creation by the calling session
-(worktree-policy ledger, CLAUDE_CODE_SESSION_ID), and no open sprint or unfinished task naming it; a detached HEAD is
-refused. Malformed or missing ledger data
-refuses. The worktree is reserved with `git worktree lock` while everything is re-checked.
+(worktree-policy ledger, CLAUDE_CODE_SESSION_ID), and no open sprint or unfinished task naming it; a detached HEAD
+is refused. Malformed or missing ledger data refuses. The ledger's own write lock is held through the move.
 Containment: the scratch root and all its parents are held open without delete sharing for the whole run.
-Prints one JSON line and appends it to the audit log; exit 0 removed / eligible, 1 refused, 2 partial.
+Prints one JSON line and appends it to the audit log; exit 0 quarantined / eligible, 1 refused.
 """
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import re
@@ -32,9 +32,14 @@ import stat
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _agentio  # noqa: E402 - Harness-owned, installed beside this script
+
 SCRATCH_ROOT = r"D:\tmp\scratch_worktrees"
+QUARANTINE = "_quarantine"  # inside the root; its name can never be passed to this tool
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}")
 AUDIT = Path.home() / ".harness-hooks" / "state" / "scratch_cleanup.jsonl"
 
@@ -70,7 +75,7 @@ def is_link(p: str) -> bool:
 def git(args: list[str], cwd: str) -> tuple[int, str]:
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     try:
-        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=120, env=env)
+        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, encoding="utf-8", errors="surrogateescape", timeout=120, env=env)
         return r.returncode, r.stdout.strip()
     except Exception as exc:  # noqa: BLE001
         return 1, type(exc).__name__
@@ -78,6 +83,14 @@ def git(args: list[str], cwd: str) -> tuple[int, str]:
 
 def same_path(a: str, b: str) -> bool:
     return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
+def ignored_files(folder: str) -> list[str]:
+    """Ignored entries of a worktree, so that whoever deletes the quarantined folder sees them first."""
+    code, listing = git(["status", "--porcelain", "-z", "--ignored", "--ignore-submodules=none"], folder)
+    if code != 0:
+        return ["<git status --ignored failed>"]
+    return [e[3:] for e in listing.split("\0") if e.startswith("!! ")]
 
 
 def worktree_check(target: str) -> tuple[bool, str, str | None]:
@@ -192,6 +205,19 @@ def worktree_released(target: str, main_repo: str) -> tuple[bool, str]:
     return False, "no closed sprint for this branch and the folder was not created by this session"
 
 
+def reserve_ledger(main_repo: str):
+    """Take the lock every ledger writer takes (`.harness/ledger.lock`) and keep it until this process exits, so no
+    task can start depending on the folder between the last check and the removal. None when it cannot be taken;
+    a repository without .harness/ has no such writers."""
+    if not os.path.isdir(os.path.join(main_repo, ".harness")):
+        return True
+    lock = _agentio.file_lock(Path(main_repo) / ".harness" / "ledger", wait=30.0)
+    if not lock.__enter__():
+        return None
+    atexit.register(lock.__exit__, None, None, None)  # out() ends the process with sys.exit
+    return lock
+
+
 def lock_ancestors(path: str) -> list | None:
     """Hold every ancestor of the scratch root and the root itself without delete sharing for the whole run, so the
     containment checked at the start cannot be changed by renaming or replacing a parent. None if any cannot be held."""
@@ -269,6 +295,9 @@ def main() -> None:
             out("refused", 1, path=raw, reason=why)
         if dry:
             out("eligible", 0, path=raw, reason=why)
+        reservation = reserve_ledger(main_repo)
+        if reservation is None:
+            out("refused", 1, path=raw, reason="the Harness ledger is locked by a writer; try again")
         if git(["worktree", "lock", "--reason", "scratch_cleanup", target], main_repo)[0] != 0:
             out("refused", 1, path=raw, reason="could not reserve the worktree (already locked by someone)")
         ok2, why2, _ = worktree_check(target)
@@ -276,12 +305,22 @@ def main() -> None:
         git(["worktree", "unlock", target], main_repo)
         if not (ok2 and rel2):
             out("refused", 1, path=raw, reason=f"changed while reserved: {rel_why2}")
-        code, _ = git(["worktree", "remove", target], main_repo)  # no --force: git re-checks cleanliness now
-        if code != 0:
-            out("refused", 1, path=raw, reason="git worktree remove refused (changed since the check or locked)")
-        if os.path.exists(target):
-            out("partial", 2, path=raw, reason="git removed the registration but files remain")
-        out("removed", 0, path=raw, reason=why)
+        # Nothing is deleted (after the GPT-PM review; see core/DECISION_LOG.md): a released worktree is only renamed into the
+        # quarantine folder, and the operator deletes it by hand. A rename cannot lose or follow anything.
+        quarantine = os.path.join(root, QUARANTINE)
+        try:
+            os.makedirs(quarantine, exist_ok=True)
+        except OSError:
+            out("refused", 1, path=raw, reason="cannot create the quarantine folder")
+        if is_link(quarantine):
+            out("refused", 1, path=raw, reason="the quarantine folder is a link")
+        aside = os.path.join(quarantine, f"{name}-{uuid.uuid4().hex[:8]}")
+        if git(["worktree", "move", target, aside], main_repo)[0] != 0:
+            out("refused", 1, path=raw, reason="cannot move the worktree (in use or locked)")
+        # a detached HEAD lets the merged branch be deleted while the folder still waits in quarantine
+        detached = git(["switch", "--detach"], aside)[0] == 0
+        out("quarantined", 0, path=raw, moved_to=aside, branch_released=detached,
+            ignored=ignored_files(aside), reason=why)
 
     # Safe fallback (GPT-PM round 5, 2026-12-11): no exact ownership registry exists for folders that are not git
     # worktrees, so they are preserved and reported; the operator removes them by hand.

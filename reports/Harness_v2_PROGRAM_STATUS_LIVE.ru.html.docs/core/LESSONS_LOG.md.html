@@ -902,4 +902,16 @@ HK-D02.1 | SHORTCOMING | The ported push gate changed the accepted push form and
 HK-D02.1 | SUCCESS | The report rebuild after the second branch merge was done as a planned step in its own commit.
 
 HK-D02.1 | SUCCESS | The set-aside test updates waited in git stash until the operator confirmed them, then all 70 tests of the three files passed. Why it worked: the edits stayed separate from the merge commits, so the confirmation covered exactly the reviewed diff.
+
+HK-PUSHURL | SHORTCOMING | Installed hooks were copied into the source on the assumption that newer and already installed meant correct; review found four MAJOR defects in the copied code. Layer: author. Rule: a port is reviewed and tested as new code, with a negative case for every destructive or approval path.
+
+HK-PUSHURL | SHORTCOMING | The first fixes for F01, F03 and F04 handled only the reviewer&#x27;s examples and a second review found the neighbouring forms. Layer: author. Rule: fix a deny-pattern finding as a class (any prefix, any position, file versus directory, before and after the last check) and test the class.
+
+HK-PUSHURL | SHORTCOMING | Replacing a tool&#x27;s removal with own deletion lost its handling of read-only entries and left worktrees half removed. Layer: author. Rule: when replacing a destructive tool call, list what it handled and test each, and check every blocker before the first deletion.
+
+HK-D02.1 | SHORTCOMING | Two parallel branches numbered new backlog rows from the same base, so ids collided in two merges in a row and git merged them without a conflict. Layer: author; no gate checks backlog ids. Rule: after every merge that touches docs/BACKLOG.md, list duplicate ids before the commit.
+
+HK-D02.1 | FAILURE | I reported the removal of the Antigravity model block as unauthorized and started restoring it; the decision log held the operator&#x27;s request. My search used words that did not occur in the entry and I did not read the commit&#x27;s own log additions. Layer: author; caught by the implementation agent before any commit. Rule: before calling a removal unauthorized, read the decision and lessons additions of the commit that removed it.
+
+HK-D02.1 | SHORTCOMING | Under load the 8 s budget of agent_visibility can leave snapshot_ok=false, so a real tester run is silently not evidence, and two refusal tests expect the same message and can pass without testing staleness. Layer: test run on a loaded machine. Rule: a refusal test for stale evidence first asserts that the evidence was valid (snapshot_ok true).
 </pre></main></body></html>
