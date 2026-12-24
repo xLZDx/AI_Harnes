@@ -876,3 +876,5 @@ HK-PUSHURL | SHORTCOMING | A test brief asked go_gate to refuse MCP write tools 
 HK-PUSHURL | SHORTCOMING | The first copy of the approval verifier refused only the exact line `VERDICT: BLOCKED`; the test agent showed that `VERDICT: BLOCKED (B1)` beside an APPROVE passed. Layer: author. Rule: a refusal pattern for a verdict matches by line prefix and is tested with trailing text.
 
 HK-PUSHURL | SHORTCOMING | Installed hooks were copied into the source on the assumption that newer and already installed meant correct; review found four MAJOR defects in the copied code. Layer: author. Rule: a port is reviewed and tested as new code, with a negative case for every destructive or approval path.
+
+HK-PUSHURL | SHORTCOMING | The first fixes for F01, F03 and F04 handled only the reviewer's examples and a second review found the neighbouring forms. Layer: author. Rule: fix a deny-pattern finding as a class (any prefix, any position, file versus directory, before and after the last check) and test the class.

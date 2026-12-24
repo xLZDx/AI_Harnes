@@ -33,6 +33,7 @@ import stat
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -95,7 +96,10 @@ def valuable_ignored(target: str) -> tuple[bool, str]:
     if code != 0:
         return True, "git status --ignored failed"
     for entry in listing.split("\0"):
-        if entry.startswith("!! ") and not REGENERABLE_DIRS & set(entry[3:].rstrip("/").split("/")):
+        if not entry.startswith("!! "):
+            continue
+        parts = entry[3:].split("/")  # a directory entry ends with "/", so its last part is empty
+        if not REGENERABLE_DIRS & set(parts[:-1]):
             return True, entry[3:][:120]
     return False, ""
 
@@ -228,6 +232,13 @@ def reserve_ledger(main_repo: str):
     return lock
 
 
+def restore(aside: str, target: str, main_repo: str, raw: str, reason: str) -> None:
+    """Put a worktree that must be kept back where it was; report where it is when that is not possible."""
+    if not os.path.exists(target) and git(["worktree", "move", aside, target], main_repo)[0] == 0:
+        out("refused", 1, path=raw, reason=reason)
+    out("partial", 2, path=raw, left=aside, reason=f"{reason}; kept under the temporary name")
+
+
 def lock_ancestors(path: str) -> list | None:
     """Hold every ancestor of the scratch root and the root itself without delete sharing for the whole run, so the
     containment checked at the start cannot be changed by renaming or replacing a parent. None if any cannot be held."""
@@ -315,11 +326,19 @@ def main() -> None:
         git(["worktree", "unlock", target], main_repo)
         if not (ok2 and rel2):
             out("refused", 1, path=raw, reason=f"changed while reserved: {rel_why2}")
-        code, _ = git(["worktree", "remove", target], main_repo)  # no --force: git re-checks cleanliness now
+        # A file may appear after that check, and `worktree remove` deletes ignored files. Under a random name no
+        # writer of the old path can reach the folder, so the next check is the last word on what gets deleted.
+        aside = os.path.join(root, f"removing-{uuid.uuid4().hex}")
+        if git(["worktree", "move", target, aside], main_repo)[0] != 0:
+            out("refused", 1, path=raw, reason="cannot move the worktree aside (in use or locked)")
+        ok3, why3, _ = worktree_check(aside)
+        if not ok3:
+            restore(aside, target, main_repo, raw, f"changed before removal: {why3}")
+        code, _ = git(["worktree", "remove", aside], main_repo)  # no --force: git re-checks cleanliness now
         if code != 0:
-            out("refused", 1, path=raw, reason="git worktree remove refused (changed since the check or locked)")
-        if os.path.exists(target):
-            out("partial", 2, path=raw, reason="git removed the registration but files remain")
+            restore(aside, target, main_repo, raw, "git worktree remove refused (changed since the check or locked)")
+        if os.path.exists(aside):
+            out("partial", 2, path=raw, left=aside, reason="git removed the registration but files remain")
         out("removed", 0, path=raw, reason=why)
 
     # Safe fallback (GPT-PM round 5, 2026-12-11): no exact ownership registry exists for folders that are not git

@@ -28,10 +28,10 @@ Fx = s46.Fx
 CLEANUP = h.SRC / "harness" / "hooks" / "scratch_cleanup.py"
 SID = "s48-session"
 
-# argv: cleanup source, temp scratch root, probe output file ("" = no probe), lock-probe source, then cleanup args
+# argv: cleanup source, temp scratch root, probe output file ("" = no probe), lock-probe source, race mode ("" = none), cleanup args
 RUNNER = r"""
-import importlib.util, json, subprocess, sys
-src, root, probe_out, probe_src = sys.argv[1:5]
+import importlib.util, json, os, subprocess, sys
+src, root, probe_out, probe_src, mode = sys.argv[1:6]
 spec = importlib.util.spec_from_file_location("scratch_cleanup_s48", src)
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
@@ -39,13 +39,33 @@ m.SCRATCH_ROOT = root
 if probe_out:
     real = m.git
     def wrapped(args, cwd):
-        if args[:2] in (["worktree", "lock"], ["worktree", "unlock"], ["worktree", "remove"]):
+        if args[:2] in (["worktree", "lock"], ["worktree", "unlock"], ["worktree", "move"],
+                        ["worktree", "remove"]):
             r = subprocess.run([sys.executable, "-I", "-c", probe_src, cwd], capture_output=True, text=True)
             with open(probe_out, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps([args[1], r.stdout.strip()]) + "\n")
         return real(args, cwd)
     m.git = wrapped
-sys.argv = [src, *sys.argv[5:]]
+def late(folder):
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "late.db"), "w", encoding="utf-8") as fh:
+        fh.write("late\n")
+if mode:
+    inner, old = m.git, []
+    def racing(args, cwd):
+        if args[:2] == ["worktree", "unlock"]:
+            old.append(args[2])
+        if args[:2] == ["worktree", "remove"] and mode == "old-path":
+            late(old[0])
+        res = inner(args, cwd)
+        if args[:2] == ["worktree", "unlock"] and mode == "before-move":
+            late(args[2])
+        if args[:2] == ["worktree", "move"] and mode == "no-way-back" and args[2] == old[0]:
+            late(args[3])
+            os.mkdir(old[0])
+        return res
+    m.git = racing
+sys.argv = [src, *sys.argv[6:]]
 m.main()
 """
 
@@ -85,7 +105,7 @@ class Box:
         self.main = h.mk_repo(name + "_main")
         h.commit(self.main, ".gitignore", "*.db\n.env*\nnode_modules/\n__pycache__/\n", "ignore rules")
         h.commit(self.main, "sub/deeper/keep.py", "x = 1\n", "nested folder")
-        (self.main / ".git" / "info" / "exclude").write_text(".harness/\nprivate.cfg\n", encoding="utf-8")
+        (self.main / ".git" / "info" / "exclude").write_text(".harness/\nprivate.cfg\nnode_modules\n.dart_tool\n", encoding="utf-8")
         self.root = h.fresh(name + "_root").resolve()
         self.wt = self.root / "wt"
         r = h.git(self.main, "worktree", "add", "-q", "-b", "scratch/x", str(self.wt))
@@ -106,8 +126,8 @@ class Box:
         f.write_text("precious\n", encoding="utf-8")
         return f
 
-    def clean(self, *extra, probe_out=""):
-        r = h.run([h.PY, "-I", "-c", RUNNER, str(CLEANUP), str(self.root), str(probe_out), PROBE, *extra,
+    def clean(self, *extra, probe_out="", mode=""):
+        r = h.run([h.PY, "-I", "-c", RUNNER, str(CLEANUP), str(self.root), str(probe_out), PROBE, mode, *extra,
                    str(self.wt)], self.main,
                   {"CLAUDE_CODE_SESSION_ID": SID, "USERPROFILE": str(self.home), "HOME": str(self.home),
                    "PYTHONDONTWRITEBYTECODE": "1"})
@@ -147,7 +167,8 @@ def test_f01_ignored_file_refuses_and_preserves_the_worktree():
 def test_f01_only_regenerable_ignored_content_does_not_block():
     box = Box("s48_f01_regen")
     for rel in ("__pycache__/a.cpython-314.pyc", "sub/deeper/__pycache__/local.db", "node_modules/p/index.js",
-                "sub/node_modules/p/.env"):
+                "sub/node_modules/p/.env",
+                ".dart_tool/cache.db", "sub/.dart_tool/x/local.db"):
         box.put(rel)
     rc, res = box.clean()
     assert (rc, res["status"]) == (0, "removed"), res
@@ -161,6 +182,62 @@ def test_f01_one_valuable_file_beside_regenerable_content_still_blocks():
     rc, res = box.clean()
     assert (rc, res["status"]) == (1, "refused") and "sub/local.db" in res["reason"], res
     assert kept.is_file() and (box.wt / "node_modules" / "p" / "index.js").is_file()
+
+
+def test_f01a_ignored_file_named_like_a_regenerable_folder_is_preserved():
+    bad = []
+    for rel in ("node_modules", ".dart_tool", "sub/deeper/node_modules", "sub/.dart_tool"):
+        box = Box("s48_f01a")
+        kept = box.put(rel)
+        assert h.git(box.wt, "status", "--porcelain", "--untracked-files=all").out == "", rel
+        rc, res = box.clean()
+        if not (rc == 1 and "ignored file" in res["reason"] and kept.is_file() and box.registration()):
+            bad.append((rel, rc, res, kept.is_file()))
+    assert not bad, bad
+
+
+def _leftovers(box):
+    return sorted(p.name for p in box.root.iterdir() if p.name.startswith("removing-"))
+
+
+def test_f01b_file_appearing_after_the_last_inspection_is_preserved_in_place():
+    box = Box("s48_f01b_late")
+    rc, res = box.clean(mode="before-move")
+    assert (rc, res["status"]) == (1, "refused") and "late.db" in res["reason"], res
+    assert (box.wt / "late.db").read_text(encoding="utf-8") == "late\n"
+    assert (box.wt / "sub" / "deeper" / "keep.py").is_file() and box.registration() and not _leftovers(box)
+    assert "\nlocked" not in box.registration()
+
+
+def test_f01b_file_written_to_the_old_path_after_the_move_survives():
+    box = Box("s48_f01b_old")
+    rc, res = box.clean(mode="old-path")
+    assert (rc, res["status"]) == (0, "removed"), res
+    assert (box.wt / "late.db").read_text(encoding="utf-8") == "late\n"
+    assert box.registration() is None and not _leftovers(box)
+
+
+def test_f01b_failed_move_refuses_without_deleting():
+    box = Box("s48_f01b_busy")
+    busy = subprocess.Popen([h.PY, "-I", "-c", "import sys; print('in', flush=True); sys.stdin.readline()"],
+                            cwd=str(box.wt), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert busy.stdout.readline().strip() == "in"  # a process standing in the folder blocks its rename
+        rc, res = box.clean()
+    finally:
+        busy.communicate("\n", timeout=60)
+    assert (rc, res["status"]) == (1, "refused") and "cannot move" in res["reason"], res
+    assert (box.wt / "sub" / "deeper" / "keep.py").is_file() and (box.wt / ".git").is_file()
+    assert box.registration() and not _leftovers(box)
+
+
+def test_f01b_when_the_old_path_is_taken_the_folder_is_kept_and_named():
+    box = Box("s48_f01b_stuck")
+    rc, res = box.clean(mode="no-way-back")
+    assert (rc, res["status"]) == (2, "partial"), res
+    aside = Path(res["left"])
+    assert aside.parent == box.root and aside.name.startswith("removing-"), res
+    assert (aside / "late.db").is_file() and (aside / "sub" / "deeper" / "keep.py").is_file()
 
 
 # ---- F02: ledger write lock -----------------------------------------------------------------------------------------
@@ -190,7 +267,7 @@ def test_f02_writer_cannot_take_the_lock_until_removal_is_over():
     rc, res = box.clean(probe_out=seen)
     assert (rc, res["status"]) == (0, "removed"), res
     rows = [json.loads(x) for x in seen.read_text(encoding="utf-8").splitlines()]
-    assert rows == [["lock", "held"], ["unlock", "held"], ["remove", "held"]], rows
+    assert rows == [["lock", "held"], ["unlock", "held"], ["move", "held"], ["remove", "held"]], rows
     assert probe_lock(box.main) == "free"
 
 
@@ -218,7 +295,8 @@ def test_f03_primary_sync_accepts_only_unscoped_or_full_sprint_requests():
     sprint = "HARNESS_REVIEW_SCOPE: SPRINT S1\n"
     commit_scope = "HARNESS_REVIEW_SCOPE: COMMIT x\n"
     bad = []
-    for label, request in (("unscoped", head), ("full sprint", sprint + head + base + target)):
+    for label, request in (("unscoped", head), ("full sprint", sprint + head + base + target),
+                           ("prose naming the marker", "The HARNESS_REVIEW_SCOPE marker is in the docs.\n" + head)):
         fx.messages(request=request)
         reason = fx.decide(push)
         if reason is not None:
@@ -228,6 +306,9 @@ def test_f03_primary_sync_accepts_only_unscoped_or_full_sprint_requests():
             ("bulleted commit", "- " + commit_scope + head),
             ("numbered commit", "1. " + commit_scope + head),
             ("quoted commit", "> " + commit_scope + head),
+            ("link commit", "[Review](#review) HARNESS_REVIEW_SCOPE: COMMIT T1\n" + head),
+            ("escaped commit", "HARNESS\\_REVIEW\\_SCOPE: COMMIT T1\n" + head),
+            ("bold marker commit", "**HARNESS_REVIEW_SCOPE**: COMMIT T1\n" + head),
             ("commit with base and target", commit_scope + head + base + target),
             ("supersede", "HARNESS_REVIEW_SCOPE: SUPERSEDE x\n" + head + base + target),
             ("two sprint scopes", sprint + sprint + head + base + target),
@@ -247,6 +328,8 @@ def test_f03_sprint_push_refuses_a_bulleted_commit_scope_beside_the_sprint_scope
     fx.allowed()  # the same request without the extra line is accepted
     fx.messages(request=fx.request_text() + "- HARNESS_REVIEW_SCOPE: COMMIT x\n")
     fx.refused("not a full-sprint review of S1")
+    fx.messages(request=fx.request_text() + "[Review](#review) HARNESS_REVIEW_SCOPE: COMMIT T1\n")
+    fx.refused("not a full-sprint review of S1")
 
 
 # ---- F04: decorated refusals ----------------------------------------------------------------------------------------
@@ -256,7 +339,8 @@ def test_f04_decorated_refusal_beside_a_bare_approve_refuses():
     head = f"HEAD: {fx.sha}\n"
     bad = []
     for line in ("**VERDICT:** REQUEST_CHANGES", "VERDICT: **REVISE**", "- VERDICT: REJECT",
-                 "__VERDICT:__ BLOCKED", "VERDICT: NEEDS_WORK", "- REJECT", "- **REJECT**", "1. BLOCKED"):
+                 "__VERDICT:__ BLOCKED", "VERDICT: NEEDS_WORK", "- REJECT", "- **REJECT**", "1. BLOCKED", "> - VERDICT: REQUEST_CHANGES",
+                 "- - VERDICT: REVISE", "> 1. VERDICT: REJECT", "> - REJECT"):
         for reply in (f"APPROVE\n{line}\n{head}", f"{line}\nVERDICT: APPROVE\n{head}"):
             fx.messages(reply=reply)
             reason = fx.decide()
