@@ -914,3 +914,7 @@ HK-D02.1 | FAILURE | I reported the removal of the Antigravity model block as un
 HK-D02.1 | SHORTCOMING | Under load the 8 s budget of agent_visibility can leave snapshot_ok=false, so a real tester run is silently not evidence, and two refusal tests expect the same message and can pass without testing staleness. Layer: test run on a loaded machine. Rule: a refusal test for stale evidence first asserts that the evidence was valid (snapshot_ok true).
 
 HK-D02.1 | SUCCESS | Rerunning only the four failed tests one at a time separated load failures from merge regressions without another full run of the 27 minute file. Why it worked: the failures named the evidence path, and the rerun also read snapshot_ok.
+
+HK-D02.1 | SHORTCOMING | The sprint gates checked only that a verify said pass, not that it still covered the code, although the task state already used the freshness rule. Layer: author and earlier tests, which always recorded the verify on the last commit; found by the GPT-PM advisory review and confirmed by code reading. Rule: when evidence has a freshness rule, every gate that reads the evidence calls that one function, and a test commits code after the evidence.
+
+HK-D02.1 | SHORTCOMING | A tester run with six test files did not fit its 40 minute limit on a machine at full CPU load, so part of the set is NOT_RUN. Layer: author of the brief. Rule: check the CPU load and the known duration of each file before setting the limit, and give the slow file its own run.

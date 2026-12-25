@@ -762,7 +762,7 @@ def c_sprint_regression(a, d):
         (float((t.get("verify") or {}).get("run_start") or 0.0) for t in s.get("tasks", []) if not t.get("blocked")),
         default=0.0,
     )
-    not_verified = [t["id"] for t in s.get("tasks", []) if not t.get("blocked") and (t.get("verify") or {}).get("result") != "pass"]
+    not_verified = unverified_tasks(s)
     if not_verified:
         sys.exit(f"ledger: sprint-regression requires all non-blocked tasks verified pass first (pending: {', '.join(not_verified)})")
     run_starts_by_role = {
@@ -997,8 +997,14 @@ def unrecorded_code_commits(delta: set[str], candidates: list[dict]) -> list[str
 
 
 def unverified_tasks(sprint: dict) -> list[str]:
-    return [t["id"] for t in sprint.get("tasks", [])
-            if not t.get("blocked") and (t.get("verify") or {}).get("result") != "pass"]
+    """Non-blocked tasks without a passing verify that still covers their code: a pass recorded before a later
+    product-code commit of the task is stale and does not count."""
+    pending = []
+    for t in sprint.get("tasks", []):
+        v = t.get("verify") or {}
+        if not t.get("blocked") and (v.get("result") != "pass" or not _evidence_fresh(t, v.get("task_commit"))):
+            pending.append(t["id"])
+    return pending
 
 
 def pushes_to_origin(remote: str | None, url: str | None) -> bool:
