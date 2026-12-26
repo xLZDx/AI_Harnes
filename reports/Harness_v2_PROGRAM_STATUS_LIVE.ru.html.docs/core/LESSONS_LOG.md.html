@@ -878,4 +878,6 @@ HK-TESTSTAND.1 | FAILURE | The re-sync of the runner in b445cac deleted the cons
 HK-TESTSTAND.1 | SUCCESS | The tester&#x27;s mutation check showed that one guard (the slot-root check of the removal script) survived its removal because another check covered the same case whenever the list had entries; the tester added the empty-list case. Why it worked: every guard was removed in a copy and a test had to fail. Rule: keep the remove-the-guard step for every safety check, one guard at a time.
 
 HK-TESTSTAND.1 | SUCCESS | Sending each fix commit to GPT-PM while the tester wrote cases for the same commit gave two independent reads per round, and both found the lost constant in b445cac. Why it worked: the reviewer read the whole file, the tester ran the real copy function through a fake transport. Rule: on a safety fix give the reviewer the complete file, not only the diff, and have the tester run the real function at least once.
+
+HK-TESTSTAND.1 | SUCCESS | Asking GPT-PM for a bare `VERDICT: APPROVE` or `VERDICT: REVISE` line and for no other line starting with a verdict-like word let the ledger record three replies in a row after it had refused the first two. Why it worked: the ledger parser reads any such line as a second verdict (B127). Rule: until B127 is fixed, put that format request at the end of every review request.
 </pre></main></body></html>
