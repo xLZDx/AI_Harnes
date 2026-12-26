@@ -888,3 +888,5 @@ HK-PUSHURL | FAILURE | The source rules were aligned to the installed gate witho
 HK-PUSHURL | SUCCESS | Comparing the installed and the new gate on one command list before asking to install showed which agent commands change, including node test commands the main session loses. Rule: before installing a gate, run old and new on the same commands and show the differences.
 
 HK-PUSHURL | SUCCESS | An install done by another session was recorded only after the installed and backup hashes were recomputed here, with the relayed approval marked as relayed. Rule: record another session's action as its report plus what was checked.
+
+HK-PUSHURL | SHORTCOMING | The fix was built on a local main that carried an open sprint, so it cannot be delivered on its own; this surfaced only after it was approved and installed. Layer: author. Rule: before cutting a fix branch, check `git rev-list origin/main..<base>` and start from origin/main when the base holds other open work.
