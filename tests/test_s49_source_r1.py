@@ -48,7 +48,9 @@ def check(commands, agents, needle):
 
 
 NAMED = ("pytest tests/test_a.py", "python -m pytest tests/test_a.py::test_one", "npx vitest run src/a.test.ts",
-         "npm test -- tests/a.test.ts", "npm run test -- tests/a.test.ts", "python -m unittest tests.test_a")
+         "python -m unittest tests.test_a",
+         "pytest tests/test_a.py::T::t", "deno test tests/a.test.ts", "node tests/test_a.mjs", "bun test tests/a.test.ts",
+         "pytest -k x tests/test_a.py")
 FULL = ("pytest", "pytest -q", "python -m pytest", "npm test", "npm run test", "pnpm test", "yarn test", "npx vitest",
         "vitest run", "jest", "python -m unittest", "python -m unittest discover")
 SCRIPT = ("python -I tests/test_x.py", "python tests/functional_x.py")
@@ -64,6 +66,46 @@ def test_named_test_files_are_refused_for_main_session_and_other_subagent():
 
 def test_full_suites_are_refused_for_everyone():
     check(FULL, EVERYONE, "would run a whole test suite")
+
+
+# review findings: a run that is not bounded to named test files is a whole suite, whoever asks
+WIDENED = ("pytest tests/ tests/test_a.py", "pytest tests/test_a.py tests/", "python -m pytest tests/ tests/test_a.py",
+           "pytest tests/test_*.py", "pytest tests/*.py tests/test_a.py", "pytest -k x", "pytest -k x tests/")
+PACKAGE_SCRIPTS = ("npm test -- tests/a.test.ts", "npm run test -- tests/a.test.ts", "npm t -- tests/a.test.ts",
+                   "yarn test:unit x.test.ts", "yarn test tests/a.test.ts", "pnpm test tests/a.test.ts",
+                   "pnpm run test tests/a.test.ts", "npm run test:unit -- tests/a.test.ts", "bun run test tests/a.test.ts")
+BARE_FILTER = ("npx vitest run a.test.ts", "vitest a.test.ts", "jest a.test.ts", "npx vitest run auth", "jest auth",
+               "npx vitest run auth src/a.test.ts", "jest src/a.test.ts auth", "npx vitest run src/ src/a.test.ts")
+MIXED = ("flutter test test/x_test.dart test/", "flutter test test/ test/x_test.dart",
+         "go test ./... x_test.go", "go test x_test.go ./pkg", "playwright test tests/x.spec.ts tests/",
+         "playwright test auth tests/x.spec.ts")
+RUNTIME_DIR = ("node --test", "node --test tests/", "node --test tests/a.test.mjs tests/", "deno test", "deno test tests/",
+               "deno test tests/a.test.ts tests/", "bun test", "bun test tests/", "bun test tests/a.test.ts tests/")
+VERIFY_SCRIPTS = ("node scripts/verify_all.js", "tsx scripts/verify.ts", "deno run scripts/verify.ts")
+
+
+def test_directory_or_glob_beside_a_file_is_a_whole_suite():
+    check(WIDENED, EVERYONE, "would run a whole test suite")
+
+
+def test_package_scripts_with_a_file_name_are_a_whole_suite():
+    check(PACKAGE_SCRIPTS, EVERYONE, "would run a whole test suite")
+
+
+def test_vitest_jest_filter_that_is_not_a_path_is_a_whole_suite():
+    check(BARE_FILTER, EVERYONE, "would run a whole test suite")
+
+
+def test_mixed_target_lists_for_flutter_go_playwright_are_a_whole_suite():
+    check(MIXED, EVERYONE, "would run a whole test suite")
+
+
+def test_runtime_test_runner_without_a_file_or_with_a_directory_is_a_whole_suite():
+    check(RUNTIME_DIR, EVERYONE, "would run a whole test suite")
+
+
+def test_javascript_and_typescript_verify_scripts_are_refused_for_everyone():
+    check(VERIFY_SCRIPTS, EVERYONE, "is a verify script, which is prohibited")
 
 
 def test_plain_python_test_script_is_allowed_for_main_session_and_test_agents():

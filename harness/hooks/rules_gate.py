@@ -33,7 +33,7 @@ ALTERNATIVE = ("Allowed instead: ask functional-test-reviewer, tdd-guide or e2e-
                "files (for example `pytest tests/test_x.py`, `npx vitest run path/to/file.test.ts`); the main session "
                "may run a plain `python -I tests/test_x.py`.")
 FILE_RE = re.compile(r"\.(py|[cm]?[jt]sx?|dart|go|rs|java|kt|cs|rb|php)(::|:\d+|$)", re.I)
-VERIFY_FILE_RE = re.compile(r"^verify([_.-][\w.-]*)?\.(py|sh|ps1|js|mjs|cjs|bat|cmd)$", re.I)
+VERIFY_FILE_RE = re.compile(r"^verify([_.-][\w.-]*)?\.(py|sh|ps1|js|mjs|cjs|ts|tsx|mts|cts|bat|cmd)$", re.I)
 PY_BASES = {"python", "python3", "py", "pypy", "pypy3"}
 SHELLS = {"bash", "sh", "zsh", "dash", "pwsh", "powershell", "cmd"}
 WRAPPERS = {"env", "time", "call", "nohup", "sudo", "doas", "command", "exec", "start-process", "poetry", "pipenv", "uv",
@@ -240,9 +240,10 @@ def looks_like_test(a: str) -> bool:
     return any(d.lower() in TEST_DIRS for d in parts[:-1])
 
 
-def has_file(args: list[str]) -> bool:
-    """True when a test-looking path appears that is not the value of a flag (a config / plugin / setup file is no test)."""
-    skip = False
+def only_files(args: list[str], is_file=looks_like_test, vflags: frozenset = frozenset()) -> bool:
+    """True when the run is bounded to named test files: at least one target, and every argument that is not a flag or a
+    flag's value is such a file. A directory, a glob or a bare filter beside a file widens the run."""
+    skip, found = False, False
     for a in args:
         if skip:
             skip = False
@@ -250,12 +251,42 @@ def has_file(args: list[str]) -> bool:
         if a == "--":
             continue
         if is_flag(a):
-            if "=" not in a and a in TEST_VFLAGS:
+            if "=" not in a and (a in TEST_VFLAGS or a in vflags or a in ("--tb", "--maxfail", "--timeout")):
                 skip = True
             continue
-        if looks_like_test(a):
-            return True
-    return False
+        if any(c in a for c in "*?[{") and "::" not in a:
+            return False
+        if not is_file(a):
+            return False
+        found = True
+    return found
+
+
+def path_like_test(a: str, cwd) -> bool:
+    """vitest and jest read a positional as a filter, so a bare name can match many files: it must be a path."""
+    return looks_like_test(a) and ("/" in a or "\\" in a or os.path.isfile(os.path.join(str(cwd), a)))
+
+
+def script_runtime(b: str, rest: list[str], cwd: str) -> list[tuple]:
+    """node / tsx / ts-node / deno: their own test runners, verify scripts and test scripts run by path."""
+    plain = skip_flags(rest, {"-r", "--require", "--loader", "--import", "--env-file"})
+    if b == "node" and any(a == "--test" or a.startswith("--test=") for a in rest):
+        return [("named-test" if only_files(rest) else "full-test", "node --test", cwd)]
+    if b == "deno" and plain and plain[0].lower() == "test":
+        return [("named-test" if only_files(plain[1:]) else "full-test", "deno test", cwd)]
+    if b == "deno" and plain and plain[0].lower() == "run":
+        plain = skip_flags(plain[1:], set())
+    script = plain[0] if plain else ""
+    if not script:
+        return []
+    sname = script.replace("\\", "/").rsplit("/", 1)[-1]
+    if VERIFY_FILE_RE.match(sname):
+        return [("verify", f"verify script {sname}", cwd)]
+    sp = script.replace("\\", "/").lower()
+    if (re.search(r"(^|/)(tests?|e2e)/", sp)
+            or re.search(r"(^|/)(test_|functional_|e2e_)[^/]*\.([cm]?[jt]s)$|(\.|_)(test|spec)\.([cm]?[jt]s)$", sp)):
+        return [("named-test", f"{b} {sname}", cwd)]
+    return []
 
 
 def skip_flags(args: list[str], vflags: set) -> list[str]:
@@ -438,7 +469,8 @@ def classify(tokens: list[str], cwd: str, depth: int = 0, command_env: bool = Fa
             return []
         sub, after = args[0].lower(), args[1:]
         if sub in ("test", "t", "tst"):
-            return [("named-test" if has_file(after) else "full-test", f"{b} test", cwd)]
+            named = b == "bun" and only_files(after)
+            return [("named-test" if named else "full-test", f"{b} test", cwd)]
         if sub in ("run", "run-script", "run-s", "run-p"):
             after = skip_flags(after, PKG_VFLAGS)
             if not after:
@@ -446,7 +478,7 @@ def classify(tokens: list[str], cwd: str, depth: int = 0, command_env: bool = Fa
             script = after[0]
             k = script_kind(script)
             if k == "test":
-                return [("named-test" if has_file(after[1:]) else "full-test", f"{b} run {script}", cwd)]
+                return [("full-test", f"{b} run {script}", cwd)]
             if k:
                 return [(k, f"{b} run {script}", cwd)]
             return []
@@ -461,7 +493,7 @@ def classify(tokens: list[str], cwd: str, depth: int = 0, command_env: bool = Fa
             return classify([b, *a2], cwd, depth + 1, True) if a2 else []
         k = script_kind(sub)
         if k == "test":
-            return [("named-test" if has_file(after) else "full-test", f"{b} {sub}", cwd)]
+            return [("full-test", f"{b} {sub}", cwd)]
         if k:
             return [(k, f"{b} {sub}", cwd)]
         return classify(args, cwd, depth + 1, True) if b in ("pnpm", "yarn", "bun") else []
@@ -487,14 +519,20 @@ def classify(tokens: list[str], cwd: str, depth: int = 0, command_env: bool = Fa
         return []
 
     if b in ("pytest", "py.test"):
-        return [("named-test" if has_file(rest) else "full-test", "pytest", cwd)]
+        return [("named-test" if only_files(rest) else "full-test", "pytest", cwd)]
     if b == "unittest":
         names = [a for a in rest if not is_flag(a) and a.lower() != "discover"]
         return [("named-test" if names and "discover" not in [a.lower() for a in rest] else "full-test", "unittest", cwd)]
     if b in ("vitest", "jest"):
-        return [("named-test" if has_file(rest) else "full-test", b, cwd)]
+        targets = rest[1:] if rest[:1] == ["run"] else rest
+        bounded = only_files(targets, lambda a: path_like_test(a, cwd))
+        return [("named-test" if bounded else "full-test", b, cwd)]
     if b in ("flutter", "dart", "go", "cargo", "playwright", "dotnet", "mvn", "mvnw", "gradle", "gradlew"):
         r = classify_runner(b, rest, cwd)
+        if r:
+            return r
+    if b in ("node", "tsx", "ts-node", "deno"):
+        r = script_runtime(b, rest, cwd)
         if r:
             return r
     if b in ("eslint", "eslint_d", "ruff", "flake8", "pylint", "biome"):
@@ -513,17 +551,19 @@ def classify_runner(b: str, rest: list[str], cwd: str) -> list[tuple]:
     args = [a for a in rest if not a.startswith("+")]  # cargo +nightly test
     plain = [a for a in args if not is_flag(a)]
     sub = plain[0].lower() if plain else ""
-    ext_named = lambda ext: has_file(args) or any(not is_flag(a) and a.lower().endswith(ext) for a in args)  # noqa: E731
+    after = args[args.index(plain[0]) + 1:] if plain else []
     if b in ("flutter", "dart") and sub == "test":
-        return [("named-test" if ext_named(".dart") else "full-test", f"{b} test", cwd)]
+        named = only_files(after, lambda a: a.lower().endswith(".dart") and looks_like_test(a),
+                           frozenset({"--name", "--plain-name", "--tags", "--concurrency"}))
+        return [("named-test" if named else "full-test", f"{b} test", cwd)]
     if b == "go" and sub == "test":
-        named = any(not is_flag(a) and a.lower().endswith("_test.go") for a in args)
+        named = only_files(after, lambda a: a.lower().endswith("_test.go"), frozenset({"-run", "-count", "-timeout"}))
         return [("named-test" if named else "full-test", "go test", cwd)]
     if b == "cargo" and sub == "test":
         named = any(a == "--test" or a.startswith("--test=") for a in args)
         return [("named-test" if named else "full-test", "cargo test", cwd)]
     if b == "playwright" and sub == "test":
-        return [("named-test" if has_file(args[args.index(plain[0]) + 1:]) else "full-test", "playwright test", cwd)]
+        return [("named-test" if only_files(after, vflags=frozenset({"--grep", "-g"})) else "full-test", "playwright test", cwd)]
     if b == "dotnet" and sub == "test":
         return [("full-test", "dotnet test", cwd)]
     if b in ("mvn", "mvnw") and "test" in [a.lower() for a in plain]:
