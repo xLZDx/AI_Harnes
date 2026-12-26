@@ -11,16 +11,20 @@ Usage (from any project, with any Python 3.9+; standard library only):
 What it does:
   * picks the first reachable stand address from ~/.claude/teststand.json (LAN, then Tailscale);
   * sync copies only changed files (git-tracked plus untracked-not-ignored) into <root>\\<slot> on the stand, one slot per local checkout path, and removes files that
-    disappeared locally; files whose name looks like a secret (.env, private keys, credential
-    files) are never copied, tracked or not, and a git checkout that git cannot list is refused;
+    disappeared locally. Never copied: files git ignores (also when git still tracks them), files
+    whose name looks like a secret (.env, private keys, credential files), and anything reached
+    through a link or junction. A git checkout that git cannot list is refused, and a folder
+    outside git is copied only with --plain. The name filter is a safeguard, not proof that the
+    copied files hold no secret: keep secrets out of tracked files;
   * run syncs, then runs the command in the slot with the slot's virtual environment first on
     PATH, streams the output, saves a local log and exits with the remote exit code;
   * --gpu takes an exclusive GPU lock on the stand so two GPU runs never overlap; a lock whose
     owner process is gone is taken over;
   * --timeout kills only this run's own process tree on the stand (exit code 124).
 
-It never touches other processes on the stand and never copies ignored files or secrets, and it
-deletes on the stand only files inside the slot of the project being synced.
+It never touches other processes on the stand and never copies ignored files or secret-named files.
+It writes and deletes on the stand only inside the slot of the project being synced, and refuses a
+slot, a stand root or a folder inside the slot that is a link or junction.
 """
 from __future__ import annotations
 
@@ -48,11 +52,27 @@ SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".pytest_ca
 STALE_LOCK_SEC = 120
 # Names that are never copied to the stand, whether git tracks them or not (the stand is shared).
 SECRET_NAME_RE = re.compile(
-    r"""^(?:\.env(?:\..*)?|.*\.env|\.netrc|_netrc|\.npmrc|\.pypirc|\.git-credentials|\.htpasswd
+    r"""^(?:\.env(?:\..*)?|.*\.env|\.envrc|kubeconfig|\.netrc|_netrc|\.npmrc|\.pypirc|\.git-credentials|\.htpasswd
         |id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|.*\.(?:pem|key|pfx|p12|jks|keystore|kdbx|ppk)
-        |(?:credentials|secrets?|.*[._-]secrets?)(?:\.(?:json|ya?ml|toml|ini|txt|cfg|conf|xml|csv))?
         |service[._-]?account.*\.json)$""", re.IGNORECASE | re.VERBOSE)
+SECRET_WORDS = {"secret", "secrets", "credential", "credentials"}
+SECRET_DATA_EXT = {"", ".json", ".yaml", ".yml", ".toml", ".ini", ".txt", ".cfg", ".conf", ".xml", ".csv",
+                   ".properties"}
 SECRET_TEMPLATE_RE = re.compile(r"\.(?:example|sample|template|dist)$", re.IGNORECASE)
+REPARSE_POINT = 0x400  # Windows file attribute of a junction, symlink or other reparse point
+# PowerShell used on the stand before anything is written or deleted there. Assert-Plain refuses a path with a
+# link or junction anywhere from the drive down; Assert-NoLinks refuses a link or junction folder inside a folder.
+PS_LINK_GUARD = """$ErrorActionPreference='Stop'
+function Assert-Plain($p) { $q=[IO.Path]::GetFullPath($p)
+  while ($q) { try { $a=[IO.File]::GetAttributes($q) } catch [IO.FileNotFoundException],[IO.DirectoryNotFoundException] { $a=$null }
+    if ($a -ne $null -and ($a -band [IO.FileAttributes]::ReparsePoint)) { throw "$q is a link or junction" }
+    $q = Split-Path -Parent $q } }
+function Assert-NoLinks($d) { if (-not [IO.Directory]::Exists($d)) { return }
+  $s = New-Object System.Collections.Stack; $s.Push($d)
+  while ($s.Count) { foreach ($x in [IO.Directory]::GetDirectories($s.Pop())) {
+    if ([IO.File]::GetAttributes($x) -band [IO.FileAttributes]::ReparsePoint) { throw "$x is a link or junction" }
+    $s.Push($x) } } }
+"""
 
 
 def fail(message: str, code: int = 2) -> "None":
@@ -72,18 +92,41 @@ def load_config() -> dict:
     return cfg
 
 
-def lan_candidates(cfg: dict) -> list:
-    """Local-network addresses to try, in order: configured, by host name, by network-card (MAC) address.
+def lookup_name(hostname: str, limit: float = 5.0) -> list:
+    """Resolve a host name with a time limit (the system resolver has none and can stall)."""
+    found: list = []
 
-    The router may hand the laptop a new address, so the name and the MAC table are fallbacks. Only private
-    local-network IPv4 addresses are accepted; whichever address answers must still present the pinned host key.
-    """
-    found = list(cfg["addresses"])
-    if cfg.get("hostname"):
+    def work() -> None:
         try:
-            found += [info[4][0] for info in socket.getaddrinfo(cfg["hostname"], 22, socket.AF_INET)]
+            found.extend(info[4][0] for info in socket.getaddrinfo(hostname, 22, socket.AF_INET))
         except OSError:
             pass
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(limit)
+    return [] if thread.is_alive() else list(found)
+
+
+def only_lan(addresses: list) -> list:
+    result = []
+    for addr in addresses:
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            continue
+        if ip.version == 4 and ip.is_private and not ip.is_loopback and not ip.is_link_local and addr not in result:
+            result.append(addr)
+    return result
+
+
+def discover(cfg: dict) -> list:
+    """Fallback when the configured addresses do not answer: find the laptop by name, then by MAC address.
+
+    The router may hand the laptop a new address. Only private local-network IPv4 addresses are accepted, and
+    whichever address answers must still present the pinned host key.
+    """
+    found = lookup_name(cfg["hostname"]) if cfg.get("hostname") else []
     macs = {m.lower().replace(":", "-") for m in cfg.get("macs", [])}
     if macs:
         try:
@@ -94,26 +137,29 @@ def lan_candidates(cfg: dict) -> list:
             parts = line.split()
             if len(parts) >= 2 and parts[1].lower() in macs:
                 found.append(parts[0])
-    result = []
-    for addr in found:
-        try:
-            ip = ipaddress.ip_address(addr)
-        except ValueError:
-            continue
-        if ip.version == 4 and ip.is_private and not ip.is_loopback and not ip.is_link_local and addr not in result:
-            result.append(addr)
-    return result
+    return only_lan(found)
 
 
-def resolve(cfg: dict) -> str:
-    forced = os.environ.get("TESTSTAND_ADDR")
-    candidates = [forced] if forced else lan_candidates(cfg)
-    for addr in candidates:
+def first_open(addresses: list) -> str:
+    for addr in addresses:
         try:
             with socket.create_connection((addr, 22), timeout=3):
                 return addr
         except OSError:
             continue
+    return ""
+
+
+def resolve(cfg: dict) -> str:
+    forced = os.environ.get("TESTSTAND_ADDR")
+    candidates = [forced] if forced else only_lan(cfg["addresses"])
+    addr = first_open(candidates)
+    if not addr and not forced:
+        extra = [a for a in discover(cfg) if a not in candidates]
+        candidates += extra
+        addr = first_open(extra)
+    if addr:
+        return addr
     fail("stand unreachable on the local network (tried " + ", ".join(candidates) +
          ", port 22); is the laptop on and in the same network?", 3)
 
@@ -150,8 +196,46 @@ def project_dir(raw: str) -> Path:
 
 
 def is_secret_name(rel: str) -> bool:
-    """True when any part of the path is named like a secret; templates such as .env.example are not."""
-    return any(SECRET_NAME_RE.match(part) and not SECRET_TEMPLATE_RE.search(part) for part in rel.split("/"))
+    """True when the path names a secret: a secret-named folder anywhere in it, or a secret-named file.
+
+    Only a file may be a template (.env.example, credentials.json.sample); a folder never is. A file whose name
+    holds the word secret(s) or credential(s) counts when it is a data file (json, yaml, ini, no extension ...),
+    so code such as secret_store.py is still copied.
+    """
+    parts = rel.split("/")
+    for folder in parts[:-1]:
+        if SECRET_NAME_RE.match(SECRET_TEMPLATE_RE.sub("", folder)) or folder.lower() in SECRET_WORDS:
+            return True
+    leaf = parts[-1].lower()
+    if SECRET_TEMPLATE_RE.search(leaf):
+        return False
+    if SECRET_NAME_RE.match(leaf):
+        return True
+    stem, ext = os.path.splitext(leaf)
+    return ext in SECRET_DATA_EXT and any(word in SECRET_WORDS for word in re.split(r"[._-]+", stem))
+
+
+def is_link(path: Path) -> bool:
+    """True for a symlink, a junction or any other reparse point; an unreadable entry counts as a link."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return True
+    return path.is_symlink() or bool(getattr(info, "st_file_attributes", 0) & REPARSE_POINT)
+
+
+def behind_link(project: Path, rel: str, seen: dict) -> bool:
+    """True when the file or any folder between the project and the file is a link or junction."""
+    path = project
+    parts = rel.split("/")
+    for index, part in enumerate(parts):
+        path = path / part
+        if index < len(parts) - 1:
+            if path not in seen:
+                seen[path] = is_link(path)
+            if seen[path]:
+                return True
+    return is_link(path)
 
 
 def safe_rel(rel: object) -> bool:
@@ -167,33 +251,60 @@ def in_git_checkout(project: Path) -> bool:
     return any((folder / ".git").exists() for folder in (project, *project.parents))
 
 
-def list_files(project: Path) -> list:
-    """Relative POSIX paths to copy: git-tracked + untracked-not-ignored; a plain walk only outside git."""
+def git_list(project: Path, *flags: str):
+    """Paths from git ls-files with the given flags, or None when git cannot answer."""
     try:
-        git = subprocess.run(["git", "-C", str(project), "ls-files", "-co", "--exclude-standard", "-z"],
+        git = subprocess.run(["git", "-C", str(project), "ls-files", *flags, "--exclude-standard", "-z"],
                              capture_output=True)
-        listed = git.returncode == 0
     except OSError:
-        listed = False
-    if listed:
-        rels = [r.decode("utf-8", "surrogateescape") for r in git.stdout.split(b"\0") if r]
-    elif in_git_checkout(project):
+        return None
+    if git.returncode != 0:
+        return None
+    return {r.decode("utf-8", "surrogateescape") for r in git.stdout.split(b"\0") if r}
+
+
+def list_files(project: Path, plain: bool = False) -> list:
+    """Relative POSIX paths to copy: git-tracked + untracked, minus everything git ignores.
+
+    A folder outside git has no ignore rules, so it is copied only on request (plain), by a walk that does not
+    enter links or junctions.
+    """
+    rels = git_list(project, "-co")
+    ignored = git_list(project, "-ci") if rels is not None else None  # tracked files that an ignore rule names
+    if rels is not None and ignored is not None:
+        return sorted(rels - ignored)
+    if in_git_checkout(project):
         # Without git the ignore rules are unknown, so ignored files (secrets among them) could be copied.
         fail(f"git could not list the files of {project}; nothing was copied", 4)
-    else:
-        rels = []
-        for base, dirs, files in os.walk(project):
-            dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
-            for name in files:
-                rels.append(Path(base, name).relative_to(project).as_posix())
-    return sorted(set(rels))
+    if not plain:
+        fail(f"{project} is not a git checkout, so its ignore rules are unknown; nothing was copied. "
+             f"Pass --plain to copy a folder outside git (secret-named files and links are still left out).", 4)
+    rels = set()
+    for base, dirs, files in os.walk(project):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not is_link(Path(base, d))]
+        for name in files:
+            rels.add(Path(base, name).relative_to(project).as_posix())
+    return sorted(rels)
+
+
+def check_dest(cfg: dict, addr: str, dest: str) -> None:
+    """Refuse to write into dest on the stand when it, a folder above it or a folder inside it is a link."""
+    done = ps(cfg, addr, PS_LINK_GUARD + f"""try {{ Assert-Plain '{dest}'; Assert-NoLinks '{dest}'; 'PLAIN' }}
+catch {{ "REFUSED $($_.Exception.Message)"; exit 1 }}""")
+    if done.returncode != 0 or "PLAIN" not in done.stdout or "REFUSED" in done.stdout:
+        fail(f"{dest} on the stand is not a plain folder; nothing was written: "
+             f"{(done.stdout + done.stderr).strip()}", 4)
 
 
 def push_tar(cfg: dict, addr: str, dest: str, members: list) -> None:
     """Stream files into dest on the stand. members: (arcname, Path | bytes)."""
+    check_dest(cfg, addr, dest)
     cmd = f'(if not exist "{dest}" mkdir "{dest}") && tar -xf - -C "{dest}"'
     proc = subprocess.Popen(ssh_base(cfg, addr) + [cmd], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    guard = threading.Timer(COPY_LIMIT_SEC, proc.kill)  # a stalled copy ends as a reported failure
+    guard.daemon = True
+    guard.start()
     try:
         with tarfile.open(fileobj=proc.stdin, mode="w|", format=tarfile.PAX_FORMAT) as tar:
             for arcname, source in members:
@@ -210,37 +321,44 @@ def push_tar(cfg: dict, addr: str, dest: str, members: list) -> None:
         proc.wait()
         fail(f"copy to stand failed: {exc}; remote said: {out.strip()}", 4)
     out = proc.stdout.read().decode("utf-8", "replace")
-    if proc.wait() != 0:
-        fail(f"copy to stand failed (exit {proc.returncode}): {out.strip()}", 4)
+    code = proc.wait()
+    guard.cancel()
+    if code != 0:
+        fail(f"copy to stand failed (exit {code}): {out.strip()}", 4)
 
 
 def remove_script(dest: str) -> str:
-    """PowerShell that deletes the files named in the delete list, each only if it resolves inside dest.
+    """PowerShell that deletes the files named in the delete list, each only if it stays inside dest.
 
-    A path that resolves outside the slot, or that passes through a junction or another reparse point,
-    is refused and reported; the script then exits 1.
+    The slot itself, every folder above it and every folder between it and the file must be plain folders.
+    A path that fails this, and any error while checking or deleting, is reported as REFUSED and the script
+    exits 1; the delete list is then left in place.
     """
-    return f"""$d=[IO.Path]::GetFullPath('{dest}').TrimEnd('\\'); $f="$d\\{DELETE_LIST}"; $bad=0
-if (Test-Path -LiteralPath $f) {{ Get-Content -Encoding UTF8 -LiteralPath $f | Where-Object {{ $_ }} | ForEach-Object {{
-  $p = [IO.Path]::GetFullPath((Join-Path $d $_)); $ok = $p.StartsWith("$d\\", [StringComparison]::OrdinalIgnoreCase)
-  $q = Split-Path -Parent $p
-  while ($ok -and $q.Length -gt $d.Length) {{
-    $i = Get-Item -LiteralPath $q -Force -ErrorAction SilentlyContinue
-    if ($i -and ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)) {{ $ok = $false }}
-    $q = Split-Path -Parent $q }}
-  if (-not $ok) {{ $bad++; "REFUSED $_" }}
-  elseif (Test-Path -LiteralPath $p -PathType Leaf) {{ Remove-Item -LiteralPath $p -Force }} }}
-  Remove-Item -LiteralPath $f }}
+    return PS_LINK_GUARD + f"""$bad=0
+try {{ $d=[IO.Path]::GetFullPath('{dest}').TrimEnd('\\'); Assert-Plain $d; $f="$d\\{DELETE_LIST}"
+  if (Test-Path -LiteralPath $f) {{ foreach ($r in (Get-Content -Encoding UTF8 -LiteralPath $f)) {{ if (-not $r) {{ continue }}
+      try {{ $p=[IO.Path]::GetFullPath((Join-Path $d $r))
+        if (-not $p.StartsWith("$d\\", [StringComparison]::OrdinalIgnoreCase)) {{ throw 'outside the slot' }}
+        Assert-Plain (Split-Path -Parent $p)
+        if (Test-Path -LiteralPath $p -PathType Leaf) {{ Remove-Item -LiteralPath $p -Force }} }}
+      catch {{ $bad++; "REFUSED $r ($($_.Exception.Message))" }} }}
+    if (-not $bad) {{ Remove-Item -LiteralPath $f -Force }} }} }}
+catch {{ $bad++; "REFUSED $($_.Exception.Message)" }}
 if ($bad) {{ exit 1 }}"""
 
 
-def sync(cfg: dict, addr: str, project: Path, max_mb: int) -> str:
+def sync(cfg: dict, addr: str, project: Path, max_mb: int, plain: bool = False) -> str:
     slot = slot_name(project)
     dest = f"{cfg['root']}\\{slot}"
-    local, skipped, secret = {}, 0, []
-    for rel in list_files(project):
+    local, skipped, secret, linked, seen = {}, 0, [], [], {}
+    for rel in list_files(project, plain):
         path = project / rel
-        if not safe_rel(rel) or path.is_symlink() or not path.is_file():
+        if not safe_rel(rel):
+            continue
+        if behind_link(project, rel, seen):
+            linked.append(rel)
+            continue
+        if not path.is_file():
             continue
         if is_secret_name(rel):
             secret.append(rel)
@@ -250,7 +368,7 @@ def sync(cfg: dict, addr: str, project: Path, max_mb: int) -> str:
             skipped += 1
             continue
         local[rel] = f"{stat.st_size}:{stat.st_mtime_ns}"
-    got = subprocess.run(ssh_base(cfg, addr) + [f'type "{dest}\\{MANIFEST}"'], capture_output=True)
+    got = subprocess.run(ssh_base(cfg, addr) + [f'type "{dest}\\{MANIFEST}"'], capture_output=True, timeout=60)
     try:
         remote = json.loads(got.stdout.decode("utf-8")) if got.returncode == 0 else {}
     except ValueError:
@@ -274,9 +392,14 @@ def sync(cfg: dict, addr: str, project: Path, max_mb: int) -> str:
                 fail(f"removing stale files on stand failed: {(done.stdout + done.stderr).strip()}", 4)
     note = f", {skipped} over {max_mb} MB skipped" if skipped else ""
     if secret:
-        note += f", {len(secret)} secret-named not copied: " + ", ".join(secret[:5]) + (" ..." if len(secret) > 5 else "")
+        note += f", {len(secret)} secret-named not copied"
+    if linked:
+        note += f", {len(linked)} behind a link not copied"
     print(f"teststand: sync {project} -> {addr}:{dest} ({len(local)} files, {len(changed)} sent, "
           f"{len(removed)} removed{note})", flush=True)
+    for label, names in (("secret-named, not copied", secret), ("behind a link or junction, not copied", linked)):
+        for rel in names:
+            print(f"teststand:   {label}: {rel}", flush=True)
     return slot
 
 
@@ -363,6 +486,97 @@ def run_remote(cfg: dict, addr: str, slot: str, body: list, venv: str, gpu: bool
     return code
 
 
+LOCAL_GPU_LOCK = Path.home() / ".claude" / "state" / "teststand_local_gpu.lock"
+
+
+def pid_alive(pid: str) -> bool:
+    if not pid.isdigit():
+        return False
+    out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], capture_output=True, text=True,
+                         timeout=20).stdout
+    return f'"{pid}"' in out
+
+
+def local_gpu_lock(wait: int) -> None:
+    """One GPU run at a time on this machine, across every session and project."""
+    LOCAL_GPU_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    owner = LOCAL_GPU_LOCK / "owner"
+    deadline = time.time() + wait
+    while True:
+        try:
+            LOCAL_GPU_LOCK.mkdir()
+            owner.write_text(str(os.getpid()), encoding="ascii")
+            return
+        except FileExistsError:
+            holder = owner.read_text(encoding="ascii").strip() if owner.is_file() else ""
+            aged = time.time() - LOCAL_GPU_LOCK.stat().st_mtime > 30
+            if aged and not pid_alive(holder):  # the owner died without releasing: take the lock over
+                owner.unlink(missing_ok=True)
+                try:
+                    LOCAL_GPU_LOCK.rmdir()
+                except OSError:
+                    pass
+                continue
+        if time.time() >= deadline:
+            fail(f"local GPU is busy (held by process {holder or 'unknown'}); retry later or raise --gpu-wait", 5)
+        print(f"teststand: local GPU busy (process {holder}), waiting...", flush=True)
+        time.sleep(10)
+
+
+def local_gpu_unlock() -> None:
+    owner = LOCAL_GPU_LOCK / "owner"
+    if owner.is_file() and owner.read_text(encoding="ascii").strip() == str(os.getpid()):
+        owner.unlink()
+        LOCAL_GPU_LOCK.rmdir()
+
+
+def run_local(project: Path, line: str, gpu: bool, gpu_wait: int, timeout: int) -> int:
+    """Run the command on this machine (its GPU is the stronger one) with the same lock, limit and evidence line."""
+    run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(3).hex()
+    log_dir = Path(tempfile.gettempdir()) / "teststand"
+    log_dir.mkdir(exist_ok=True)
+    log_path = log_dir / f"{run_id}.log"
+    if gpu:
+        local_gpu_lock(gpu_wait)
+    started, timed_out, code = time.time(), threading.Event(), 1
+    try:
+        env = dict(os.environ, PYTHONUNBUFFERED="1", TESTSTAND="local", TESTSTAND_RUN=run_id)
+        proc = subprocess.Popen(line, shell=True, cwd=str(project), env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+        def kill_tree() -> None:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=30)
+
+        def on_timeout() -> None:
+            timed_out.set()
+            kill_tree()
+
+        timer = threading.Timer(timeout, on_timeout)
+        timer.daemon = True
+        timer.start()
+        try:
+            with open(log_path, "wb") as log:
+                for chunk in iter(lambda: proc.stdout.readline(), b""):
+                    log.write(chunk)
+                    sys.stdout.buffer.write(chunk)
+                    sys.stdout.buffer.flush()
+            code = proc.wait()
+        except KeyboardInterrupt:
+            kill_tree()
+            code = 130
+        finally:
+            timer.cancel()
+        if timed_out.is_set():
+            code = 124
+    finally:
+        if gpu:
+            local_gpu_unlock()
+    note = " TIMEOUT" if timed_out.is_set() else ""
+    print(f"\nTESTSTAND run={run_id} host={socket.gethostname()}@local exit={code}{note} "
+          f"elapsed={time.time() - started:.1f}s log={log_path}", flush=True)
+    return code
+
+
 def venv_path(cfg: dict, project: Path, slot: str, override: str) -> str:
     return override or cfg.get("known_venvs", {}).get(project.name) or f"{cfg['root']}\\_venvs\\{slot}"
 
@@ -399,13 +613,13 @@ def cmd_erp_mcp(cfg: dict, args: argparse.Namespace) -> int:
 
 
 def cmd_sync(cfg: dict, args: argparse.Namespace) -> int:
-    sync(cfg, resolve(cfg), project_dir(args.project), args.max_file_mb)
+    sync(cfg, resolve(cfg), project_dir(args.project), args.max_file_mb, args.plain)
     return 0
 
 
 def cmd_venv(cfg: dict, args: argparse.Namespace) -> int:
     addr, project = resolve(cfg), project_dir(args.project)
-    slot = sync(cfg, addr, project, args.max_file_mb)
+    slot = sync(cfg, addr, project, args.max_file_mb, args.plain)
     venv = args.venv or f"{cfg['root']}\\_venvs\\{slot}"
     python = f'"{venv}\\Scripts\\python.exe"'
     body = [f'if not exist {python} py -{args.python or cfg.get("default_python", "3")} -m venv "{venv}" || exit /b 1',
@@ -422,9 +636,11 @@ def cmd_run(cfg: dict, args: argparse.Namespace) -> int:
     command = args.command
     if not command:
         fail("no command given; put it after --")
-    addr, project = resolve(cfg), project_dir(args.project)
-    slot = slot_name(project) if args.no_sync else sync(cfg, addr, project, args.max_file_mb)
     line = command[0] if len(command) == 1 else subprocess.list2cmdline(command)
+    if args.local:
+        return run_local(project_dir(args.project), line, args.gpu, args.gpu_wait, args.timeout)
+    addr, project = resolve(cfg), project_dir(args.project)
+    slot = slot_name(project) if args.no_sync else sync(cfg, addr, project, args.max_file_mb, args.plain)
     return run_remote(cfg, addr, slot, [line], venv_path(cfg, project, slot, args.venv), args.gpu,
                       args.gpu_wait, args.timeout)
 
@@ -441,6 +657,8 @@ def main() -> int:
     def common(p: argparse.ArgumentParser) -> None:
         p.add_argument("project", help="local project or worktree directory")
         p.add_argument("--max-file-mb", type=int, default=50, help="skip files larger than this (default 50)")
+        p.add_argument("--plain", action="store_true",
+                       help="allow a folder outside git (no ignore rules there; secret-named files are still left out)")
 
     p_sync = sub.add_parser("sync", help="copy changed project files to the stand")
     common(p_sync)
@@ -461,6 +679,8 @@ def main() -> int:
     p_run.add_argument("--gpu-wait", type=int, default=1800, help="seconds to wait for a busy GPU (default 1800)")
     p_run.add_argument("--timeout", type=int, default=1800, help="kill the run after this many seconds (default 1800)")
     p_run.add_argument("--venv", help="environment path on the stand to put first on PATH")
+    p_run.add_argument("--local", action="store_true",
+                       help="run on this machine (RTX 3080 Ti) instead of the stand; nothing is copied")
     p_run.add_argument("--no-sync", action="store_true", help="run against what is already on the stand")
     p_run.set_defaults(fn=cmd_run)
 
@@ -468,7 +688,10 @@ def main() -> int:
     cut = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:cut])
     args.command = argv[cut + 1:]  # everything after "--" is the remote command, taken verbatim
-    return args.fn(load_config(), args)
+    try:
+        return args.fn(load_config(), args)
+    except subprocess.TimeoutExpired as exc:
+        fail(f"a step on the stand did not answer within {exc.timeout:.0f} s: {' '.join(map(str, exc.cmd))[-120:]}", 6)
 
 
 if __name__ == "__main__":

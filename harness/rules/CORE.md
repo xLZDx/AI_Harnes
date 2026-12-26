@@ -122,12 +122,23 @@ Coder final reports use this format:
   offloading, not single-run speed. Jobs that need more than 6 GB of GPU memory stay on the main machine.
 - One entry point: `python ~/.claude/tools/teststand.py status | sync <dir> | venv <dir> -r <requirements> |
   run <dir> [--gpu] [--timeout S] -- <command>`. Settings are in `~/.claude/teststand.json`; SSH alias
-  `teststand` (LAN 192.168.0.167, fallback Tailscale 100.88.71.74). Every GPU run passes `--gpu` (exclusive lock)
-  and every run has a `--timeout`. The `TESTSTAND run=... exit=N` line with the log path is the evidence.
+  `teststand`. The stand is reached over the local network only (cable 192.168.0.236, Wi-Fi 192.168.0.167; if
+  the router changes the address the tool finds the laptop by its name `Ivan` or its network-card address, and
+  the pinned host key must still match). Tailscale is not used for the stand. Every GPU run passes `--gpu`
+  (exclusive lock) and every run has a `--timeout`. The `TESTSTAND run=... exit=N` line with the log path is
+  the evidence.
+- The main machine's GPU (RTX 3080 Ti 16 GB) is open to permitted tests of every project too (operator
+  2026-12-26): `teststand.py run <dir> --local --gpu [--timeout S] -- <command>` runs the command here, in the
+  project folder, with one machine-wide GPU lock shared by all sessions, the same time limit and the same
+  evidence line. Pick `--local` for heavy or over-6-GB GPU work and the stand for everything that can run in
+  parallel. A project needs its own CUDA-enabled environment to use the GPU (of the current projects only
+  `AI_trading_assistance\venv` has CUDA PyTorch; its `venv312` has no PyTorch).
 - The stand does not change which checks are allowed: a prohibited check stays prohibited there too.
-- The stand also hosts the ERP_MCP stack (`D:\1c\mcp`, tasks `ERP_MCP_*`) and `C:\ai-worker`: never stop
-  processes there by name, never touch those folders, keep everything under `D:\teststand`. Ignored files and
-  secrets (`.env`) are not copied; no live-money or production credentials on the stand.
+- The ERP_MCP stack on that laptop (`D:\1c\mcp`, tasks `ERP_MCP_*`) is paused by default (operator
+  2026-12-26) and started only when a task needs it: `teststand.py erp-mcp resume`, then `teststand.py erp-mcp
+  pause` when the task is done; `erp-mcp status` shows the state. Never stop processes on the stand by name,
+  never touch the 1C client (`1cv8.exe`) or `C:\ai-worker`, keep everything else under `D:\teststand`. Ignored
+  files and secrets (`.env`) are not copied; no live-money or production credentials on the stand.
 
 ## Review and delivery
 - GPT-PM (skill `gpt-pm-gate`) reviews every commit of every task by exact SHA. Record each actual verdict,
