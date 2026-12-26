@@ -886,3 +886,5 @@ HK-PUSHURL | SHORTCOMING | The push-form change was recorded as breaking 9 old t
 HK-PUSHURL | FAILURE | The source rules were aligned to the installed gate without testing what the installed rules let through; GPT-PM found that whole suites and verify scripts passed, in the live gate too. Layer: author, tests. Rule: before copying a gate's rules from any copy, test them with the commands they must refuse, not only with the commands they must allow.
 
 HK-PUSHURL | SUCCESS | Comparing the installed and the new gate on one command list before asking to install showed which agent commands change, including node test commands the main session loses. Rule: before installing a gate, run old and new on the same commands and show the differences.
+
+HK-PUSHURL | SUCCESS | An install done by another session was recorded only after the installed and backup hashes were recomputed here, with the relayed approval marked as relayed. Rule: record another session's action as its report plus what was checked.
