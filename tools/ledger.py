@@ -660,7 +660,9 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
         # docs-only and tests-only commits do not make a run stale (logs, backlog, the test agent's own tests are
         # committed after its run); a commit that touches product code does. Same strict rule as recompute (B16).
         cur = task_commit
+        same_product = []  # task_commit back to cur: every commit after cur is docs-only or tests-only
         while True:
+            same_product.append(cur)
             if not _docs_or_tests_only(cur):
                 break
             prev = [c for c in git("rev-list", "--parents", "-n", "1", cur).split()[1:2]]
@@ -700,7 +702,8 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
             if e.get("snapshot_ok") is not True or e.get("snapshot_version") != FINGERPRINT_VERSION or not head_at_stop or not prod_hash:
                 continue
             if start >= since - 5:
-                if head_at_stop == cur and prod_hash == _commit_product_diff_hash(cur, cur):
+                # a run on a later docs-only or tests-only commit of the walk tested the product code of cur (B117)
+                if head_at_stop in same_product and prod_hash == _commit_product_diff_hash(cur, cur):
                     runs.append(e)
                     continue
             # Pre-commit test run bound to the exact product-code diff committed in `cur`.
@@ -764,7 +767,7 @@ def c_sprint_regression(a, d):
     )
     not_verified = unverified_tasks(s)
     if not_verified:
-        sys.exit(f"ledger: sprint-regression requires all non-blocked tasks verified pass first (pending: {', '.join(not_verified)})")
+        sys.exit(f"ledger: sprint-regression requires all non-blocked tasks verified pass first (pending: {', '.join(not_verified)}){STALE_HINT}")
     run_starts_by_role = {
         r: require_agent_run(r, h, f"sprint {a.id} full regression ({r})", min_start=last_task_run or None)
         for r in roles
@@ -996,6 +999,9 @@ def unrecorded_code_commits(delta: set[str], candidates: list[dict]) -> list[str
     return [sha for sha in sorted(delta - recorded) if commit_code_paths(sha)]
 
 
+STALE_HINT = "; a pass recorded before the task's latest product code does not count, verify the task again"
+
+
 def unverified_tasks(sprint: dict) -> list[str]:
     """Non-blocked tasks without a passing verify that still covers their code: a pass recorded before a later
     product-code commit of the task is stale and does not count."""
@@ -1219,7 +1225,7 @@ def c_approve(a, d):
             sys.exit(f"ledger: {why}")
         pending = unverified_tasks(s)
         if pending:
-            sys.exit(f"ledger: sprint {sprint_id} has task(s) without a passing verify: {', '.join(pending)}")
+            sys.exit(f"ledger: sprint {sprint_id} has task(s) without a passing verify: {', '.join(pending)}{STALE_HINT}")
         reg = s.get("regression") or {}
         last_task_run = max(
             (float((t.get("verify") or {}).get("run_start") or 0.0) for t in s.get("tasks", []) if not t.get("blocked")),
@@ -1436,7 +1442,7 @@ def c_check_approval(a, d):
             return 1
         pending = unverified_tasks(sprint)
         if pending:
-            print(f"push blocked: sprint {sprint['id']} has task(s) without a passing verify: {', '.join(pending)}",
+            print(f"push blocked: sprint {sprint['id']} has task(s) without a passing verify: {', '.join(pending)}{STALE_HINT}",
                   file=sys.stderr)
             return 1
     bad = []

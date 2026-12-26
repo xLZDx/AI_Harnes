@@ -8,7 +8,9 @@ Repositories are temporary. Verify and regression are recorded by the real CLI f
 agent_visibility hook. Two states the current CLI cannot produce are written into the temporary ledger: a regression
 on a HEAD whose task is stale (criterion 2, so that only the stale pass can refuse) and an approval over a stale pass
 (criterion 3, the state an approval recorded before this rule leaves behind)."""
+import hashlib
 import importlib.util
+import json
 import time
 from pathlib import Path
 
@@ -25,9 +27,11 @@ s45 = _load("s49_s45", "test_s45_origin_url_approve.py")
 h, ok, refused = hkd.h, hkd.ok, hkd.refused
 
 ROLE = s45.ROLE
-REG_REFUSAL = "sprint-regression requires all non-blocked tasks verified pass first (pending: {})"
-APPROVE_REFUSAL = "sprint S1 has task(s) without a passing verify: {}"
-PUSH_REFUSAL = "push blocked: sprint S1 has task(s) without a passing verify: {}"
+HINT = "; a pass recorded before the task's latest product code does not count, verify the task again"
+REG_REFUSAL = "sprint-regression requires all non-blocked tasks verified pass first (pending: {})" + HINT
+APPROVE_REFUSAL = "sprint S1 has task(s) without a passing verify: {}" + HINT
+PUSH_REFUSAL = "push blocked: sprint S1 has task(s) without a passing verify: {}" + HINT
+NOT_BOUND = "agent run bound to "
 
 
 class Sprint(hkd.Delivery):
@@ -42,12 +46,30 @@ class Sprint(hkd.Delivery):
         self.reviewed = set()
 
     def agent(self):
-        self.runs += 1
-        s45.RealFx.agent_run(self, f"s49-{self.runs}")
+        """One usable agent run. On a loaded machine the hook's git lookup of the project can time out and record an
+        empty project, which is evidence for no repository; such a run is repeated (never edited), up to 3 times."""
+        for _ in range(3):
+            self.runs += 1
+            s45.RealFx.agent_run(self, f"s49-{self.runs}")
+            if self.last_run().get("project"):
+                return
+            print(f"note: agent run s49-{self.runs} recorded no project, repeating")
+        raise AssertionError("agent_visibility recorded no project for the run")
+
+    def last_run(self):
+        """The recorded entry of the latest agent run, which must be a usable one (snapshot_ok true)."""
+        state = Path(self.env["HARNESS_HOOK_STATE"]) / "agents" / "active.json"
+        entries = [e for e in json.loads(state.read_text(encoding="utf-8"))["agents"]
+                   if str(e.get("agent_id")).startswith(f"s49-{self.runs}-")]
+        assert entries and entries[-1].get("snapshot_ok") is True, entries
+        return entries[-1]
+
+    def claim_pass(self, tid="S1-T1"):
+        return self.ledger("verify", tid, "--result", "pass", "--by", ROLE, "--evidence", "task run")
 
     def verify(self, tid="S1-T1"):
         self.agent()
-        ok(self.ledger("verify", tid, "--result", "pass", "--by", ROLE, "--evidence", "task run"))
+        ok(self.claim_pass(tid))
 
     def regression(self, covered="S1-T1"):
         return self.ledger("sprint-regression", "S1", "--by", ROLE, "--covered-tasks", covered,
@@ -211,6 +233,136 @@ def test_new_verify_on_the_latest_commit_clears_the_refusal():
     d.receipts()
     d.assert_delivers()
     ok(d.manual_check())
+
+
+# ---- 7. a run on a docs-only or tests-only commit above the product commit (B117) ----
+
+def _docs_then_tests(d):
+    docs = d.task_commit("docs/note.md", "note\n")
+    tests = d.task_commit("tests/test_extra.py", "def test_x():\n    assert True\n")
+    return docs, tests
+
+
+def test_run_started_on_later_tests_commit_passes_all_three_gates():
+    d = Sprint("b117_gates")
+    d.verify()  # on the product commit
+    _, tests = _docs_then_tests(d)
+    d.agent()
+    assert d.last_run()["head_at_stop"] == tests == h.head(d.repo)
+    ok(d.regression())
+    assert d.recorded_regression_head() == tests
+    d.receipts()
+    d.assert_delivers()
+    ok(d.manual_check())
+
+
+def test_verify_run_started_on_a_docs_commit_above_the_product_commit_is_accepted():
+    d = Sprint("b117_verify")
+    docs = d.task_commit("docs/note.md", "note\n")
+    d.agent()
+    assert d.last_run()["head_at_stop"] == docs != d.code
+    ok(d.claim_pass())
+    assert d.data()["sprints"][0]["tasks"][0]["verify"]["task_commit"] == docs
+
+
+def _not_bound(d):
+    refused(d.claim_pass(), NOT_BOUND)
+    assert not d.data()["sprints"][0]["tasks"][0].get("verify")
+
+
+def test_run_before_a_later_product_commit_is_refused():
+    d = Sprint("b117_old_run")
+    d.agent()
+    assert d.last_run()["head_at_stop"] == d.code
+    d.task_commit("a.py", "value = 2\n")
+    d.task_commit("docs/note.md", "note\n")
+    _not_bound(d)
+
+
+def test_run_with_an_uncommitted_product_change_is_refused():
+    d = Sprint("b117_dirty")
+    _, tests = _docs_then_tests(d)
+    (d.repo / "a.py").write_text("value = 3\n", encoding="utf-8", newline="\n")
+    d.agent()
+    run = d.last_run()
+    assert run["head_at_stop"] == tests
+    assert run["product_diff_hash"] != hashlib.sha256().hexdigest()  # the run recorded the uncommitted change
+    ok(h.git(d.repo, "checkout", "--", "a.py"))  # the tree is clean again; only the run saw the change
+    _not_bound(d)
+
+
+def test_run_on_a_docs_commit_outside_the_task_history_is_refused():
+    d = Sprint("b117_side")
+    d.task_commit("docs/note.md", "note\n")
+    ok(h.git(d.repo, "checkout", "-q", "-b", "side", d.code))
+    side = d.commit("docs/side.md", "side\n")
+    d.agent()
+    assert d.last_run()["head_at_stop"] == side
+    ok(h.git(d.repo, "checkout", "-q", "sprint/s1"))
+    _not_bound(d)
+
+
+# ---- 8. malformed verify records -------------------------------------------
+
+def _forged_verifies():
+    return [{"result": "pass", "run_start": 100.0},
+            {"result": "pass", "run_start": 100.0, "task_commit": "f" * 40}]
+
+
+def _forge_regression(d, data, covered):
+    later = time.time() + 1000
+    data["sprints"][0]["regression"] = {"head": h.head(d.repo), "run_starts": {ROLE: later},
+                                        "oldest_run_start": later, "declared_covered_tasks": covered}
+
+
+def test_malformed_verify_is_refused_by_regression_and_approve():
+    d = Sprint("bad_record")
+    d.receipts()
+    for record in _forged_verifies():
+        data = d.data()
+        data["sprints"][0]["tasks"][0]["verify"] = record
+        _forge_regression(d, data, ["S1-T1"])
+        d.write(data)
+        refused(d.regression(), REG_REFUSAL.format("S1-T1"))
+        refused(d.approve(), APPROVE_REFUSAL.format("S1-T1"))
+        d.assert_not_approved()
+
+
+def test_malformed_verify_is_refused_by_check_approval():
+    d = Sprint("bad_record_push")
+    d.verify()
+    d.agent()
+    ok(d.regression())
+    d.receipts()
+    d.assert_delivers()
+    for record in _forged_verifies():
+        data = d.data()
+        data["sprints"][0]["tasks"][0]["verify"] = record
+        d.write(data)
+        for result in (d.push(), d.push("main"), d.manual_check()):
+            refused(result, PUSH_REFUSAL.format("S1-T1"))
+
+
+def test_pass_on_a_task_without_commits_is_refused_by_all_three_gates():
+    d = Sprint("no_commits")
+    d.verify()
+    d.agent()
+    ok(d.regression())
+    d.receipts()
+    d.assert_delivers()
+    d.add_task("S1-T2")
+    data = d.data()
+    data["sprints"][0]["tasks"][1]["verify"] = {"result": "pass", "run_start": 100.0, "task_commit": d.code}
+    d.write(data)
+    refused(d.regression("S1-T1,S1-T2"), REG_REFUSAL.format("S1-T2"))
+    for result in (d.push(), d.push("main"), d.manual_check()):
+        refused(result, PUSH_REFUSAL.format("S1-T2"))
+    data = d.data()
+    data["approval"] = None
+    _forge_regression(d, data, ["S1-T1", "S1-T2"])
+    d.write(data)
+    refused(d.approve(), APPROVE_REFUSAL.format("S1-T2"))
+    d.assert_not_approved()
 
 
 if __name__ == "__main__":

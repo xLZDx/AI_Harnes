@@ -920,4 +920,8 @@ HK-D02.1 | SUCCESS | Rerunning only the four failed tests one at a time separate
 HK-D02.1 | SHORTCOMING | The sprint gates checked only that a verify said pass, not that it still covered the code, although the task state already used the freshness rule. Layer: author and earlier tests, which always recorded the verify on the last commit; found by the GPT-PM advisory review and confirmed by code reading. Rule: when evidence has a freshness rule, every gate that reads the evidence calls that one function, and a test commits code after the evidence.
 
 HK-D02.1 | SHORTCOMING | A tester run with six test files did not fit its 40 minute limit on a machine at full CPU load, so part of the set is NOT_RUN. Layer: author of the brief. Rule: check the CPU load and the known duration of each file before setting the limit, and give the slow file its own run.
+
+HK-D02.1 | SHORTCOMING | A valid tester run was refused when the tester started after a log-only or tests-only commit, because the check compared the run&#x27;s HEAD with one commit only. Layer: author; earlier tests started every run on the product commit. Found by the tester by code reading and required by GPT-PM. Rule: for an evidence gate, test the accepting path in each order the workflow allows, not only the refusals.
+
+HK-D02.1 | SUCCESS | Splitting the slow test file into parts with one log each, run one at a time, gave a complete clean result on a machine at full load, and an earlier network cut-off would have lost only one part. Why it worked: the job count followed the measured CPU load.
 </pre></main></body></html>
