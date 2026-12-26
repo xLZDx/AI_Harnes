@@ -886,4 +886,6 @@ HK-PUSHURL | SHORTCOMING | Replacing a tool&#x27;s removal with own deletion los
 HK-PUSHURL | SHORTCOMING | The push-form change was recorded as breaking 9 old tests (B100) after running only s33 and s40; s13_enforcement and s13_review_gates break too, and some of their deny tests still pass because the form refusal contains the words they look for. Layer: author, tests. Rule: after tightening a gate, run every test file that feeds the gate the old input, and make each deny test assert a phrase only its own check produces.
 
 HK-PUSHURL | FAILURE | The source rules were aligned to the installed gate without testing what the installed rules let through; GPT-PM found that whole suites and verify scripts passed, in the live gate too. Layer: author, tests. Rule: before copying a gate&#x27;s rules from any copy, test them with the commands they must refuse, not only with the commands they must allow.
+
+HK-PUSHURL | SUCCESS | Comparing the installed and the new gate on one command list before asking to install showed which agent commands change, including node test commands the main session loses. Rule: before installing a gate, run old and new on the same commands and show the differences.
 </pre></main></body></html>
