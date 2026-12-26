@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""Run project commands on the shared test stand (the second laptop, GPU + CPU).
+
+Usage (from any project, with any Python 3.9+; standard library only):
+
+    python ~/.claude/tools/teststand.py status
+    python ~/.claude/tools/teststand.py sync  <project_dir>
+    python ~/.claude/tools/teststand.py venv  <project_dir> [-r requirements.txt] [--pip "pkg ..."]
+    python ~/.claude/tools/teststand.py run   <project_dir> [--gpu] [--timeout 1800] -- <command>
+
+What it does:
+  * picks the first reachable stand address from ~/.claude/teststand.json (LAN, then Tailscale);
+  * sync copies only changed files (git-tracked plus untracked-not-ignored, so .env stays home)
+    into <root>\\<slot> on the stand, one slot per local checkout path, and removes files that
+    disappeared locally;
+  * run syncs, then runs the command in the slot with the slot's virtual environment first on
+    PATH, streams the output, saves a local log and exits with the remote exit code;
+  * --gpu takes an exclusive GPU lock on the stand so two GPU runs never overlap; a lock whose
+    owner process is gone is taken over;
+  * --timeout kills only this run's own process tree on the stand (exit code 124).
+
+It never touches other processes on the stand and never copies ignored files or secrets.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import io
+import ipaddress
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+CONFIG_PATH = Path(os.environ.get("TESTSTAND_CONFIG", Path.home() / ".claude" / "teststand.json"))
+MANIFEST = ".teststand_manifest.json"
+DELETE_LIST = ".teststand_delete.txt"
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".pytest_cache", ".mypy_cache"}
+STALE_LOCK_SEC = 120
+
+
+def fail(message: str, code: int = 2) -> "None":
+    print(f"teststand: {message}", file=sys.stderr)
+    sys.exit(code)
+
+
+def load_config() -> dict:
+    if not CONFIG_PATH.is_file():
+        fail(f"config not found: {CONFIG_PATH}")
+    cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    for key in ("user", "addresses", "identity", "root"):
+        if not cfg.get(key):
+            fail(f"config key missing: {key}")
+    cfg["identity"] = str(Path(cfg["identity"]).expanduser())
+    cfg["root"] = cfg["root"].rstrip("\\/")
+    return cfg
+
+
+def lan_candidates(cfg: dict) -> list:
+    """Local-network addresses to try, in order: configured, by host name, by network-card (MAC) address.
+
+    The router may hand the laptop a new address, so the name and the MAC table are fallbacks. Only private
+    local-network IPv4 addresses are accepted; whichever address answers must still present the pinned host key.
+    """
+    found = list(cfg["addresses"])
+    if cfg.get("hostname"):
+        try:
+            found += [info[4][0] for info in socket.getaddrinfo(cfg["hostname"], 22, socket.AF_INET)]
+        except OSError:
+            pass
+    macs = {m.lower().replace(":", "-") for m in cfg.get("macs", [])}
+    if macs:
+        try:
+            table = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            table = ""
+        for line in table.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].lower() in macs:
+                found.append(parts[0])
+    result = []
+    for addr in found:
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            continue
+        if ip.version == 4 and ip.is_private and not ip.is_loopback and not ip.is_link_local and addr not in result:
+            result.append(addr)
+    return result
+
+
+def resolve(cfg: dict) -> str:
+    forced = os.environ.get("TESTSTAND_ADDR")
+    candidates = [forced] if forced else lan_candidates(cfg)
+    for addr in candidates:
+        try:
+            with socket.create_connection((addr, 22), timeout=3):
+                return addr
+        except OSError:
+            continue
+    fail("stand unreachable on the local network (tried " + ", ".join(candidates) +
+         ", port 22); is the laptop on and in the same network?", 3)
+
+
+def ssh_base(cfg: dict, addr: str) -> list:
+    base = ["ssh", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=30", "-i", cfg["identity"]]
+    if cfg.get("host_key_alias"):
+        # The stand's key is pinned under one name, so a new address cannot be answered by another machine.
+        base += ["-o", f"HostKeyAlias={cfg['host_key_alias']}"]
+    return base + [f"{cfg['user']}@{addr}"]
+
+
+def ps(cfg: dict, addr: str, script: str, timeout: int = 90) -> subprocess.CompletedProcess:
+    """Run a short PowerShell script on the stand."""
+    script = "$ProgressPreference='SilentlyContinue'\n" + script
+    enc = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    if len(enc) > 7800:
+        raise ValueError("remote script too long for one command line")
+    return subprocess.run(ssh_base(cfg, addr) + [f"powershell -NoProfile -NonInteractive -EncodedCommand {enc}"],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+
+
+def slot_name(project: Path) -> str:
+    digest = hashlib.sha1(str(project).lower().encode("utf-8")).hexdigest()[:8]
+    return re.sub(r"[^A-Za-z0-9._-]", "_", project.name) + "-" + digest
+
+
+def project_dir(raw: str) -> Path:
+    path = Path(raw).resolve()
+    if not path.is_dir():
+        fail(f"not a directory: {raw}")
+    return path
+
+
+def list_files(project: Path) -> list:
+    """Relative POSIX paths to copy: git-tracked + untracked-not-ignored, else a plain walk."""
+    git = subprocess.run(["git", "-C", str(project), "ls-files", "-co", "--exclude-standard", "-z"],
+                         capture_output=True)
+    if git.returncode == 0:
+        rels = [r.decode("utf-8", "surrogateescape") for r in git.stdout.split(b"\0") if r]
+    else:
+        rels = []
+        for base, dirs, files in os.walk(project):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+            for name in files:
+                rels.append(Path(base, name).relative_to(project).as_posix())
+    return sorted(set(rels))
+
+
+def push_tar(cfg: dict, addr: str, dest: str, members: list) -> None:
+    """Stream files into dest on the stand. members: (arcname, Path | bytes)."""
+    cmd = f'(if not exist "{dest}" mkdir "{dest}") && tar -xf - -C "{dest}"'
+    proc = subprocess.Popen(ssh_base(cfg, addr) + [cmd], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        with tarfile.open(fileobj=proc.stdin, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+            for arcname, source in members:
+                if isinstance(source, bytes):
+                    info = tarfile.TarInfo(arcname)
+                    info.size = len(source)
+                    info.mtime = int(time.time())
+                    tar.addfile(info, io.BytesIO(source))
+                else:
+                    tar.add(str(source), arcname=arcname, recursive=False)
+        proc.stdin.close()
+    except (BrokenPipeError, OSError) as exc:
+        out = proc.stdout.read().decode("utf-8", "replace")
+        proc.wait()
+        fail(f"copy to stand failed: {exc}; remote said: {out.strip()}", 4)
+    out = proc.stdout.read().decode("utf-8", "replace")
+    if proc.wait() != 0:
+        fail(f"copy to stand failed (exit {proc.returncode}): {out.strip()}", 4)
+
+
+def sync(cfg: dict, addr: str, project: Path, max_mb: int) -> str:
+    slot = slot_name(project)
+    dest = f"{cfg['root']}\\{slot}"
+    local, skipped = {}, 0
+    for rel in list_files(project):
+        path = project / rel
+        if ".." in Path(rel).parts or path.is_symlink() or not path.is_file():
+            continue
+        stat = path.stat()
+        if stat.st_size > max_mb * 1024 * 1024:
+            skipped += 1
+            continue
+        local[rel] = f"{stat.st_size}:{stat.st_mtime_ns}"
+    got = subprocess.run(ssh_base(cfg, addr) + [f'type "{dest}\\{MANIFEST}"'], capture_output=True)
+    try:
+        remote = json.loads(got.stdout.decode("utf-8")) if got.returncode == 0 else {}
+    except ValueError:
+        remote = {}
+    changed = [rel for rel, sig in local.items() if remote.get(rel) != sig]
+    removed = [rel for rel in remote if rel not in local]
+    if changed or removed or not remote:
+        members = [(rel, project / rel) for rel in changed]
+        if removed:
+            members.append((DELETE_LIST, "\n".join(removed).encode("utf-8")))
+        # The manifest goes last: an interrupted copy keeps the old manifest, so the next sync resends.
+        members.append((MANIFEST, json.dumps(local).encode("utf-8")))
+        push_tar(cfg, addr, dest, members)
+        if removed:
+            done = ps(cfg, addr, f"""$d='{dest}'; $f="$d\\{DELETE_LIST}"
+if (Test-Path $f) {{ Get-Content -Encoding UTF8 $f | ForEach-Object {{ $p = Join-Path $d $_
+  if (Test-Path -LiteralPath $p -PathType Leaf) {{ Remove-Item -LiteralPath $p -Force }} }}; Remove-Item $f }}""")
+            if done.returncode != 0:
+                fail(f"removing stale files on stand failed: {done.stderr.strip()}", 4)
+    note = f", {skipped} over {max_mb} MB skipped" if skipped else ""
+    print(f"teststand: sync {project} -> {addr}:{dest} ({len(local)} files, {len(changed)} sent, "
+          f"{len(removed)} removed{note})", flush=True)
+    return slot
+
+
+def gpu_lock(cfg: dict, addr: str, run_id: str, wait: int) -> None:
+    lock = f"{cfg['root']}\\_locks\\gpu"
+    script = f"""$l='{lock}'; New-Item -ItemType Directory -Force '{cfg['root']}\\_locks' | Out-Null
+if (Test-Path $l) {{ $o = Get-Content "$l\\owner" -ErrorAction SilentlyContinue
+  $old = ((Get-Date) - (Get-Item $l).CreationTime).TotalSeconds -gt {STALE_LOCK_SEC}
+  $alive = $o -and (Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" | Where-Object {{ $_.CommandLine -like "*$o.cmd*" }})
+  if ($old -and -not $alive) {{ Remove-Item -Recurse -Force $l }} }}
+try {{ New-Item -ItemType Directory $l -ErrorAction Stop | Out-Null; Set-Content "$l\\owner" '{run_id}'; 'ACQUIRED' }}
+catch {{ 'BUSY ' + (Get-Content "$l\\owner" -ErrorAction SilentlyContinue) }}"""
+    deadline = time.time() + wait
+    while True:
+        out = ps(cfg, addr, script).stdout.strip()
+        if out.endswith("ACQUIRED"):
+            return
+        if time.time() >= deadline:
+            fail(f"GPU on the stand is busy ({out or 'no answer'}); retry later or raise --gpu-wait", 5)
+        print(f"teststand: GPU busy ({out}), waiting...", flush=True)
+        time.sleep(15)
+
+
+def gpu_unlock(cfg: dict, addr: str, run_id: str) -> None:
+    lock = f"{cfg['root']}\\_locks\\gpu"
+    ps(cfg, addr, f"""if ((Get-Content '{lock}\\owner' -ErrorAction SilentlyContinue) -eq '{run_id}') {{ Remove-Item -Recurse -Force '{lock}' }}""")
+
+
+def kill_run(cfg: dict, addr: str, run_id: str) -> None:
+    """Kill only this run's own process tree on the stand."""
+    ps(cfg, addr, f"""Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" | Where-Object {{ $_.CommandLine -like '*{run_id}.cmd*' }} | ForEach-Object {{ taskkill /T /F /PID $_.ProcessId }}""")
+
+
+def run_remote(cfg: dict, addr: str, slot: str, body: list, venv: str, gpu: bool, gpu_wait: int,
+               timeout: int) -> int:
+    run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(3).hex()
+    runs = f"{cfg['root']}\\_runs"
+    lines = ["@echo off", "set PYTHONUNBUFFERED=1", "set TESTSTAND=1", f"set TESTSTAND_RUN={run_id}"]
+    if venv:
+        lines.append(f'if exist "{venv}\\Scripts\\python.exe" set "PATH={venv}\\Scripts;%PATH%"')
+        lines.append(f'if exist "{venv}\\Scripts\\python.exe" set "VIRTUAL_ENV={venv}"')
+    lines += [f'cd /d "{cfg["root"]}\\{slot}" || exit /b 3', *body, "exit /b %ERRORLEVEL%"]
+    push_tar(cfg, addr, runs, [(f"{run_id}.cmd", ("\r\n".join(lines) + "\r\n").encode("utf-8"))])
+    log_dir = Path(tempfile.gettempdir()) / "teststand"
+    log_dir.mkdir(exist_ok=True)
+    log_path = log_dir / f"{run_id}.log"
+    if gpu:
+        gpu_lock(cfg, addr, run_id, gpu_wait)
+    started, timed_out = time.time(), threading.Event()
+    code = 1
+    try:
+        proc = subprocess.Popen(ssh_base(cfg, addr) + [f'"{runs}\\{run_id}.cmd"'], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+        def on_timeout() -> None:
+            timed_out.set()
+            kill_run(cfg, addr, run_id)
+            proc.kill()
+
+        timer = threading.Timer(timeout, on_timeout)
+        timer.daemon = True
+        timer.start()
+        try:
+            with open(log_path, "wb") as log:
+                for chunk in iter(lambda: proc.stdout.readline(), b""):
+                    log.write(chunk)
+                    sys.stdout.buffer.write(chunk)
+                    sys.stdout.buffer.flush()
+            code = proc.wait()
+        except KeyboardInterrupt:
+            kill_run(cfg, addr, run_id)
+            proc.kill()
+            code = 130
+        finally:
+            timer.cancel()
+        if timed_out.is_set():
+            code = 124
+    finally:
+        if gpu:
+            gpu_unlock(cfg, addr, run_id)
+    note = " TIMEOUT" if timed_out.is_set() else ""
+    print(f"\nTESTSTAND run={run_id} host={cfg.get('name', addr)}@{addr} exit={code}{note} "
+          f"elapsed={time.time() - started:.1f}s log={log_path}", flush=True)
+    return code
+
+
+def venv_path(cfg: dict, project: Path, slot: str, override: str) -> str:
+    return override or cfg.get("known_venvs", {}).get(project.name) or f"{cfg['root']}\\_venvs\\{slot}"
+
+
+def cmd_status(cfg: dict, args: argparse.Namespace) -> int:
+    addr = resolve(cfg)
+    root = cfg["root"]
+    out = ps(cfg, addr, f"""$c = Get-CimInstance Win32_Processor; $o = Get-CimInstance Win32_OperatingSystem
+"host        : $env:COMPUTERNAME via {addr}"
+"cpu         : $($c.Name.Trim()), $($c.NumberOfLogicalProcessors) threads, load $($c.LoadPercentage)%"
+"ram         : $([math]::Round($o.FreePhysicalMemory/1MB,1)) GB free of $([math]::Round($o.TotalVisibleMemorySize/1MB,1)) GB"
+"gpu         : " + (nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu --format=csv,noheader)
+"disk        : $([math]::Round((Get-PSDrive {root[0]}).Free/1GB)) GB free on {root[0]}:"
+"gpu lock    : " + $(if (Test-Path '{root}\\_locks\\gpu') {{ 'held by ' + (Get-Content '{root}\\_locks\\gpu\\owner' -ErrorAction SilentlyContinue) }} else {{ 'free' }})
+$r = @(Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" | Where-Object {{ $_.CommandLine -like '*\\_runs\\*.cmd*' }})
+"active runs : $($r.Count)"
+"slots       : " + ((Get-ChildItem '{root}' -Directory -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -notlike '_*' }} | ForEach-Object Name) -join ', ')""")
+    sys.stdout.write(out.stdout)
+    if out.returncode != 0:
+        sys.stderr.write(out.stderr)
+    return out.returncode
+
+
+def cmd_erp_mcp(cfg: dict, args: argparse.Namespace) -> int:
+    """Pause, resume or show the ERP_MCP stack that lives on the stand (paused by default, resumed on demand)."""
+    addr = resolve(cfg)
+    admin = f"{cfg['root']}\\_admin"
+    script = Path(__file__).with_name("teststand_erp_mcp.ps1")
+    push_tar(cfg, addr, admin, [(script.name, script.read_bytes())])
+    done = subprocess.run(ssh_base(cfg, addr) + [
+        f'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{admin}\\{script.name}" '
+        f"-Action {args.erp_action.capitalize()}"], timeout=420)
+    return done.returncode
+
+
+def cmd_sync(cfg: dict, args: argparse.Namespace) -> int:
+    sync(cfg, resolve(cfg), project_dir(args.project), args.max_file_mb)
+    return 0
+
+
+def cmd_venv(cfg: dict, args: argparse.Namespace) -> int:
+    addr, project = resolve(cfg), project_dir(args.project)
+    slot = sync(cfg, addr, project, args.max_file_mb)
+    venv = args.venv or f"{cfg['root']}\\_venvs\\{slot}"
+    python = f'"{venv}\\Scripts\\python.exe"'
+    body = [f'if not exist {python} py -{args.python or cfg.get("default_python", "3")} -m venv "{venv}" || exit /b 1',
+            f"{python} -m pip install --disable-pip-version-check --upgrade pip || exit /b 1"]
+    for req in args.requirements or []:
+        body.append(f'{python} -m pip install --disable-pip-version-check -r "{req}" || exit /b 1')
+    if args.pip:
+        body.append(f"{python} -m pip install --disable-pip-version-check {args.pip} || exit /b 1")
+    body.append(f"{python} --version")
+    return run_remote(cfg, addr, slot, body, "", False, 0, args.timeout)
+
+
+def cmd_run(cfg: dict, args: argparse.Namespace) -> int:
+    command = args.command
+    if not command:
+        fail("no command given; put it after --")
+    addr, project = resolve(cfg), project_dir(args.project)
+    slot = slot_name(project) if args.no_sync else sync(cfg, addr, project, args.max_file_mb)
+    line = command[0] if len(command) == 1 else subprocess.list2cmdline(command)
+    return run_remote(cfg, addr, slot, [line], venv_path(cfg, project, slot, args.venv), args.gpu,
+                      args.gpu_wait, args.timeout)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Shared test stand (second laptop, GPU + CPU). For run, put the command after --.")
+    sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("status", help="reachability, load, GPU lock and active runs").set_defaults(fn=cmd_status)
+
+    p_erp = sub.add_parser("erp-mcp", help="pause, resume or show the ERP_MCP stack hosted on the stand")
+    p_erp.add_argument("erp_action", choices=["pause", "resume", "status"])
+    p_erp.set_defaults(fn=cmd_erp_mcp)
+
+    def common(p: argparse.ArgumentParser) -> None:
+        p.add_argument("project", help="local project or worktree directory")
+        p.add_argument("--max-file-mb", type=int, default=50, help="skip files larger than this (default 50)")
+
+    p_sync = sub.add_parser("sync", help="copy changed project files to the stand")
+    common(p_sync)
+    p_sync.set_defaults(fn=cmd_sync)
+
+    p_venv = sub.add_parser("venv", help="create or update the project's virtual environment on the stand")
+    common(p_venv)
+    p_venv.add_argument("--python", help="Python version for the py launcher, for example 3.13")
+    p_venv.add_argument("-r", "--requirements", action="append", help="requirements file, relative to the project")
+    p_venv.add_argument("--pip", help="extra pip install arguments, for example an index URL and packages")
+    p_venv.add_argument("--venv", help="environment path on the stand (default <root>\\_venvs\\<slot>)")
+    p_venv.add_argument("--timeout", type=int, default=3600)
+    p_venv.set_defaults(fn=cmd_venv)
+
+    p_run = sub.add_parser("run", help="sync, then run a command on the stand")
+    common(p_run)
+    p_run.add_argument("--gpu", action="store_true", help="take the exclusive GPU lock for this run")
+    p_run.add_argument("--gpu-wait", type=int, default=1800, help="seconds to wait for a busy GPU (default 1800)")
+    p_run.add_argument("--timeout", type=int, default=1800, help="kill the run after this many seconds (default 1800)")
+    p_run.add_argument("--venv", help="environment path on the stand to put first on PATH")
+    p_run.add_argument("--no-sync", action="store_true", help="run against what is already on the stand")
+    p_run.set_defaults(fn=cmd_run)
+
+    argv = sys.argv[1:]
+    cut = argv.index("--") if "--" in argv else len(argv)
+    args = parser.parse_args(argv[:cut])
+    args.command = argv[cut + 1:]  # everything after "--" is the remote command, taken verbatim
+    return args.fn(load_config(), args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

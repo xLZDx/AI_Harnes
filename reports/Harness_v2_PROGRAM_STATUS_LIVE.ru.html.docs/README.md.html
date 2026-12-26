@@ -28,6 +28,7 @@ trust still requires review in Codex settings.
 | `tools/build.py` | Builds the client bundles; `--install-project` wires project Git hooks and `--antigravity-project` generates Antigravity workspace configuration |
 | `tools/githooks/` | post-commit (ledger + report), pre-push (GPT-PM approval), post-merge (worktree cleanup) |
 | `tools/worktree_gc.py` | Removes merged, clean scratch worktrees |
+| `tools/teststand.py`, `tools/teststand_erp_mcp.ps1` | Source of record for the shared test-stand runner named in the `CORE.md` section &quot;Test stand&quot;. No installer copies them: `install_claude.py` does not manage `&lt;home&gt;/tools`, so a reinstall leaves `~/.claude/tools/teststand.py` as it is, and a new machine gets both files by a hand copy into `~/.claude/tools/`. Machine settings (keys `user`, `addresses`, `identity`, `root`) stay in `~/.claude/teststand.json`, outside git |
 | `bench/` | Agent quality benchmarks: seeded defects, real pre-fix bugs, tester mutants, domain cases |
 
 ## Use in a project

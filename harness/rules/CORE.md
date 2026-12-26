@@ -115,6 +115,20 @@ Coder final reports use this format:
   `functional-test-reviewer` and `e2e-runner` are NOT prohibited (both focused and full sprint re-runs).
   A request for a prohibited check is recorded as "prohibited by operator" and never blocks work.
 
+## Test stand (operator 2026-12-26, every project)
+- The second laptop `Ivan` (i7-9750H 12 threads, 40 GB RAM, RTX 2060 6 GB) is the shared test stand for GPU and
+  CPU work of every project. Use it to run permitted named tests, benchmarks and training smoke runs in parallel
+  with work on the main machine; it is slower than the main machine (RTX 3080 Ti 16 GB), so the gain is
+  offloading, not single-run speed. Jobs that need more than 6 GB of GPU memory stay on the main machine.
+- One entry point: `python ~/.claude/tools/teststand.py status | sync <dir> | venv <dir> -r <requirements> |
+  run <dir> [--gpu] [--timeout S] -- <command>`. Settings are in `~/.claude/teststand.json`; SSH alias
+  `teststand` (LAN 192.168.0.167, fallback Tailscale 100.88.71.74). Every GPU run passes `--gpu` (exclusive lock)
+  and every run has a `--timeout`. The `TESTSTAND run=... exit=N` line with the log path is the evidence.
+- The stand does not change which checks are allowed: a prohibited check stays prohibited there too.
+- The stand also hosts the ERP_MCP stack (`D:\1c\mcp`, tasks `ERP_MCP_*`) and `C:\ai-worker`: never stop
+  processes there by name, never touch those folders, keep everything under `D:\teststand`. Ignored files and
+  secrets (`.env`) are not copied; no live-money or production credentials on the stand.
+
 ## Review and delivery
 - GPT-PM (skill `gpt-pm-gate`) reviews every commit of every task by exact SHA. Record each actual verdict,
   including changes requested, against its task and commit. Review fixes as new commits and carry unresolved
