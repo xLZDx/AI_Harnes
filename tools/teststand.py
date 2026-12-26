@@ -9,7 +9,7 @@ Usage (from any project, with any Python 3.9+; standard library only):
     python ~/.claude/tools/teststand.py run   <project_dir> [--gpu] [--timeout 1800] -- <command>
 
 What it does:
-  * picks the first reachable stand address from ~/.claude/teststand.json (LAN, then Tailscale);
+  * picks the first reachable local-network address of the stand from ~/.claude/teststand.json;
   * sync copies only changed files (git-tracked plus untracked-not-ignored) into <root>\\<slot> on the stand, one slot per local checkout path, and removes files that
     disappeared locally. Never copied: files git ignores (also when git still tracks them), files
     whose name looks like a secret (.env, private keys, credential files), and anything reached
@@ -50,10 +50,11 @@ MANIFEST = ".teststand_manifest.json"
 DELETE_LIST = ".teststand_delete.txt"
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".pytest_cache", ".mypy_cache"}
 STALE_LOCK_SEC = 120
+COPY_LIMIT_SEC = 900
 # Names that are never copied to the stand, whether git tracks them or not (the stand is shared).
 SECRET_NAME_RE = re.compile(
     r"""^(?:\.env(?:\..*)?|.*\.env|\.envrc|kubeconfig|\.netrc|_netrc|\.npmrc|\.pypirc|\.git-credentials|\.htpasswd
-        |id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|.*\.(?:pem|key|pfx|p12|jks|keystore|kdbx|ppk)
+        |id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|.*\.(?:pem|key|pfx|p12|jks|keystore|kdbx|ppk|secrets?|credentials?)
         |service[._-]?account.*\.json)$""", re.IGNORECASE | re.VERBOSE)
 SECRET_WORDS = {"secret", "secrets", "credential", "credentials"}
 SECRET_DATA_EXT = {"", ".json", ".yaml", ".yml", ".toml", ".ini", ".txt", ".cfg", ".conf", ".xml", ".csv",
@@ -61,7 +62,8 @@ SECRET_DATA_EXT = {"", ".json", ".yaml", ".yml", ".toml", ".ini", ".txt", ".cfg"
 SECRET_TEMPLATE_RE = re.compile(r"\.(?:example|sample|template|dist)$", re.IGNORECASE)
 REPARSE_POINT = 0x400  # Windows file attribute of a junction, symlink or other reparse point
 # PowerShell used on the stand before anything is written or deleted there. Assert-Plain refuses a path with a
-# link or junction anywhere from the drive down; Assert-NoLinks refuses a link or junction folder inside a folder.
+# link or junction anywhere from the drive down; Assert-NoLinks refuses any link or junction, file or folder,
+# inside a folder.
 PS_LINK_GUARD = """$ErrorActionPreference='Stop'
 function Assert-Plain($p) { $q=[IO.Path]::GetFullPath($p)
   while ($q) { try { $a=[IO.File]::GetAttributes($q) } catch [IO.FileNotFoundException],[IO.DirectoryNotFoundException] { $a=$null }
@@ -69,9 +71,9 @@ function Assert-Plain($p) { $q=[IO.Path]::GetFullPath($p)
     $q = Split-Path -Parent $q } }
 function Assert-NoLinks($d) { if (-not [IO.Directory]::Exists($d)) { return }
   $s = New-Object System.Collections.Stack; $s.Push($d)
-  while ($s.Count) { foreach ($x in [IO.Directory]::GetDirectories($s.Pop())) {
-    if ([IO.File]::GetAttributes($x) -band [IO.FileAttributes]::ReparsePoint) { throw "$x is a link or junction" }
-    $s.Push($x) } } }
+  while ($s.Count) { foreach ($x in (New-Object IO.DirectoryInfo($s.Pop())).GetFileSystemInfos()) {
+    if ($x.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$($x.FullName) is a link or junction" }
+    if ($x.Attributes -band [IO.FileAttributes]::Directory) { $s.Push($x.FullName) } } } }
 """
 
 
@@ -198,13 +200,18 @@ def project_dir(raw: str) -> Path:
 def is_secret_name(rel: str) -> bool:
     """True when the path names a secret: a secret-named folder anywhere in it, or a secret-named file.
 
-    Only a file may be a template (.env.example, credentials.json.sample); a folder never is. A file whose name
-    holds the word secret(s) or credential(s) counts when it is a data file (json, yaml, ini, no extension ...),
-    so code such as secret_store.py is still copied.
+    Only a file may be a template (.env.example, credentials.json.sample); a folder never is, and a folder counts
+    as soon as its name, with any template ending removed, is a secret name or holds the word secret(s) or
+    credential(s) (production_secrets, credentials.example, client_secret.json). A file whose name holds one of
+    these words counts when it is a data file (json, yaml, ini, no extension ...), so code such as
+    secret_store.py is still copied.
     """
     parts = rel.split("/")
     for folder in parts[:-1]:
-        if SECRET_NAME_RE.match(SECRET_TEMPLATE_RE.sub("", folder)) or folder.lower() in SECRET_WORDS:
+        name = folder.lower()
+        while SECRET_TEMPLATE_RE.search(name):
+            name = SECRET_TEMPLATE_RE.sub("", name)
+        if SECRET_NAME_RE.match(name) or any(word in SECRET_WORDS for word in re.split(r"[._-]+", name)):
             return True
     leaf = parts[-1].lower()
     if SECRET_TEMPLATE_RE.search(leaf):
@@ -288,7 +295,7 @@ def list_files(project: Path, plain: bool = False) -> list:
 
 
 def check_dest(cfg: dict, addr: str, dest: str) -> None:
-    """Refuse to write into dest on the stand when it, a folder above it or a folder inside it is a link."""
+    """Refuse to use dest on the stand when it, a folder above it or anything inside it is a link or junction."""
     done = ps(cfg, addr, PS_LINK_GUARD + f"""try {{ Assert-Plain '{dest}'; Assert-NoLinks '{dest}'; 'PLAIN' }}
 catch {{ "REFUSED $($_.Exception.Message)"; exit 1 }}""")
     if done.returncode != 0 or "PLAIN" not in done.stdout or "REFUSED" in done.stdout:
@@ -299,7 +306,7 @@ catch {{ "REFUSED $($_.Exception.Message)"; exit 1 }}""")
 def push_tar(cfg: dict, addr: str, dest: str, members: list) -> None:
     """Stream files into dest on the stand. members: (arcname, Path | bytes)."""
     check_dest(cfg, addr, dest)
-    cmd = f'(if not exist "{dest}" mkdir "{dest}") && tar -xf - -C "{dest}"'
+    cmd = f'(if not exist "{dest}" mkdir "{dest}") && tar -x -U -f - -C "{dest}"'
     proc = subprocess.Popen(ssh_base(cfg, addr) + [cmd], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     guard = threading.Timer(COPY_LIMIT_SEC, proc.kill)  # a stalled copy ends as a reported failure
@@ -330,16 +337,17 @@ def push_tar(cfg: dict, addr: str, dest: str, members: list) -> None:
 def remove_script(dest: str) -> str:
     """PowerShell that deletes the files named in the delete list, each only if it stays inside dest.
 
-    The slot itself, every folder above it and every folder between it and the file must be plain folders.
+    The slot itself, every folder above it, every folder between it and the file, the file and the delete
+    list must not be links or junctions.
     A path that fails this, and any error while checking or deleting, is reported as REFUSED and the script
     exits 1; the delete list is then left in place.
     """
     return PS_LINK_GUARD + f"""$bad=0
-try {{ $d=[IO.Path]::GetFullPath('{dest}').TrimEnd('\\'); Assert-Plain $d; $f="$d\\{DELETE_LIST}"
+try {{ $d=[IO.Path]::GetFullPath('{dest}').TrimEnd('\\'); Assert-Plain $d; $f="$d\\{DELETE_LIST}"; Assert-Plain $f
   if (Test-Path -LiteralPath $f) {{ foreach ($r in (Get-Content -Encoding UTF8 -LiteralPath $f)) {{ if (-not $r) {{ continue }}
       try {{ $p=[IO.Path]::GetFullPath((Join-Path $d $r))
         if (-not $p.StartsWith("$d\\", [StringComparison]::OrdinalIgnoreCase)) {{ throw 'outside the slot' }}
-        Assert-Plain (Split-Path -Parent $p)
+        Assert-Plain $p
         if (Test-Path -LiteralPath $p -PathType Leaf) {{ Remove-Item -LiteralPath $p -Force }} }}
       catch {{ $bad++; "REFUSED $r ($($_.Exception.Message))" }} }}
     if (-not $bad) {{ Remove-Item -LiteralPath $f -Force }} }} }}
@@ -350,6 +358,7 @@ if ($bad) {{ exit 1 }}"""
 def sync(cfg: dict, addr: str, project: Path, max_mb: int, plain: bool = False) -> str:
     slot = slot_name(project)
     dest = f"{cfg['root']}\\{slot}"
+    check_dest(cfg, addr, dest)  # before the manifest is read: a sync with nothing to send must not skip it
     local, skipped, secret, linked, seen = {}, 0, [], [], {}
     for rel in list_files(project, plain):
         path = project / rel
@@ -437,6 +446,7 @@ def run_remote(cfg: dict, addr: str, slot: str, body: list, venv: str, gpu: bool
                timeout: int) -> int:
     run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(3).hex()
     runs = f"{cfg['root']}\\_runs"
+    check_dest(cfg, addr, f"{cfg['root']}\\{slot}")  # the command runs in the slot, also with --no-sync
     lines = ["@echo off", "set PYTHONUNBUFFERED=1", "set TESTSTAND=1", f"set TESTSTAND_RUN={run_id}"]
     if venv:
         lines.append(f'if exist "{venv}\\Scripts\\python.exe" set "PATH={venv}\\Scripts;%PATH%"')
