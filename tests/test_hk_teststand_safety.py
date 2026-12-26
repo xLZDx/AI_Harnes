@@ -1,6 +1,6 @@
 """HK-TESTSTAND.1 safety: secrets never go to the stand (F01), deletion on the stand stays inside the slot (F02).
 Run: C:\\Python314\\python.exe -I tests/test_hk_teststand_safety.py
-Commit under test: b445cac.
+Commit under test: e1aa7e6.
 
 No test contacts a machine: every ssh call is answered by an in-process fake, sockets are blocked, the config is a
 hand-made dict or a temp file. git and the local PowerShell (on temp folders only) are real."""
@@ -770,15 +770,236 @@ def test_b_real_push_tar_completes_an_ordinary_copy():
         assert [m.name for m in tar] == ["a.txt"]
 
 
+# ---- e1aa7e6: secret-word folders and extensions, file-level links, the slot check without a transfer, tar -U
+
+class Skip(Exception):
+    pass
+
+
+def test_c_secret_word_folders_and_secret_extensions_are_not_transferred():
+    mod = load()
+    secret = [f"{d}/data.json" for d in ("production_secrets", ".secrets", "app-secrets", "my_secrets",
+                                         "credentials.example", "secrets.example", "credentials.template",
+                                         "client_secret.json")]
+    secret += ["db.secret", "master.secrets", "svc.credential", "svc.credentials"]
+    kept = ["secret_store.py", "tools/secret_store.py", ".env.example"]
+    stand, names = synced(mod, repo_with("hk_ts_c_names", secret + kept))
+    assert names == set(kept) | {"README.md"}, names
+    out = stand.out.getvalue()
+    for rel in secret:
+        assert f"teststand:   secret-named, not copied: {rel}\n" in out, (rel, out)
+
+
+def unchanged_project(mod):
+    project = plain_folder("hk_ts_c_same")
+    write(project, "keep.py")
+    st = (project / "keep.py").stat()
+    return project, {"keep.py": f"{st.st_size}:{st.st_mtime_ns}"}, f"{CFG['root']}\\{mod.slot_name(project)}"
+
+
+def recording_ps(calls, refuse):
+    """A fake ps: a script for which refuse(script) is true answers REFUSED, every other one PLAIN."""
+    def fake(cfg, addr, script, timeout=90):
+        calls.append(script)
+        if refuse(script):
+            return subprocess.CompletedProcess([], 1, "REFUSED x is a link or junction\n", "")
+        return subprocess.CompletedProcess([], 0, "PLAIN\n", "")
+    return fake
+
+
+def test_c_unchanged_sync_with_a_refused_slot_exits_4_without_a_transfer():
+    mod = load()
+    project, manifest, dest = unchanged_project(mod)
+    stand, calls = Stand(manifest), []
+    stand.ps = recording_ps(calls, lambda s: True)
+    with faked(mod, stand):
+        code = exit_code(lambda: mod.sync(CFG, ADDR, project, 50, plain=True))
+    assert code == 4, code
+    assert stand.transfers == [] and stand.ssh == [], (stand.transfers, stand.ssh)
+    assert len(calls) == 1 and f"'{dest}'" in calls[0], calls
+
+
+def test_c_unchanged_sync_with_a_plain_slot_runs_only_the_check():
+    mod = load()
+    project, manifest, dest = unchanged_project(mod)
+    stand, calls, pushed = Stand(manifest), [], []
+    stand.ps, stand.push = recording_ps(calls, lambda s: False), lambda *a: pushed.append(a)
+    with faked(mod, stand):
+        mod.sync(CFG, ADDR, project, 50, plain=True)
+    assert pushed == [], pushed
+    assert len(calls) == 1 and "'PLAIN'" in calls[0] and f"'{dest}'" in calls[0] and "Remove-Item" not in calls[0]
+    assert "(1 files, 0 sent, 0 removed)" in stand.out.getvalue(), stand.out.getvalue()
+
+
+def test_c_run_no_sync_with_a_refused_slot_starts_nothing():
+    """Only the slot is refused; _runs is plain, so the command file would be pushed without the slot check."""
+    mod = load()
+    project = plain_folder("hk_ts_c_nosync")
+    write(project, "app.py")
+    slot = f"'{CFG['root']}\\{mod.slot_name(project)}'"
+    for extra in ([], ["--gpu"]):
+        stand, calls = NoCopy(), []
+        stand.ps = recording_ps(calls, lambda s: slot in s)
+        cfg_file = plain_folder("hk_ts_cfg") / "teststand.json"
+        cfg_file.write_text(json.dumps(CFG), encoding="utf-8")
+        mod.CONFIG_PATH, mod.resolve = cfg_file, lambda cfg: ADDR
+        saved, sys.argv = sys.argv, ["teststand.py", "run", str(project), "--no-sync", *extra, "--", "echo", "hi"]
+        try:
+            with faked(mod, stand, fake_push=False):
+                code = exit_code(mod.main)
+        finally:
+            sys.argv = saved
+        assert code == 4, (extra, code)
+        assert stand.copies == [] and stand.ssh == [], (extra, stand.copies, stand.ssh)
+        assert len(calls) == 1 and slot in calls[0], (extra, len(calls))  # no GPU lock was asked for either
+
+
+def set_custom_reparse_point(path):
+    """Put a real non-Microsoft reparse tag on a file. Needs no privilege (unlike a symbolic link)."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    k32.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                                    ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = k32.CreateFileW(str(path), 0x40000000, 0, None, 3, 0x02200000, None)
+    assert handle != wintypes.HANDLE(-1).value, ctypes.WinError(ctypes.get_last_error())
+    try:
+        buf = (0x100).to_bytes(4, "little") + (4).to_bytes(2, "little") + bytes(2) + uuid.uuid4().bytes + b"test"
+        got = wintypes.DWORD()
+        ok = k32.DeviceIoControl(handle, 0x000900A4, buf, len(buf), None, 0, ctypes.byref(got), None)
+        assert ok, ctypes.WinError(ctypes.get_last_error())
+    finally:
+        k32.CloseHandle(handle)
+    assert os.lstat(path).st_file_attributes & 0x400, "precondition: the file is a reparse point"
+
+
+def file_symlink(link, target):
+    try:
+        os.symlink(target, link)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        raise Skip("creating a file symbolic link needs a privilege this account lacks (WinError 1314)")
+
+
+def test_c_check_script_refuses_a_file_symlink_inside_the_slot():
+    mod, base = load(), plain_folder("hk_ts_c_sym")
+    write(base, "outside.txt")
+    write(base, "slot/sub/keep.txt")
+    file_symlink(base / "slot" / "sub" / "a.txt", base / "outside.txt")
+    code, err = checked(mod, base / "slot")
+    assert code == 4 and "is a link or junction" in err, (code, err)
+
+
+def test_c_check_script_refuses_a_file_reparse_point_inside_the_slot():
+    mod = load()
+    for rel in ("a.txt", "sub/deeper/a.txt"):
+        base = plain_folder("hk_ts_c_rp")
+        write(base, f"slot/{rel}")
+        code, err = checked(mod, base / "slot")
+        assert code is None, ("control: accepted while it is an ordinary file", code, err)
+        link = base / "slot" / rel
+        set_custom_reparse_point(link)
+        try:
+            code, err = checked(mod, base / "slot")
+            assert code == 4 and "is a link or junction" in err and link.name in err, (rel, code, err)
+        finally:
+            os.remove(link)
+
+
+def test_c_delete_script_refuses_a_file_that_is_a_reparse_point():
+    mod = load()
+    _, slot = box()
+    write(slot, "link.txt")
+    write(slot, "plain.txt")
+    set_custom_reparse_point(slot / "link.txt")
+    try:
+        res = run_script(mod, slot, ["link.txt", "plain.txt"])
+        assert res.returncode == 1 and "REFUSED link.txt" in res.stdout, (res.returncode, res.stdout, res.stderr)
+        assert os.path.lexists(slot / "link.txt") and not (slot / "plain.txt").exists()
+    finally:
+        if os.path.lexists(slot / "link.txt"):
+            os.remove(slot / "link.txt")
+
+
+def test_c_delete_script_refuses_an_entry_that_is_itself_a_junction():
+    mod = load()
+    base, slot = box()
+    write(base, "outside/target.txt")
+    with junction(slot / "link", base / "outside"):
+        res = run_script(mod, slot, ["link"])
+        assert res.returncode == 1 and "REFUSED link" in res.stdout, (res.returncode, res.stdout, res.stderr)
+        assert (base / "outside" / "target.txt").is_file()
+
+
+def runner_copy_command(mod):
+    """The remote command the real push_tar builds."""
+    cmds = []
+
+    class Pipe(io.BytesIO):
+        def close(self):
+            pass
+
+    class Proc:
+        def __init__(self, cmd, *a, **k):
+            cmds.append(cmd[-1])
+            self.stdin, self.stdout = Pipe(), io.BytesIO(b"")
+
+        def wait(self):
+            return 0
+
+        def kill(self):
+            pass
+
+    stand = Stand()
+    stand.popen = Proc
+    with faked(mod, stand, fake_push=False):
+        mod.push_tar(CFG, ADDR, "D:\\teststand\\slot", [("a.txt", b"a")])
+    assert len(cmds) == 1
+    return cmds[0]
+
+
+def test_c_runner_extracts_with_unlink_first():
+    cmd = runner_copy_command(load())
+    assert cmd.endswith('&& tar -x -U -f - -C "D:\\teststand\\slot"'), cmd
+
+
+def test_c_extraction_does_not_write_through_a_hard_link():
+    mod, base = load(), plain_folder("hk_ts_c_hard")
+    write(base, "outside.txt", "OUTSIDE\n")
+    slot = base / "slot"
+    slot.mkdir()
+    os.link(base / "outside.txt", slot / "a.txt")
+    assert os.path.samefile(base / "outside.txt", slot / "a.txt"), "precondition: hard link"
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+        info = tarfile.TarInfo("a.txt")
+        info.size = 4
+        tar.addfile(info, io.BytesIO(b"new\n"))
+    flags = runner_copy_command(mod).split("&& tar ")[1].split(" -C ")[0].split()  # the runner's own tar flags
+    res = REAL_RUN([r"C:\Windows\System32\tar.exe", *flags, "-C", str(slot)], input=stream.getvalue(),
+                   capture_output=True, timeout=60)
+    assert res.returncode == 0, res
+    assert (base / "outside.txt").read_bytes() == b"OUTSIDE\n", "the outside file was overwritten"
+    assert (slot / "a.txt").read_bytes() == b"new\n"
+
+
 if __name__ == "__main__":
-    failed = 0
+    failed = skipped = 0
     tests = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]
     for name, fn in tests:
         try:
             fn()
             print(f"PASS {name}")
+        except Skip as exc:
+            skipped += 1
+            print(f"SKIPPED {name}: {exc}")
         except (Exception, SystemExit) as exc:
             failed += 1
             print(f"FAIL {name}: {type(exc).__name__}: {exc}")
-    print(f"{len(tests) - failed} passed, {failed} failed, {len(tests)} total")
+    print(f"{len(tests) - failed - skipped} passed, {failed} failed, {skipped} skipped, {len(tests)} total")
     sys.exit(1 if failed else 0)
