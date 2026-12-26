@@ -10,16 +10,17 @@ Usage (from any project, with any Python 3.9+; standard library only):
 
 What it does:
   * picks the first reachable stand address from ~/.claude/teststand.json (LAN, then Tailscale);
-  * sync copies only changed files (git-tracked plus untracked-not-ignored, so .env stays home)
-    into <root>\\<slot> on the stand, one slot per local checkout path, and removes files that
-    disappeared locally;
+  * sync copies only changed files (git-tracked plus untracked-not-ignored) into <root>\\<slot> on the stand, one slot per local checkout path, and removes files that
+    disappeared locally; files whose name looks like a secret (.env, private keys, credential
+    files) are never copied, tracked or not, and a git checkout that git cannot list is refused;
   * run syncs, then runs the command in the slot with the slot's virtual environment first on
     PATH, streams the output, saves a local log and exits with the remote exit code;
   * --gpu takes an exclusive GPU lock on the stand so two GPU runs never overlap; a lock whose
     owner process is gone is taken over;
   * --timeout kills only this run's own process tree on the stand (exit code 124).
 
-It never touches other processes on the stand and never copies ignored files or secrets.
+It never touches other processes on the stand and never copies ignored files or secrets, and it
+deletes on the stand only files inside the slot of the project being synced.
 """
 from __future__ import annotations
 
@@ -45,6 +46,13 @@ MANIFEST = ".teststand_manifest.json"
 DELETE_LIST = ".teststand_delete.txt"
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".pytest_cache", ".mypy_cache"}
 STALE_LOCK_SEC = 120
+# Names that are never copied to the stand, whether git tracks them or not (the stand is shared).
+SECRET_NAME_RE = re.compile(
+    r"""^(?:\.env(?:\..*)?|.*\.env|\.netrc|_netrc|\.npmrc|\.pypirc|\.git-credentials|\.htpasswd
+        |id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|.*\.(?:pem|key|pfx|p12|jks|keystore|kdbx|ppk)
+        |(?:credentials|secrets?|.*[._-]secrets?)(?:\.(?:json|ya?ml|toml|ini|txt|cfg|conf|xml|csv))?
+        |service[._-]?account.*\.json)$""", re.IGNORECASE | re.VERBOSE)
+SECRET_TEMPLATE_RE = re.compile(r"\.(?:example|sample|template|dist)$", re.IGNORECASE)
 
 
 def fail(message: str, code: int = 2) -> "None":
@@ -141,12 +149,37 @@ def project_dir(raw: str) -> Path:
     return path
 
 
+def is_secret_name(rel: str) -> bool:
+    """True when any part of the path is named like a secret; templates such as .env.example are not."""
+    return any(SECRET_NAME_RE.match(part) and not SECRET_TEMPLATE_RE.search(part) for part in rel.split("/"))
+
+
+def safe_rel(rel: object) -> bool:
+    """True for a plain relative POSIX path that cannot leave its folder (no drive, root, '..' or control character)."""
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel or ":" in rel:
+        return False
+    if any(ord(ch) < 32 for ch in rel):
+        return False
+    return all(part not in ("", ".", "..") and part == part.rstrip(" .") for part in rel.split("/"))
+
+
+def in_git_checkout(project: Path) -> bool:
+    return any((folder / ".git").exists() for folder in (project, *project.parents))
+
+
 def list_files(project: Path) -> list:
-    """Relative POSIX paths to copy: git-tracked + untracked-not-ignored, else a plain walk."""
-    git = subprocess.run(["git", "-C", str(project), "ls-files", "-co", "--exclude-standard", "-z"],
-                         capture_output=True)
-    if git.returncode == 0:
+    """Relative POSIX paths to copy: git-tracked + untracked-not-ignored; a plain walk only outside git."""
+    try:
+        git = subprocess.run(["git", "-C", str(project), "ls-files", "-co", "--exclude-standard", "-z"],
+                             capture_output=True)
+        listed = git.returncode == 0
+    except OSError:
+        listed = False
+    if listed:
         rels = [r.decode("utf-8", "surrogateescape") for r in git.stdout.split(b"\0") if r]
+    elif in_git_checkout(project):
+        # Without git the ignore rules are unknown, so ignored files (secrets among them) could be copied.
+        fail(f"git could not list the files of {project}; nothing was copied", 4)
     else:
         rels = []
         for base, dirs, files in os.walk(project):
@@ -181,13 +214,36 @@ def push_tar(cfg: dict, addr: str, dest: str, members: list) -> None:
         fail(f"copy to stand failed (exit {proc.returncode}): {out.strip()}", 4)
 
 
+def remove_script(dest: str) -> str:
+    """PowerShell that deletes the files named in the delete list, each only if it resolves inside dest.
+
+    A path that resolves outside the slot, or that passes through a junction or another reparse point,
+    is refused and reported; the script then exits 1.
+    """
+    return f"""$d=[IO.Path]::GetFullPath('{dest}').TrimEnd('\\'); $f="$d\\{DELETE_LIST}"; $bad=0
+if (Test-Path -LiteralPath $f) {{ Get-Content -Encoding UTF8 -LiteralPath $f | Where-Object {{ $_ }} | ForEach-Object {{
+  $p = [IO.Path]::GetFullPath((Join-Path $d $_)); $ok = $p.StartsWith("$d\\", [StringComparison]::OrdinalIgnoreCase)
+  $q = Split-Path -Parent $p
+  while ($ok -and $q.Length -gt $d.Length) {{
+    $i = Get-Item -LiteralPath $q -Force -ErrorAction SilentlyContinue
+    if ($i -and ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)) {{ $ok = $false }}
+    $q = Split-Path -Parent $q }}
+  if (-not $ok) {{ $bad++; "REFUSED $_" }}
+  elseif (Test-Path -LiteralPath $p -PathType Leaf) {{ Remove-Item -LiteralPath $p -Force }} }}
+  Remove-Item -LiteralPath $f }}
+if ($bad) {{ exit 1 }}"""
+
+
 def sync(cfg: dict, addr: str, project: Path, max_mb: int) -> str:
     slot = slot_name(project)
     dest = f"{cfg['root']}\\{slot}"
-    local, skipped = {}, 0
+    local, skipped, secret = {}, 0, []
     for rel in list_files(project):
         path = project / rel
-        if ".." in Path(rel).parts or path.is_symlink() or not path.is_file():
+        if not safe_rel(rel) or path.is_symlink() or not path.is_file():
+            continue
+        if is_secret_name(rel):
+            secret.append(rel)
             continue
         stat = path.stat()
         if stat.st_size > max_mb * 1024 * 1024:
@@ -199,6 +255,10 @@ def sync(cfg: dict, addr: str, project: Path, max_mb: int) -> str:
         remote = json.loads(got.stdout.decode("utf-8")) if got.returncode == 0 else {}
     except ValueError:
         remote = {}
+    # The manifest is a file on the stand, so its paths are checked before any of them is deleted there.
+    if not isinstance(remote, dict) or not all(safe_rel(rel) for rel in remote):
+        fail(f"the manifest of {dest} on the stand holds a path outside the slot; nothing was copied or "
+             f"removed. Check {dest}\\{MANIFEST} on the stand.", 4)
     changed = [rel for rel, sig in local.items() if remote.get(rel) != sig]
     removed = [rel for rel in remote if rel not in local]
     if changed or removed or not remote:
@@ -209,12 +269,12 @@ def sync(cfg: dict, addr: str, project: Path, max_mb: int) -> str:
         members.append((MANIFEST, json.dumps(local).encode("utf-8")))
         push_tar(cfg, addr, dest, members)
         if removed:
-            done = ps(cfg, addr, f"""$d='{dest}'; $f="$d\\{DELETE_LIST}"
-if (Test-Path $f) {{ Get-Content -Encoding UTF8 $f | ForEach-Object {{ $p = Join-Path $d $_
-  if (Test-Path -LiteralPath $p -PathType Leaf) {{ Remove-Item -LiteralPath $p -Force }} }}; Remove-Item $f }}""")
-            if done.returncode != 0:
-                fail(f"removing stale files on stand failed: {done.stderr.strip()}", 4)
+            done = ps(cfg, addr, remove_script(dest))
+            if done.returncode != 0 or "REFUSED" in done.stdout:
+                fail(f"removing stale files on stand failed: {(done.stdout + done.stderr).strip()}", 4)
     note = f", {skipped} over {max_mb} MB skipped" if skipped else ""
+    if secret:
+        note += f", {len(secret)} secret-named not copied: " + ", ".join(secret[:5]) + (" ..." if len(secret) > 5 else "")
     print(f"teststand: sync {project} -> {addr}:{dest} ({len(local)} files, {len(changed)} sent, "
           f"{len(removed)} removed{note})", flush=True)
     return slot
