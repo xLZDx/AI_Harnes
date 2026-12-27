@@ -30,7 +30,7 @@ Codex when verifiable lifecycle evidence is required.
 1. `functional-test-reviewer` writes and runs tests from the task's acceptance criteria and run instructions, not from the diff. Expected values come only from spec examples or an independent formula.
 2. `e2e-runner` adds one scenario per acceptance criterion when the task has a user journey.
 3. `/verify` runs only when the sprint's stories are coded, before the push: all tests of the sprint's tasks, then the regression after every fix, round after round until green, before the overall sprint GPT-PM approval.
-4. Never run auto-generated Python test suites, `vitest`, `npm test`, `pytest`, `lint`, `typecheck`, `build`, `verify` scripts, or CI. Never weaken a test to get green; fix the code.
+4. Testers run named test files only. Never run full test suites (`npm test`, bare `vitest`, `jest` or `pytest`), lint, typecheck, `verify` scripts, mutation runs and CI. Never weaken a test to get green; fix the code.
 5. A bug found by a test gets a regression test and a fix, then the affected tests run again until green.
 
 ## /ship

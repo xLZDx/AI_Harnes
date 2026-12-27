@@ -100,13 +100,14 @@ Coder final reports use this format:
 - Risky tasks (money, access, data, concurrency, migrations) always answer: two concurrent
   requests, a retry, a crash half-way.
 - The agent that implements a change never approves it.
-- Hung subagents (operator 2026-12-11): every background agent or long job gets a time limit; before ending a
-  turn while one runs, schedule a check at its deadline (`ScheduleWakeup`, max 1800 s, or `Monitor`).
-  On wake: inside the limit, schedule the next check; past it, `TaskStop`, record the cause, check its changes,
+- Hung subagents (operator 2026-12-11): every background agent or long job gets a time limit; check deadlines during
+  the turn; before ending a turn while one runs, schedule a check within min(time left, 1800 s)
+  (`ScheduleWakeup` or `Monitor`). On wake: inside the limit, schedule the next check; past it, `TaskStop`, record the cause, check its changes,
   continue or rerun.
 
 ## Tests
-- Only `functional-test-reviewer`, `tdd-guide` and `e2e-runner` write and run tests.
+- Only `functional-test-reviewer`, `tdd-guide` and `e2e-runner` write and run tests. The gate lets the main
+  session run one named `python <test script>` to diagnose; that is never test evidence.
 - Tests come from acceptance criteria; expected values from spec examples or an independent
   formula. They run when the sprint's stories are coded (rule 2), on named test files only.
 - Prohibited: full test suites, vitest suites, pytest runs the operator banned, lint,
@@ -202,7 +203,7 @@ Coder final reports use this format:
 - A scratch worktree lives under `D:\tmp\scratch_worktrees` and is removed after its branch is
   merged. No permanent worktrees. At task and sprint close (operator 2026-12-11) the agent runs
   `python ~/.claude/hooks/scratch_cleanup.py <path>` for each scratch worktree it created that no open task needs; it
-  never asks and is never blocked. It takes only a clean, merged worktree of a closed sprint or of this session
+  never asks and is never blocked. It takes only a clean, merged, unused worktree with no outside junction, of a closed sprint or of this session,
   and deletes nothing: it moves it to the `_quarantine` subfolder, which only the operator empties.
   Run `git branch -d <branch>` only when it answers `branch_released` true. Other scratch folders
   stay untouched. A `refused` or `partial` result is reported, never worked around. The main project branch

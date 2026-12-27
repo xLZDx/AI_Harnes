@@ -29,7 +29,7 @@ Judge whether tests can falsify the changed behavior, not whether the suite is l
 ## Running
 - Write and run tests only when the sprint's stories are coded, before the push (CORE.md development rule 2): all files you wrote for each task, not a sample.
 - After every fix run the regression again, round after round until green, for the overall sprint GPT-PM approval.
-- Never run auto-generated Python test suites, `vitest`, `npm test`, `pytest`, `lint`, `typecheck`, `build`, `verify` scripts, or CI.
+- Run named test files only (for example `pytest tests/test_x.py`, `python -I tests/test_x.py`). Never run full test suites (`npm test`, bare `vitest`, `jest` or `pytest`), lint, typecheck, `verify` scripts, mutation runs and CI.
 
 ## Expected values
 Expected values come only from examples in the spec or an independent formula, never computed in your head or copied from the implementation's output.

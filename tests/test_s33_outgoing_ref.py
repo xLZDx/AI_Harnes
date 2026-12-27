@@ -258,8 +258,8 @@ class OutgoingReferenceTests(unittest.TestCase):
 
     def test_r1_ci_and_full_suite_protections_remain_active(self):
         f = self.fx
-        for command, reason in (("python -m pytest", "`pytest` is prohibited even for test agents"),
-                                ("npm test", "`npm test` is prohibited even for test agents"),
+        for command, reason in (("python -m pytest", "`pytest` would run a whole test suite"),
+                                ("npm test", "`npm test` would run a whole test suite"),
                                 ("gh workflow run checks.yml", "starts or reads CI")):
             with self.subTest(command=command):
                 f.expect(command, False, reason)
