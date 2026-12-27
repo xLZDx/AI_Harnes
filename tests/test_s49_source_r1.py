@@ -129,7 +129,8 @@ def test_builds_are_not_refused():
 
 # a shell redirection is not a test target
 NAMED_REDIRECTED = ("pytest tests/test_a.py 2>&1", "pytest tests/test_a.py > out.log", "pytest tests/test_a.py 2>$null",
-                    "pytest tests/test_a.py 2>&1 | tail -20", "npx playwright test tests/e2e_x.spec.ts 2>&1", "pytest tests/test_a.py >| out.log")
+                    "pytest tests/test_a.py 2>&1 | tail -20", "npx playwright test tests/e2e_x.spec.ts 2>&1", "pytest tests/test_a.py >| out.log", "pytest tests/test_a.py 2> err.log",
+                    r"pytest tests/test_a.py > D:\out\run.log")
 FULL_REDIRECTED = ("pytest 2>&1", "pytest > out.log", "npm test 2>&1", "pytest tests/ 2>&1",
                    "pytest tests/test_a.py tests/ > out.log")
 # neither a redirect target nor a comment names a test; a target written after a redirection still counts
@@ -161,6 +162,28 @@ def test_a2_force_overwrite_redirection_does_not_hide_a_directory():
 
 def test_a2_ordinary_pipe_still_splits_the_command():
     check(("pytest tests/test_a.py | npm test",), TEST_AGENTS, "would run a whole test suite")
+
+
+def test_d1_redirection_with_a_target_that_is_not_plain_is_refused():
+    check(("pytest tests/test_a.py > $(npm test)", "pytest tests/test_a.py > `npm test`",
+           'pytest tests/test_a.py > "out file.log" tests/', "pytest tests/test_a.py > x(y) tests/",
+           "pytest tests/test_a.py >", "pytest tests/test_a.py > <(npm test)"), EVERYONE,
+          "would run a whole test suite")
+
+
+def test_d1_quoted_plain_target_is_refused_fail_closed():
+    check(('pytest tests/test_a.py > "out.log"',), EVERYONE, "would run a whole test suite")
+
+
+def test_d1_line_continuation_after_a_redirection_operator_does_not_hide_a_directory():
+    # bash joins the lines: the next word is the target and tests/ is still an argument of pytest
+    check(("pytest tests/test_a.py > \\\nlog tests/", "pytest tests/test_a.py 2> \\\nerr.log tests/"), EVERYONE,
+          "would run a whole test suite")
+
+
+def test_d1_target_that_the_shell_would_expand_is_refused():
+    check(("pytest tests/test_a.py > {a,tests/}", "pytest tests/test_a.py >{a,tests/}",
+           "pytest tests/test_a.py > *.log tests/"), EVERYONE, "would run a whole test suite")
 
 
 def test_a2_redirection_does_not_allow_a_full_suite():

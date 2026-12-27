@@ -49,6 +49,7 @@ CONFIG_PATH = Path(os.environ.get("TESTSTAND_CONFIG", Path.home() / ".claude" / 
 MANIFEST = ".teststand_manifest.json"
 DELETE_LIST = ".teststand_delete.txt"
 NO_MANIFEST = "TESTSTAND_NO_MANIFEST"
+MANIFEST_NEW = MANIFEST + ".new"
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".pytest_cache", ".mypy_cache"}
 STALE_LOCK_SEC = 120
 COPY_LIMIT_SEC = 900
@@ -304,6 +305,31 @@ catch {{ "REFUSED $($_.Exception.Message)"; exit 1 }}""")
              f"{(done.stdout + done.stderr).strip()}", 4)
 
 
+def read_manifest_script(dest: str) -> str:
+    """PowerShell for the stand: print the manifest, or the marker when it is proven absent. Any other error (access
+    denied, a folder in its place, a broken disk) exits 1: only a confirmed absence may mean an empty slot."""
+    return f"""$p = '{dest}\\{MANIFEST}'
+try {{ [Console]::Out.Write([IO.File]::ReadAllText($p)) }}
+catch {{
+  $e = $_.Exception
+  while ($e.InnerException) {{ $e = $e.InnerException }}
+  if ($e -is [IO.FileNotFoundException] -or $e -is [IO.DirectoryNotFoundException]) {{ '{NO_MANIFEST}' }}
+  else {{ "UNREADABLE $($e.GetType().Name)"; exit 1 }}
+}}"""
+
+
+def publish_manifest_script(dest: str) -> str:
+    """PowerShell for the stand: check that the new manifest parses, then rename it over the old one."""
+    return f"""$new = '{dest}\\{MANIFEST_NEW}'; $cur = '{dest}\\{MANIFEST}'
+try {{
+  $text = [IO.File]::ReadAllText($new)
+  if (-not $text.Trim()) {{ throw 'the new manifest is empty' }}
+  if ($null -eq ($text | ConvertFrom-Json -ErrorAction Stop)) {{ throw 'the new manifest holds no object' }}
+  Move-Item -LiteralPath $new -Destination $cur -Force -ErrorAction Stop
+  'PUBLISHED'
+}} catch {{ "REFUSED $($_.Exception.Message)"; exit 1 }}"""
+
+
 def push_tar(cfg: dict, addr: str, dest: str, members: list) -> None:
     """Stream files into dest on the stand. members: (arcname, Path | bytes)."""
     check_dest(cfg, addr, dest)
@@ -384,21 +410,19 @@ def sync(cfg: dict, addr: str, project: Path, max_mb: int, plain: bool = False) 
         local[rel] = f"{stat.st_size}:{stat.st_mtime_ns}"
     # Only a confirmed absence means an empty slot. A failed or damaged read would otherwise drop the record of
     # files that must be removed, and they would stay on the stand for good.
-    got = subprocess.run(ssh_base(cfg, addr) + [
-        f'if exist "{dest}\\{MANIFEST}" (type "{dest}\\{MANIFEST}") else (echo {NO_MANIFEST})'],
-        capture_output=True, timeout=60)
-    text = got.stdout.decode("utf-8", "replace").strip()
+    got = ps(cfg, addr, read_manifest_script(dest), timeout=60)
+    text = (got.stdout or "").strip()
     if got.returncode != 0:
-        fail(f"the manifest of {dest} on the stand could not be read (exit {got.returncode}); nothing was copied or "
-             f"removed. Run the sync again.", 4)
+        fail(f"the manifest of {dest} on the stand could not be read (exit {got.returncode}: "
+             f"{(text + ' ' + (got.stderr or '')).strip()[:300]}); nothing was copied or removed. Run the sync again.", 4)
     if text == NO_MANIFEST:
         remote = {}
     else:
         try:
             remote = json.loads(text)
         except ValueError:
-            fail(f"the manifest of {dest} on the stand is damaged; nothing was copied or removed. Remove the folder "
-                 f"{dest} on the stand and run the sync again.", 4)
+            fail(f"the manifest of {dest} on the stand is damaged; nothing was copied or removed. The slot is left as "
+                 f"it is: the operator decides how to recover {dest}.", 4)
     # The manifest is a file on the stand, so its paths are checked before any of them is deleted there.
     if not isinstance(remote, dict) or not all(safe_rel(rel) for rel in remote):
         fail(f"the manifest of {dest} on the stand holds a path outside the slot; nothing was copied or "
@@ -415,9 +439,14 @@ def sync(cfg: dict, addr: str, project: Path, max_mb: int, plain: bool = False) 
             done = ps(cfg, addr, remove_script(dest))
             if done.returncode != 0 or "REFUSED" in done.stdout:
                 fail(f"removing stale files on stand failed: {(done.stdout + done.stderr).strip()}", 4)
-        # The manifest is sent alone and last, after the copy and the removal both succeeded: a failed step keeps
-        # the old manifest, so the next sync resends and removes again.
-        push_tar(cfg, addr, dest, [(MANIFEST, json.dumps(local).encode("utf-8"))])
+        # The manifest is sent alone and last, after the copy and the removal both succeeded, under a temporary
+        # name; the stand checks that it parses and then renames it over the old one. A step that fails before the
+        # rename keeps the old manifest, so the next sync resends and removes again.
+        push_tar(cfg, addr, dest, [(MANIFEST_NEW, json.dumps(local).encode("utf-8"))])
+        done = ps(cfg, addr, publish_manifest_script(dest))
+        if done.returncode != 0 or "PUBLISHED" not in (done.stdout or ""):
+            fail(f"the new manifest of {dest} was not put in place on the stand; the old one is kept: "
+                 f"{((done.stdout or '') + (done.stderr or '')).strip()[:300]}", 4)
     note = f", {skipped} over {max_mb} MB skipped" if skipped else ""
     if secret:
         note += f", {len(secret)} secret-named not copied"

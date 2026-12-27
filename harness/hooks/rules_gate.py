@@ -218,24 +218,32 @@ def split_segments(cmd: str) -> list[str]:
 
 
 # An unquoted shell redirection: `2>&1`, `>out.log`, `2>$null`, `<in.txt`, or a bare `>` / `2>>` / `>|` before its target.
-# A target with a bracket (process substitution) is not one, so it stays in the command and is judged as an argument.
-REDIRECT_RE = re.compile(r"^(?:\d*>(?:>|\|)?|<)([^()<>|]*)$")
+# Only a plain target counts: one with a bracket, a brace, a glob character, a quote, a backtick or another operator
+# (process substitution, a computed or expanded name), or one that ends in a backslash (a line continuation), is not
+# removed, so the whole redirection stays in the command and is judged as an argument.
+REDIRECT_RE = re.compile(r"^(?:\d*>(?:>|\|)?|<)(.*)$")
+PLAIN_TARGET_RE = re.compile(r"^[^()<>|`\"'{}\[\]*?]*[^()<>|`\"'{}\[\]*?\\]$")
 RAW_TOKEN_RE = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""")
 
 
 def drop_redirects(seg: str) -> str:
     """Remove unquoted redirections from one command segment: they are not arguments of the command. A quoted `>`
     or a word that only contains `>` stays, so it cannot hide a real argument."""
-    out, skip = [], False
-    for raw in RAW_TOKEN_RE.findall(seg):
-        if skip:
-            skip = False
-            continue
+    raws = RAW_TOKEN_RE.findall(seg)
+    out, i = [], 0
+    while i < len(raws):
+        raw = raws[i]
         m = None if ('"' in raw or "'" in raw) else REDIRECT_RE.match(raw)
-        if m:
-            skip = not m.group(1)  # a bare operator takes the next token as its target
+        if m and m.group(1):
+            if PLAIN_TARGET_RE.match(m.group(1)):
+                i += 1  # operator and plain target in one token
+                continue
+            m = None  # a target that is not plain: the token stays
+        if m and i + 1 < len(raws) and PLAIN_TARGET_RE.match(raws[i + 1]):
+            i += 2  # a bare operator and its plain target
             continue
-        out.append(raw)
+        out.append(raw)  # also a bare operator whose target is missing or not plain: both stay
+        i += 1
     return " ".join(out)
 
 
