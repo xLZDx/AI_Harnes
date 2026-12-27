@@ -569,23 +569,19 @@ def emit_antigravity(target: Path, core: str, python: str) -> None:
 
 
 def _is_link_or_junction(path: Path) -> bool:
-    if path.is_symlink():
-        return True
-    isj = getattr(os.path, "isjunction", None)
-    if callable(isj) and isj(path):
-        return True
+    """Only a confirmed absence means "no link"; any other inspection failure raises, so an install stops (B115)."""
     try:
         st = path.lstat()
-        return bool(getattr(st, "st_file_attributes", 0) & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT on Windows
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & 0x400)  # reparse point on Windows
 
 
 def _validate_no_redirect(path: Path, label: str) -> None:
     if ".." in path.parts:
         raise ValueError(f"{label} contains parent traversal: {path}")
     for ancestor in [*reversed(path.parents), path]:
-        if ancestor.exists() and _is_link_or_junction(ancestor):
+        if _is_link_or_junction(ancestor):  # a dangling link counts too
             raise ValueError(f"Refusing redirected {label} (link/junction at {ancestor}): {path}")
 
 
@@ -604,10 +600,10 @@ def _extract_python_script(cmd: str) -> str:
         if tok in ("-X", "-W"):
             i += 2
             continue
-        if tok.startswith("-"):
+        if tok in ("-I", "-s", "-S", "-E", "-B", "-u"):
             i += 1
             continue
-        return tok
+        return "" if tok.startswith("-") else tok  # -c, -m or an unknown option runs something else than a script
     return ""
 
 
@@ -782,6 +778,11 @@ def emit_cline(home: Path, core: str, backup: Path | None = None) -> None:
         if isinstance(prev_data, dict) and isinstance(prev_data.get("files"), dict):
             prev_hashes = {str(k): str(v) for k, v in prev_data["files"].items()}
     stale_rel = sorted(set(prev_hashes.keys()) - set(payload.keys()))
+    for rel in stale_rel:  # the manifest may only name files in the folders this installer writes (B115 F06)
+        parts = rel.split("/")
+        if parts[0] not in ("rules", "skills") or len(parts) < 2 or any(p in ("", ".", "..") for p in parts) \
+                or "\\" in rel or ":" in rel:
+            raise ValueError(f"Cline managed manifest names a file outside the managed folders: {rel}")
     file_hashes = {k: hashlib.sha256(v).hexdigest() for k, v in payload.items()}
     payload[".harness-managed.json"] = (json.dumps({"files": file_hashes}, indent=2) + "\n").encode("utf-8")
 

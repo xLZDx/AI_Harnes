@@ -936,4 +936,10 @@ HK-D02.1 | FAILURE | The first fix for &quot;a failed git call allows a delivery
 HK-D02.1 | FAILURE | A check meant to prove that `.git` is absent used `os.path.lexists`, which returns False for an access error as well, so an unreadable folder still allowed delivery. Layer: author; found by GPT-PM. Rule: when absence is the proof, use a call that raises (`lstat`) and accept only FileNotFoundError; `exists`, `lexists` and `is_file` hide errors.
 
 HK-D02.1 | FAILURE | Several hours went into review rounds and test runs for a delivery that recorded conditions already excluded (open B114 and B115, commits that belong to no task, a wrong sprint branch in the ledger). Layer: author. Rule: before the first step of a delivery, run the read-only checks of approve and push on the real branch and read the decision log for the branch name; report what blocks before starting any review or regression.
+
+HK-D02.1 | FAILURE | The decision log said the 2026-12-13 commits had passed no recorded review, and the delivery was planned around that. The ledger&#x27;s own approval record and the PM Bridge log show eight reviews and a final approval. Layer: author. Rule: before writing that a commit was never reviewed, search the review message log and the ledger approval for its SHA.
+
+HK-D02.1 | SHORTCOMING | A regression was compared with the start of the task verify, so an overlapping run counted as later; GPT-PM named it in six receipts of old commits. Layer: author and earlier tests, which used runs of zero length. Rule: &quot;after&quot; between two runs means start after the other&#x27;s end; test it with overlapping runs.
+
+HK-D02.1 | SHORTCOMING | The operator was given an antivirus exclusion as the likely fix for the hook error, and the error came back within minutes. Layer: author. Rule: name an unproven cause as a test, and measure under the real load (many hooks at once), not with single process starts.
 </pre></main></body></html>

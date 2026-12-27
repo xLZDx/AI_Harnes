@@ -300,6 +300,49 @@ def c_sprint_add(a, d):
     print(f"sprint {a.id} added")
 
 
+def c_sprint_set(a, d):
+    """Correct the branch or widen the baseline of an open sprint. The baseline only moves back, to a commit that is
+    already published on origin's main or master, so older unpublished commits can be linked and must be reviewed."""
+    s = next((s for s in d["sprints"] if s["id"] == a.id), None)
+    if not s:
+        sys.exit(f"ledger: sprint {a.id} not found")
+    if s.get("state") == "closed":
+        sys.exit(f"ledger: sprint {a.id} is closed")
+    if not a.branch and not a.base:
+        sys.exit("ledger: sprint-set needs --branch or --base")
+    if len((a.reason or "").strip()) < 10:
+        sys.exit("ledger: --reason must state why (at least 10 characters)")
+    before = {"branch": s.get("branch"), "base": s.get("base")}
+    if a.branch:
+        if a.branch in {"main", "master"}:
+            sys.exit("ledger: a sprint branch cannot be main or master")
+        if git("rev-parse", "--verify", "--quiet", f"refs/heads/{a.branch}", check=False) == "":
+            sys.exit(f"ledger: local branch {a.branch} does not exist")
+        taken = [o["id"] for o in d["sprints"] if o is not s and o.get("state") != "closed" and o.get("branch") == a.branch]
+        if taken:
+            sys.exit(f"ledger: branch {a.branch} already belongs to open sprint {taken[0]}")
+        s["branch"] = a.branch
+    if a.base:
+        base = resolve(a.base)
+        if not s.get("base") or base == s["base"] or not is_ancestor(base, s["base"]):
+            sys.exit(f"ledger: the new baseline {base[:12]} must be an ancestor of the recorded one")
+        if not is_published(base):
+            sys.exit(f"ledger: the new baseline {base[:12]} is not published on origin's main or master")
+        s["base"], s["base_widened"] = base, True
+    s.pop("regression", None)  # the sprint's scope changed: an earlier regression or approval does not describe it
+    if (d.get("approval") or {}).get("sprint") == s["id"]:
+        d["approval"] = None
+    event(d, "sprint-set", sprint=s["id"], before=before, after={"branch": s["branch"], "base": s.get("base")},
+          reason=a.reason.strip())
+    print(f"sprint {s['id']} branch={s['branch']} base={(s.get('base') or '')[:12]}")
+
+
+def is_published(sha: str) -> bool:
+    """True when sha is reachable from origin's main or master as last fetched."""
+    tips = [git("rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{b}", check=False) for b in ("main", "master")]
+    return any(is_ancestor(sha, tip) for tip in tips if tip)
+
+
 def c_task_add(a, d):
     if a.sprint:
         s = next((s for s in d["sprints"] if s["id"] == a.sprint), None)
@@ -415,6 +458,10 @@ def c_commit_hook(a, d):
                   f"({t['state']}). Name a task of the open sprint for new work."
                   + (" This commit CHANGES PRODUCT CODE that no test or review of that sprint covered." if code else ""))
             continue
+        owner = next((o["id"] for o in d["sprints"] if o is not s and any(sha in x.get("commits", []) for x in o["tasks"])), None)
+        if owner:  # same ownership rule as link-commit (B115 F08)
+            hook_error(d, f"commit {sha[:12]} already belongs to sprint {owner}; not recorded for {tid}")
+            continue
         if sha not in t["commits"]:
             t["commits"].append(sha)
         recompute(t)  # a new product-code commit makes earlier verify/review stale; docs/tests-only ones do not
@@ -491,7 +538,9 @@ def c_link_commit(a, d):
         sys.exit(f"ledger: commit {sha[:12]} is not after sprint {s['id']} baseline {s['base'][:12]}")
     ap_rec = d.get("approval") or {}
     last_closed_ap = ap_rec.get("head") if ap_rec.get("sprint") != s.get("id") else None
-    if last_closed_ap and is_ancestor(sha, last_closed_ap):
+    # A widened baseline exists to record commits that were approved once but never published (sprint-set).
+    unpublished_backfill = bool(s.get("base_widened")) and not is_published(sha)
+    if last_closed_ap and is_ancestor(sha, last_closed_ap) and not unpublished_backfill:
         sys.exit(f"ledger: commit {sha[:12]} predates or equals prior approved head {last_closed_ap[:12]}")
     for other_s in d.get("sprints", []):
         if other_s.get("id") != s.get("id") and any(sha in ot.get("commits", []) for ot in other_s.get("tasks", [])):
@@ -652,7 +701,8 @@ def is_test_path(f: str) -> bool:
             or ".test." in name or ".spec." in name)
 
 
-def require_agent_run(role: str, task_commit: str, what: str, min_start: float | None = None) -> float:
+def require_agent_run(role: str, task_commit: str, what: str, min_start: float | None = None,
+                      field: str = "start") -> float:
     """A pass/accepted result needs a finished run of that agent role that started after the task's last commit, as
     recorded by the agent_visibility hook. 2026-11-12 incident: a runaway helper session wrote 'verify pass' and
     'review accepted' for every S14 task with no test or review agent ever run, then closed the sprint."""
@@ -706,9 +756,11 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
                 if head_at_stop in same_product and prod_hash == _commit_product_diff_hash(cur, cur):
                     runs.append(e)
                     continue
-            # Pre-commit test run bound to the exact product-code diff committed in `cur`.
+            # Pre-commit test run bound to the exact product-code diff committed in `cur`. An empty diff from an older
+            # commit binds nothing: any earlier clean run would match after a change and its revert (B114).
             if is_ancestor(head_at_stop, cur):
-                if prod_hash == _commit_product_diff_hash(head_at_stop, cur):
+                expected = _commit_product_diff_hash(head_at_stop, cur)
+                if prod_hash == expected and (head_at_stop == cur or expected != _commit_product_diff_hash(cur, cur)):
                     runs.append(e)
         except (OverflowError, TypeError, ValueError):
             continue
@@ -716,7 +768,14 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
         sys.exit(f"ledger: no confirmed finished {role} agent run bound to {task_commit[:12]} is recorded; {what} needs one "
                  "(Claude Code or Codex lifecycle hooks record confirmed START/STOP; Antigravity/Cline runs are unconfirmed). "
                  "Run that agent in a supported client, then record the result.")
-    return max(float(r["start"]) for r in runs)
+    return max(float(r[field]) for r in runs)
+
+
+def _verify_end(t: dict) -> float:
+    """When the task's recorded test run finished (its start for a record without run_stop); a sprint regression must
+    start after it, so an overlapping run does not count."""
+    v = t.get("verify") or {}
+    return float(v.get("run_stop") or v.get("run_start") or 0.0)
 
 
 def c_verify(a, d):
@@ -734,15 +793,17 @@ def c_verify(a, d):
         if t.get("journey") and not any(r.lower() == "e2e-runner" for r in roles):
             sys.exit("ledger: journey task requires e2e-runner in --by")
         run_starts = [require_agent_run(r, t["commits"][-1], f"a verify pass ({r})") for r in roles]
+        run_stops = [require_agent_run(r, t["commits"][-1], f"a verify pass ({r})", field="stop") for r in roles]
     else:
-        run_starts = []
+        run_starts, run_stops = [], []
     categories = {
         "functional": any(r.lower() in ("functional-test-reviewer", "tdd-guide") for r in roles),
         "e2e": "applicable" if any(r.lower() == "e2e-runner" for r in roles) else ("not-applicable" if getattr(a, "e2e_na", False) or not t.get("journey") else "missing"),
     }
     t["verify"] = {"result": a.result, "evidence": a.evidence, "at": now(), "task_commit": t["commits"][-1],
                    "by": ", ".join(roles) if roles else None, "categories": categories,
-                   "run_start": max(run_starts) if run_starts else None}
+                   "run_start": max(run_starts) if run_starts else None,
+                   "run_stop": max(run_stops) if run_stops else None}
     recompute(t)
     event(d, "verify", task=a.id, result=a.result)
     print(f"{a.id} verify={a.result} state={t['state']}")
@@ -762,7 +823,7 @@ def c_sprint_regression(a, d):
     if any(task.get("journey") for task in s.get("tasks", []) if not task.get("blocked")) and not any(r.lower() == "e2e-runner" for r in roles):
         sys.exit("ledger: sprint with non-blocked journey tasks requires e2e-runner in --by for sprint-regression")
     last_task_run = max(
-        (float((t.get("verify") or {}).get("run_start") or 0.0) for t in s.get("tasks", []) if not t.get("blocked")),
+        (_verify_end(t) for t in s.get("tasks", []) if not t.get("blocked")),
         default=0.0,
     )
     not_verified = unverified_tasks(s)
@@ -1228,7 +1289,7 @@ def c_approve(a, d):
             sys.exit(f"ledger: sprint {sprint_id} has task(s) without a passing verify: {', '.join(pending)}{STALE_HINT}")
         reg = s.get("regression") or {}
         last_task_run = max(
-            (float((t.get("verify") or {}).get("run_start") or 0.0) for t in s.get("tasks", []) if not t.get("blocked")),
+            (_verify_end(t) for t in s.get("tasks", []) if not t.get("blocked")),
             default=0.0,
         )
         required_tasks = {t["id"] for t in s.get("tasks", []) if not t.get("blocked")}
@@ -1526,6 +1587,9 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="ledger", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     x = sub.add_parser("sprint-add"); x.add_argument("--id", required=True); x.add_argument("--title", required=True); x.add_argument("--branch")
+    x = sub.add_parser("sprint-set", help="correct the branch or widen the baseline of an open sprint"); x.add_argument("id")
+    x.add_argument("--branch", help="existing local branch that delivers the sprint"); x.add_argument("--base", help="published ancestor of the recorded baseline")
+    x.add_argument("--reason", required=True)
     x = sub.add_parser("task-add"); x.add_argument("--sprint"); x.add_argument("--id"); x.add_argument("--title", required=True)
     x.add_argument("--criterion", action="append", help="repeat for each acceptance criterion")
     x.add_argument("--run", help="how a tester runs the feature (command, screen, endpoint)")
