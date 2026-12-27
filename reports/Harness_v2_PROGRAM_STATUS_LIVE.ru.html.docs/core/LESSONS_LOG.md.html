@@ -930,4 +930,6 @@ HK-D02.1 | FAILURE | Replacing a text-mode capture in `run_git` by file output d
 HK-D02.1 | SHORTCOMING | &quot;Permission denied&quot; on the hook runner was treated as a transient error to retry, although it was blocking the operator&#x27;s own messages in every project. Layer: author. Rule: count a repeated environment error in the session logs at its second occurrence and report it, instead of retrying silently.
 
 HK-D02.1 | SHORTCOMING | Two lines added to the output of `delivery-scope` broke five existing tests that read the whole output. Layer: author; found by the tester run. Rule: before changing what a command prints, search the tests and tools that parse it, and prefer a documentation fix when the data is already there.
+
+HK-D02.1 | FAILURE | The first fix for &quot;a failed git call allows a delivery&quot; handled only the timeout and cannot-start codes, so any other git failure still read as &quot;not a repository&quot; and allowed it. Layer: author and four internal reviewers; found by GPT-PM. Rule: in a gate, list the results that prove the allowing state and deny all others; do not list the failures.
 </pre></main></body></html>

@@ -394,18 +394,34 @@ def test_c5_timeout_is_124_and_cannot_start_is_127():
 
 def test_c5_timeout_returns_promptly_while_a_grandchild_holds_the_output():
     folder = h.fresh("s50_grand")
-    marker = folder / "started"
+    marker, stop = folder / "started", folder / "stop"
+    (folder / "w.py").write_text(  # waits up to 40 s, or until the stop file appears; says when it leaves
+        "import sys, time, pathlib\n"
+        "d = pathlib.Path(__file__).parent\nend = time.monotonic() + 40\n"
+        "while time.monotonic() < end and not (d / 'stop').exists():\n    time.sleep(0.1)\n"
+        "(d / ('left-' + sys.argv[1])).write_text('1')\n", encoding="utf-8")
     (folder / "s.py").write_text(
-        "import subprocess, sys, time, pathlib\n"
-        "subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(40)'])\n"
-        f"pathlib.Path({str(marker)!r}).write_text('1')\ntime.sleep(40)\n", encoding="utf-8")
+        "import subprocess, sys, pathlib, runpy\n"
+        "w = str(pathlib.Path(__file__).parent / 'w.py')\n"
+        "subprocess.Popen([sys.executable, '-I', w, 'grandchild'])\n"
+        f"pathlib.Path({str(marker)!r}).write_text('1')\n"
+        "sys.argv = [w, 'child']\nrunpy.run_path(w)\n", encoding="utf-8")
     script = f'!"{Path(sys.executable).as_posix()}" -I "{(folder / "s.py").as_posix()}"'
-    start = time.monotonic()
-    r = agentio.run_git(["-c", "alias.s50=" + script, "s50"], timeout=10)
-    took = time.monotonic() - start
-    assert marker.exists(), "the grandchild was not started within the timeout: the case was not exercised"
-    assert r.returncode == 124, r
-    assert took < 25, took
+    try:
+        start = time.monotonic()
+        r = agentio.run_git(["-c", "alias.s50=" + script, "s50"], timeout=10)
+        took = time.monotonic() - start
+        assert marker.exists(), "the grandchild was not started within the timeout: the case was not exercised"
+        assert r.returncode == 124, r
+        assert took < 25, took
+        assert not list(folder.glob("left-*")), "the processes did not outlive the call: nothing held the output"
+    finally:
+        stop.write_text("1")
+        left = [folder / "left-child", folder / "left-grandchild"]
+        until = time.monotonic() + 15
+        while marker.exists() and time.monotonic() < until and not all(f.exists() for f in left):
+            time.sleep(0.1)
+    assert all(f.exists() for f in left), "a fixture process is still running"
 
 
 # ---- 6. relative PM Bridge root ----------------------------------------------
@@ -430,6 +446,99 @@ def test_c6_relative_pm_bridge_root_is_refused():
             with env(HARNESS_PM_BRIDGE_ROOT=relative):
                 reply, why, lines = pm_approval.find_pm_approve(rid, sha, "p", repo)
             assert reply is None and "not an absolute path" in why and lines == {}, (relative, reply, why)
+
+
+# ---- F01/F02/F05: review of 4661737 ------------------------------------------
+
+COMMON_DIR = ["rev-parse", "--path-format=absolute", "--git-common-dir"]
+
+
+def _assert_git_denied(folder, label):
+    for command in (PUSH, PR):
+        reason = rules_gate.decide(_payload(folder, command))
+        assert reason and "is denied" in reason and GIT_REASON in reason, (label, command, reason)
+
+
+def test_f01a_common_dir_failure_after_a_good_toplevel_denies_push_and_pr():
+    for repo in (_harness_repo(), h.mk_repo("s50_plain")):
+        with _lookup_fails(128, COMMON_DIR):
+            _assert_git_denied(repo, repo.name)
+
+
+def test_f01b_unreadable_repository_is_denied_not_taken_for_no_repository():
+    damaged = _harness_repo()
+    (damaged / ".git" / "HEAD").write_text("damaged\n", encoding="utf-8")
+    pointer = h.fresh("s50_pointer")
+    (pointer / ".git").write_text(f"gitdir: {(pointer / 'gone').as_posix()}\n", encoding="utf-8")
+    for root in (damaged, pointer):
+        below = root / "sub" / "dir"
+        below.mkdir(parents=True)
+        for folder in (root, below):
+            got = agentio.run_git(["rev-parse", "--show-toplevel"], cwd=folder)
+            assert got.returncode == 128, ("fixture: git still reads it", folder, got)
+            _assert_git_denied(folder, str(folder))
+
+
+def test_f01c_failed_hookspath_read_denies_and_an_absent_setting_is_allowed():
+    repo = h.mk_repo("s50_plain")
+    absent = agentio.run_git(["config", "--get", "core.hooksPath"], cwd=repo)
+    assert absent.returncode == 1, absent
+    for command in (PUSH, PR):
+        assert rules_gate.decide(_payload(repo, command)) is None, command
+    for code in (2, 3, 128):
+        with _lookup_fails(code, ["config", "--get", "core.hooksPath"]):
+            _assert_git_denied(repo, code)
+
+
+def _two_remotes():
+    r = Release()
+    other = h.fresh("s50_other").as_uri()
+    hkd.ok(h.git(r.d.repo, "remote", "add", "other", other))
+    hkd.ok(r.approve())
+    return r
+
+
+def test_f02_an_unreadable_push_url_of_any_remote_denies_although_another_matches():
+    r = _two_remotes()
+    assert r.decide() is None, r.decide()  # control: two readable remotes, exactly one has the URL
+    for code in (2, 128):
+        with _lookup_fails(code, ["remote", "get-url", "--push", "--all", "other"]):
+            reason = r.decide()
+        assert reason and "is denied" in reason and "cannot be read" in reason, (code, reason)
+
+
+def test_f05_a_last_answer_after_the_deadline_denies_and_the_next_decision_is_normal():
+    r = Release()
+    hkd.ok(r.approve())
+    real, answers = agentio.run_git, []
+
+    def record(args, cwd=None, timeout=None):
+        answers.append((list(args), real(args, cwd=cwd, timeout=timeout)))
+        return answers[-1][1]
+
+    with patched(agentio, "run_git", record):
+        assert r.decide() is None  # control: allowed when in time
+    budget, served = 5.0, []
+
+    def replay(late):
+        def fake(args, cwd=None, timeout=None):
+            expected, result = answers[len(served)]
+            assert list(args) == expected, (args, expected)
+            served.append(time.monotonic())
+            if late and len(served) == len(answers):
+                time.sleep(max(0.0, served[0] + budget + 0.5 - time.monotonic()))
+            return result
+        return fake
+
+    with patched(rules_gate, "PUSH_BUDGET_S", budget):
+        with patched(agentio, "run_git", replay(late=False)):
+            assert r.decide() is None  # the replayed answers alone are allowed
+        served.clear()
+        with patched(agentio, "run_git", replay(late=True)):
+            reason = r.decide()
+        assert len(served) == len(answers), ("a call was cut off, not merely late", len(served), len(answers))
+        assert reason and "is denied" in reason, reason
+        assert r.decide() is None, "the late decision leaked into the next one"
 
 
 if __name__ == "__main__":

@@ -647,7 +647,7 @@ def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -
 # ---- R2: ledger ----------------------------------------------------------------------------------------------------
 
 MISSING_LEDGER = "harness installed but ledger missing"
-GIT_FAILED = "git could not be run or timed out"
+GIT_FAILED = "git could not be run or timed out"  # or failed without saying what the folder is
 PUSH_BUDGET_S = 20.0  # all git calls of one push decision together; the client kills the hook after 30 s
 _push_deadline: list[float] = []  # set while decide() judges a push
 
@@ -663,6 +663,15 @@ def _git(args, cwd=None):
     return _agentio.run_git(args, cwd=cwd, timeout=min(left, _agentio.GIT_TIMEOUT_S))
 
 
+def _no_repository_here(cwd: str) -> bool:
+    """True only when the file system confirms it: no GIT_DIR and no `.git` in the folder or above it. A failed
+    rev-parse alone proves nothing (unsafe owner, damaged or unreadable repository) and its message may be translated."""
+    if os.environ.get("GIT_DIR"):
+        return False
+    here = Path(cwd).resolve()
+    return not any(os.path.lexists(folder / ".git") for folder in (here, *here.parents))
+
+
 def find_ledger(cwd: str):
     """(ledger_path, why) using the same discovery as the project pre-push hook; ledger_path None with why
     'no harness tools in the repository' = no harness (allowed); None with MISSING_LEDGER = installed, ledger absent (deny);
@@ -671,8 +680,10 @@ def find_ledger(cwd: str):
     com = _git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd)
     if {top.returncode, com.returncode} & {124, 127}:
         return None, GIT_FAILED
-    if top.returncode != 0 or com.returncode != 0:
+    if top.returncode != 0 and com.returncode != 0 and _no_repository_here(cwd):
         return None, "not a git repository"
+    if top.returncode != 0 or com.returncode != 0 or not top.stdout.strip() or not com.stdout.strip():
+        return None, GIT_FAILED
     top_p, common_dir = Path(top.stdout.strip()), Path(com.stdout.strip())
     common = common_dir.parent if common_dir.name == ".git" else common_dir
     installed = (common / ".harness-tools" / "ledger.py").is_file() or (common / ".harness").is_dir()
@@ -684,7 +695,7 @@ def find_ledger(cwd: str):
             installed = False
     if not installed:
         hp = _git(["config", "--get", "core.hooksPath"], cwd=cwd)
-        if hp.returncode in (124, 127):
+        if hp.returncode not in (0, 1):  # 1 = the setting is absent; anything else is a failed read
             return None, GIT_FAILED
         hooks = hp.stdout.strip().replace("\\", "/").lower() if hp.returncode == 0 else ""
         installed = ".harness-tools" in hooks
@@ -742,8 +753,10 @@ def _resolve_outgoing_push(cwd: str, args: tuple[str, ...]):
     owners = []
     for name in listing.stdout.split():
         pushed = _git(["remote", "get-url", "--push", "--all", name], cwd=cwd)
+        if pushed.returncode:
+            return None, f"the push URL of remote {name} cannot be read, so the destination is not proven unique"
         urls = [u.strip() for u in pushed.stdout.splitlines() if u.strip()]
-        if pushed.returncode == 0 and urls == [url]:
+        if urls == [url]:
             owners.append(name)
     if len(owners) != 1:
         return None, "the URL must be the single push URL of exactly one configured remote"
@@ -779,7 +792,8 @@ def push_problems(cwd: str, fallback: str = "", args: tuple[str, ...] | None = N
         cwd = fallback
         why = why2
     if led is None and why == GIT_FAILED:
-        return ["git could not be run or timed out, so the repository and its ledger cannot be checked; try again"]
+        return ["git could not be run or timed out, or it could not read the repository, so the repository and its ledger "
+                "cannot be checked; try again"]
     if led is None and why == MISSING_LEDGER:
         return ["harness installed but .harness/ledger.json missing; restore it (ledger_sync) before push"]
     if led is None:
@@ -1026,6 +1040,8 @@ def decide(data: dict) -> str | None:
                 probs = push_problems(fcwd, cwd, getattr(detail, "args", None) if kind == "push" else None)
             finally:
                 _push_deadline.clear()
+            if not probs and time.monotonic() > deadline:  # the last answer came too late to be trusted
+                probs = ["the push decision ran out of time; try again"]
             if probs is None:
                 log({"verdict": "allow-no-ledger", "kind": kind, "cwd": fcwd})
                 continue
