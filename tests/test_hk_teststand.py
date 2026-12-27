@@ -4,6 +4,7 @@ Run: C:\\Python314\\python.exe -I tests/test_hk_teststand.py
 No test contacts a machine: every teststand.py call runs under a guard that blocks and records sockets and child
 processes, with USERPROFILE/HOME and TESTSTAND_CONFIG pointed at temp folders."""
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -186,6 +187,31 @@ def test_c4_readme_states_the_runner_is_not_installed():
     rows = [ln for ln in lines_of(hv2.SRC / "README.md") if "tools/teststand.py" in ln]
     assert rows, "README does not mention tools/teststand.py"
     assert any("does not manage `<home>/tools`" in ln for ln in rows), rows
+
+
+# ---- ERP_MCP resume reports a failed start (text level only; the script is never run)
+
+def resume_branch():
+    text = (hv2.TOOLS / "teststand_erp_mcp.ps1").read_text(encoding="utf-8-sig")
+    code = "\n".join(ln for ln in text.split("\n") if not ln.lstrip().startswith("#"))
+    start = code.index("elseif ($Action -eq 'Resume')")
+    return code[start:code.index("\n}", start)]
+
+
+def test_erp_resume_starts_each_task_with_erroraction_stop():
+    starts = re.findall(r"Start-ScheduledTask\b[^;}\n|]*", resume_branch())
+    assert starts and all(re.search(r"-ErrorAction\s+Stop\b", s) for s in starts), starts
+
+
+def test_erp_resume_exits_1_with_resume_failed_when_port_21090_stays_closed():
+    branch = resume_branch()
+    guard = re.search(r"\n    if \(-not \(Get-NetTCPConnection -State Listen -LocalPort 21090\b[^\n]*\{\n(.*?)\n    \}",
+                      branch, re.S)
+    assert guard, branch
+    assert branch.index("while (") < guard.start(), "the port is judged after the wait"
+    body = guard.group(1)
+    assert "RESUME FAILED" in body and re.search(r"^\s*exit 1\s*$", body, re.M), body
+    assert branch.index("RESUME requested") > guard.end(), "success is reported only after the failure exit"
 
 
 if __name__ == "__main__":

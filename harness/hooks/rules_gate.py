@@ -196,7 +196,8 @@ def clean_tokens(toks: list[str]) -> list[str]:
 
 
 def split_segments(cmd: str) -> list[str]:
-    """Split on unquoted ; & | and newlines (a '&' inside a redirection such as 2>&1 does not split)."""
+    """Split on unquoted ; & | and newlines (a '&' inside a redirection such as 2>&1 and the '|' of the
+    force-overwrite redirection >| do not split)."""
     out, cur, q = [], [], ""
     for i, ch in enumerate(cmd):
         if q:
@@ -207,13 +208,35 @@ def split_segments(cmd: str) -> list[str]:
         if ch in "\"'":
             q = ch
             cur.append(ch)
-        elif ch in ";|\n" or (ch == "&" and not (i > 0 and cmd[i - 1] == ">") and not (i + 1 < len(cmd) and cmd[i + 1] == ">")):
+        elif ch in ";\n" or (ch == "|" and not (i > 0 and cmd[i - 1] == ">")) or (ch == "&" and not (i > 0 and cmd[i - 1] == ">") and not (i + 1 < len(cmd) and cmd[i + 1] == ">")):
             out.append("".join(cur))
             cur = []
         else:
             cur.append(ch)
     out.append("".join(cur))
     return [s.strip() for s in out if s.strip()]
+
+
+# An unquoted shell redirection: `2>&1`, `>out.log`, `2>$null`, `<in.txt`, or a bare `>` / `2>>` / `>|` before its target.
+# A target with a bracket (process substitution) is not one, so it stays in the command and is judged as an argument.
+REDIRECT_RE = re.compile(r"^(?:\d*>(?:>|\|)?|<)([^()<>|]*)$")
+RAW_TOKEN_RE = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""")
+
+
+def drop_redirects(seg: str) -> str:
+    """Remove unquoted redirections from one command segment: they are not arguments of the command. A quoted `>`
+    or a word that only contains `>` stays, so it cannot hide a real argument."""
+    out, skip = [], False
+    for raw in RAW_TOKEN_RE.findall(seg):
+        if skip:
+            skip = False
+            continue
+        m = None if ('"' in raw or "'" in raw) else REDIRECT_RE.match(raw)
+        if m:
+            skip = not m.group(1)  # a bare operator takes the next token as its target
+            continue
+        out.append(raw)
+    return " ".join(out)
 
 
 def tokenize(seg: str) -> list[str]:
@@ -636,7 +659,7 @@ def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -
     for inner in inners:
         found.extend(analyze(inner, cwd, depth + 1, True))
     for seg in segments:
-        toks = clean_tokens(tokenize(seg))
+        toks = clean_tokens(tokenize(drop_redirects(seg)))
         toks = clean_tokens(strip_case(toks)) if toks else toks
         if not toks:
             continue

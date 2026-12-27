@@ -51,11 +51,16 @@ if ($Action -eq 'Pause') {
     'ERP_MCP: PAUSED'
 }
 elseif ($Action -eq 'Resume') {
-    foreach ($t in $Tasks) { Enable-ScheduledTask -TaskName $t -ErrorAction Stop | Out-Null; Start-ScheduledTask -TaskName $t }
+    foreach ($t in $Tasks) { Enable-ScheduledTask -TaskName $t -ErrorAction Stop | Out-Null; Start-ScheduledTask -TaskName $t -ErrorAction Stop }
     $deadline = (Get-Date).AddSeconds(240)
     while ((Get-Date) -lt $deadline) {
         if (Get-NetTCPConnection -State Listen -LocalPort 21090 -ErrorAction SilentlyContinue) { break }
         Start-Sleep -Seconds 5
+    }
+    if (-not (Get-NetTCPConnection -State Listen -LocalPort 21090 -ErrorAction SilentlyContinue)) {
+        'ERP_MCP: RESUME FAILED (port 21090 is not listening after 240 s)'
+        Show-Status
+        exit 1
     }
     'ERP_MCP: RESUME requested'
 }

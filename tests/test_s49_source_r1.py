@@ -127,5 +127,58 @@ def test_builds_are_not_refused():
     check(("npm run build", "vite build", "tsc -p tsconfig.json", "flutter build apk"), EVERYONE, None)
 
 
+# a shell redirection is not a test target
+NAMED_REDIRECTED = ("pytest tests/test_a.py 2>&1", "pytest tests/test_a.py > out.log", "pytest tests/test_a.py 2>$null",
+                    "pytest tests/test_a.py 2>&1 | tail -20", "npx playwright test tests/e2e_x.spec.ts 2>&1", "pytest tests/test_a.py >| out.log")
+FULL_REDIRECTED = ("pytest 2>&1", "pytest > out.log", "npm test 2>&1", "pytest tests/ 2>&1",
+                   "pytest tests/test_a.py tests/ > out.log")
+# neither a redirect target nor a comment names a test; a target written after a redirection still counts
+FULL_DISGUISED = ("pytest > tests/test_a.py", "pytest 2> tests/test_a.py", "pytest # tests/test_a.py",
+                  "pytest tests/test_a.py > out.log tests/", "pytest tests/test_a.py 2>&1 tests/")
+
+
+def test_a1_named_run_with_a_redirection_is_allowed_for_test_agents():
+    check(NAMED_REDIRECTED, TEST_AGENTS, None)
+
+
+def test_a1_named_run_with_a_redirection_stays_refused_for_main_session_and_others():
+    check(NAMED_REDIRECTED, (MAIN, OTHER), "may be run only by")
+
+
+def test_a1_named_run_with_a_trailing_comment_is_refused():
+    # contract change: a trailing shell comment is no longer supported, the gate fails closed on it
+    check(("pytest tests/test_a.py # AC1",), EVERYONE, "would run a whole test suite")
+
+
+def test_a2_process_substitution_is_not_dropped_as_a_redirection():
+    check(("pytest tests/test_a.py <(npm test)", "pytest tests/test_a.py >(tee x)"), EVERYONE,
+          "would run a whole test suite")
+
+
+def test_a2_force_overwrite_redirection_does_not_hide_a_directory():
+    check(("pytest tests/test_a.py >| f tests/",), EVERYONE, "would run a whole test suite")
+
+
+def test_a2_ordinary_pipe_still_splits_the_command():
+    check(("pytest tests/test_a.py | npm test",), TEST_AGENTS, "would run a whole test suite")
+
+
+def test_a2_redirection_does_not_allow_a_full_suite():
+    check(FULL_REDIRECTED, EVERYONE, "would run a whole test suite")
+
+
+def test_a2_redirect_target_or_comment_is_not_a_named_test():
+    check(FULL_DISGUISED, EVERYONE, "would run a whole test suite")
+
+
+def test_a2_quoted_hash_or_angle_argument_does_not_hide_a_directory():
+    check(('pytest tests/test_a.py "#" tests/', "pytest tests/test_a.py '>' tests/"), TEST_AGENTS,
+          "would run a whole test suite")
+
+
+def test_a2_apostrophe_in_a_comment_does_not_hide_the_next_command():
+    check(("pytest tests/test_a.py # don't stop\nnpm test",), TEST_AGENTS, "would run a whole test suite")
+
+
 if __name__ == "__main__":
     raise SystemExit(h.run_all(globals()))

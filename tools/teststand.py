@@ -48,6 +48,7 @@ from pathlib import Path
 CONFIG_PATH = Path(os.environ.get("TESTSTAND_CONFIG", Path.home() / ".claude" / "teststand.json"))
 MANIFEST = ".teststand_manifest.json"
 DELETE_LIST = ".teststand_delete.txt"
+NO_MANIFEST = "TESTSTAND_NO_MANIFEST"
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".pytest_cache", ".mypy_cache"}
 STALE_LOCK_SEC = 120
 COPY_LIMIT_SEC = 900
@@ -324,6 +325,10 @@ def push_tar(cfg: dict, addr: str, dest: str, members: list) -> None:
                     tar.add(str(source), arcname=arcname, recursive=False)
         proc.stdin.close()
     except (BrokenPipeError, OSError) as exc:
+        try:
+            proc.stdin.close()  # tarfile leaves a caller's stream open; the stand's tar would wait for more input
+        except OSError:
+            pass
         out = proc.stdout.read().decode("utf-8", "replace")
         proc.wait()
         fail(f"copy to stand failed: {exc}; remote said: {out.strip()}", 4)
@@ -377,11 +382,23 @@ def sync(cfg: dict, addr: str, project: Path, max_mb: int, plain: bool = False) 
             skipped += 1
             continue
         local[rel] = f"{stat.st_size}:{stat.st_mtime_ns}"
-    got = subprocess.run(ssh_base(cfg, addr) + [f'type "{dest}\\{MANIFEST}"'], capture_output=True, timeout=60)
-    try:
-        remote = json.loads(got.stdout.decode("utf-8")) if got.returncode == 0 else {}
-    except ValueError:
+    # Only a confirmed absence means an empty slot. A failed or damaged read would otherwise drop the record of
+    # files that must be removed, and they would stay on the stand for good.
+    got = subprocess.run(ssh_base(cfg, addr) + [
+        f'if exist "{dest}\\{MANIFEST}" (type "{dest}\\{MANIFEST}") else (echo {NO_MANIFEST})'],
+        capture_output=True, timeout=60)
+    text = got.stdout.decode("utf-8", "replace").strip()
+    if got.returncode != 0:
+        fail(f"the manifest of {dest} on the stand could not be read (exit {got.returncode}); nothing was copied or "
+             f"removed. Run the sync again.", 4)
+    if text == NO_MANIFEST:
         remote = {}
+    else:
+        try:
+            remote = json.loads(text)
+        except ValueError:
+            fail(f"the manifest of {dest} on the stand is damaged; nothing was copied or removed. Remove the folder "
+                 f"{dest} on the stand and run the sync again.", 4)
     # The manifest is a file on the stand, so its paths are checked before any of them is deleted there.
     if not isinstance(remote, dict) or not all(safe_rel(rel) for rel in remote):
         fail(f"the manifest of {dest} on the stand holds a path outside the slot; nothing was copied or "
@@ -392,13 +409,15 @@ def sync(cfg: dict, addr: str, project: Path, max_mb: int, plain: bool = False) 
         members = [(rel, project / rel) for rel in changed]
         if removed:
             members.append((DELETE_LIST, "\n".join(removed).encode("utf-8")))
-        # The manifest goes last: an interrupted copy keeps the old manifest, so the next sync resends.
-        members.append((MANIFEST, json.dumps(local).encode("utf-8")))
-        push_tar(cfg, addr, dest, members)
+        if members:
+            push_tar(cfg, addr, dest, members)
         if removed:
             done = ps(cfg, addr, remove_script(dest))
             if done.returncode != 0 or "REFUSED" in done.stdout:
                 fail(f"removing stale files on stand failed: {(done.stdout + done.stderr).strip()}", 4)
+        # The manifest is sent alone and last, after the copy and the removal both succeeded: a failed step keeps
+        # the old manifest, so the next sync resends and removes again.
+        push_tar(cfg, addr, dest, [(MANIFEST, json.dumps(local).encode("utf-8"))])
     note = f", {skipped} over {max_mb} MB skipped" if skipped else ""
     if secret:
         note += f", {len(secret)} secret-named not copied"
