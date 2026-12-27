@@ -94,7 +94,7 @@ class Delivery:
             ok(self.ledger("review-commit", "S1-T1", "--head", sha, "--request-id", rid))
         data = self.data()
         sprint = data["sprints"][0]
-        sprint["tasks"][0]["verify"] = {"result": "pass", "run_start": 100.0,
+        sprint["tasks"][0]["verify"] = {"result": "pass", "run_start": 100.0, "run_stop": 101.0,
                                         "task_commit": sprint["tasks"][0]["commits"][-1]}
         sprint["regression"] = {"head": h.head(self.repo), "run_starts": {"functional-test-reviewer": 200.0},
                                 "oldest_run_start": 200.0, "declared_covered_tasks": ["S1-T1"]}

@@ -6,8 +6,10 @@ Everything runs in temporary repositories with tools/ledger.py and tools/build.p
 the CLI cannot cheaply produce (a regression, an approval, a closed sprint) are written into the temporary ledger.
 
 Usage: python tests/test_s51_sprint_set.py [prefix ...]   (prefixes select tests, e.g. test_a test_b)"""
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -128,6 +130,27 @@ def test_a_main_master_missing_and_non_branch_names_are_refused():
         f.refuse_unchanged("does not exist", "--branch", name)
 
 
+def test_a_revision_expressions_and_main_in_any_case_are_refused():
+    f = Fx("a_expr")
+    ok(h.git(f.repo, "branch", "master"))
+    ok(h.git(f.repo, "branch", "feature"))
+    for name in ("Main", "MAIN", "Master", "MASTER"):
+        f.refuse_unchanged("cannot be main or master", "--branch", name)
+    for name in ("main~0", "feature^", "feature~1", "feature^{commit}", "feature@{0}", "refs/heads/feature", "HEAD"):
+        f.refuse_unchanged("does not exist", "--branch", name)
+    ok(f.set("--branch", "feature"))  # control: the branch itself is accepted
+
+
+def test_a_case_variant_of_another_open_sprints_branch_is_refused():
+    f = Fx("a_case")
+    ok(h.git(f.repo, "branch", "sprint/s2"))
+    ok(f.ledger("sprint-add", "--id", "S2", "--title", "two", "--branch", "sprint/s2"))
+    before = f.raw()
+    result = f.set("--branch", "Sprint/S2")  # on NTFS this names the same loose ref as S2's branch
+    assert result.rc != 0, result.all
+    assert f.raw() == before
+
+
 def test_a_branch_of_another_open_sprint_is_refused_and_of_a_closed_one_is_free():
     f = Fx("a_taken")
     ok(h.git(f.repo, "branch", "sprint/s2"))
@@ -158,6 +181,27 @@ def test_a_valid_branch_with_invalid_base_changes_nothing():
     ok(h.git(f.repo, "branch", "delivery"))
     f.stored("S1")
     f.refuse_unchanged("must be an ancestor", "--branch", "delivery", "--base", f.u2)
+
+
+def test_a_branch_that_does_not_contain_the_baseline_is_refused():
+    f = Fx("a_contains")
+    ok(h.git(f.repo, "branch", "older", f.c1))  # behind the baseline u2
+    ok(h.git(f.repo, "checkout", "-q", "--orphan", "unrelated"))
+    h.commit(f.repo, "z.py", "z = 1\n", "unrelated")
+    ok(h.git(f.repo, "checkout", "-q", "sprint/s1"))
+    f.stored("S1")
+    f.refuse_unchanged("does not contain the sprint baseline", "--branch", "older")
+    f.refuse_unchanged("does not contain the sprint baseline", "--branch", "unrelated")
+    f.refuse_unchanged("does not contain the sprint baseline", "--branch", "unrelated", "--base", f.c1)
+    ok(h.git(f.repo, "branch", "too-old", f.c0))
+    f.refuse_unchanged("does not contain the sprint baseline", "--branch", "too-old", "--base", f.c1)
+
+
+def test_a_branch_is_judged_against_the_resulting_baseline():
+    f = Fx("a_resulting")
+    ok(h.git(f.repo, "branch", "older", f.c1))
+    ok(f.set("--branch", "older", "--base", f.c1))  # does not contain u2, does contain the new baseline
+    assert (f.sprint()["branch"], f.sprint()["base"]) == ("older", f.c1)
 
 
 # ---- B. --base -------------------------------------------------------------
@@ -266,6 +310,60 @@ def test_d_published_commit_stays_refused_after_widening():
     assert _commits(f) == []
 
 
+def test_d_approval_of_another_sprint_keeps_the_refusal_after_widening():
+    f = Fx("d_other")
+    ok(f.set("--base", f.c1))
+    f.stored("S0")
+    for sha in (f.u1, f.u2):
+        refused(_link(f, sha), "predates or equals prior approved head")
+    assert _commits(f) == []
+
+
+def test_d_commit_after_the_old_baseline_is_not_exempt():
+    f = Fx("d_after")
+    u3 = h.commit(f.repo, "c.py", "c = 1\n", "after the old baseline")
+    f.stored(None, head=u3)
+    ok(f.set("--base", f.c1))
+    ok(f.set("--base", f.c0))  # widening twice keeps the first baseline as the limit
+    refused(_link(f, u3), "predates or equals prior approved head")
+    assert _commits(f) == []
+    ok(_link(f, f.u2))  # exactly the old baseline
+    ok(_link(f, f.u1))
+    assert _commits(f) == [f.u1, f.u2]
+
+
+def test_d_commit_published_through_master_only_is_not_exempt():
+    f = Fx("d_master")
+    f.stored(None)
+    ok(f.set("--base", f.c1))
+    f.publish("master", f.u1)
+    refused(_link(f, f.u1), "predates or equals prior approved head")
+    ok(_link(f, f.u2))  # control: still unpublished
+
+
+def test_d_unknown_publication_fails_and_changes_nothing():
+    f = Fx("d_unknown")
+    f.stored(None)
+    ok(f.set("--base", f.c1))
+    ok(h.git(f.repo, "update-ref", "-d", "refs/remotes/origin/main"))
+    before = f.raw()
+    result = _link(f, f.u1)
+    assert result.rc != 0 and "not available locally" in result.all and "Traceback" not in result.all, result.all
+    assert f.raw() == before
+    f.refuse_unchanged("not available locally", "--base", f.c0)
+    f.publish("master", f.c1)
+    ok(h.git(f.repo, "update-ref", "-d", "refs/remotes/origin/main"))  # master alone is enough to know
+    ok(_link(f, f.u1))
+    assert _commits(f) == [f.u1]
+
+
+def _run_stop(d, stop):
+    """hkd.Delivery.evidence() writes a verify record with run_start 100 and no run_stop; add the end of the run."""
+    data = d.data()
+    data["sprints"][0]["tasks"][0]["verify"]["run_stop"] = stop
+    d.write(data)
+
+
 # ---- E. a linked older commit still needs its own review --------------------
 
 def test_e_linked_commit_needs_a_review_receipt_before_sprint_approval():
@@ -284,6 +382,7 @@ def test_e_linked_commit_needs_a_review_receipt_before_sprint_approval():
     refused(result, "missing commit review receipt", older[:12])
     d.assert_not_approved()
     d.evidence()  # control: with the older commit reviewed too the same sprint is approved
+    _run_stop(d, 150.0)
     ok(d.approve())
     assert d.data()["approval"]["head"] == newer
 
@@ -380,18 +479,45 @@ def test_g_two_tasks_of_one_sprint_both_get_the_commit():
 
 # ---- H. Cline managed manifest ----------------------------------------------
 
-def _cline(name, *bad):
-    """A Cline home whose previous manifest lists a legitimate stale skill plus the given names."""
+def _source(root, history=True, git=True):
+    """A Harness source tree: harness/skills/keep is current; harness/skills/old was shipped in two versions and then
+    removed (when `history`). Returns the harness folder that build.SRC is pointed to."""
+    top = root / "source"
+    keep = top / "harness" / "skills" / "keep" / "SKILL.md"
+    keep.parent.mkdir(parents=True)
+    keep.write_bytes(b"current skill\n")
+    if git:
+        for args in (("init", "-q", "-b", "main"), ("config", "user.name", "t"), ("config", "user.email", "t@t"),
+                     ("config", "core.autocrlf", "false"), ("add", "-A"), ("commit", "-q", "-m", "keep")):
+            ok(h.git(top, *args))
+        if history:
+            h.commit(top, "harness/skills/old/SKILL.md", "first version\n", "ship")
+            h.commit(top, "harness/skills/old/SKILL.md", "old skill\nsecond line\n", "change")
+            ok(h.git(top, "rm", "-q", "harness/skills/old/SKILL.md"))
+            ok(h.git(top, "commit", "-q", "-m", "drop"))
+    return top / "harness"
+
+
+OLD = b"old skill\nsecond line\n"
+
+
+def _cline(name, content=OLD, rel="skills/old/SKILL.md", **source):
+    """A Cline home whose previous manifest lists `rel` with the matching hash of `content`."""
     root = h.fresh("s51_cline_" + name).resolve()
     home = root / "home"
-    stale = home / "skills" / "old" / "SKILL.md"
+    stale = home / rel
     stale.parent.mkdir(parents=True)
-    stale.write_bytes(b"old skill\n")
-    files = {"skills/old/SKILL.md": hashlib.sha256(b"old skill\n").hexdigest()}
-    for rel in bad:
-        files[rel] = hashlib.sha256(b"victim\n").hexdigest()  # matching hash: only the name check protects the file
+    stale.write_bytes(content)
+    files = {rel: hashlib.sha256(content).hexdigest()}
     (home / ".harness-managed.json").write_text(json.dumps({"files": files}), encoding="utf-8")
-    return root, home, stale
+    return root, home, stale, _source(root, **source)
+
+
+def _emit(source, home, backup=None):
+    out = io.StringIO()
+    with mock.patch.object(build, "SRC", source), contextlib.redirect_stdout(out):
+        build.emit_cline(home, "core\n", backup)
+    return out.getvalue()
 
 
 def _tree(root):
@@ -408,7 +534,7 @@ def test_h_unsafe_manifest_names_are_refused_and_nothing_is_deleted():
         "outside_folder": lambda root, home: ("notes/x.md", home / "notes" / "x.md"),
     }
     for name, make in cases.items():
-        root, home, stale = _cline(name)
+        root, home, stale, source = _cline(name)
         rel, victim = make(root, home)
         victim.parent.mkdir(parents=True, exist_ok=True)
         victim.write_bytes(b"victim\n")
@@ -417,7 +543,7 @@ def test_h_unsafe_manifest_names_are_refused_and_nothing_is_deleted():
         (home / ".harness-managed.json").write_text(json.dumps(manifest), encoding="utf-8")
         before = _tree(root)
         try:
-            build.emit_cline(home, "core\n", root / "backup")
+            _emit(source, home, root / "backup")
         except ValueError as exc:
             assert "outside the managed folders" in str(exc), (name, exc)
         else:
@@ -426,12 +552,80 @@ def test_h_unsafe_manifest_names_are_refused_and_nothing_is_deleted():
         assert not (root / "backup").exists(), name
 
 
-def test_h_legitimate_stale_skill_is_removed_and_backed_up():
-    root, home, stale = _cline("legit")
-    build.emit_cline(home, "core\n", root / "backup")
-    assert not stale.exists()
-    assert (root / "backup" / "skills" / "old" / "SKILL.md").read_bytes() == b"old skill\n"
-    assert (home / "rules" / "harness-v2.md").read_bytes() == b"core\n"
+def test_h_shipped_stale_skill_is_removed_and_backed_up():
+    cases = {"latest": OLD, "earlier": b"first version\n", "crlf": OLD.replace(b"\n", b"\r\n")}
+    for name, content in cases.items():
+        root, home, stale, source = _cline("shipped_" + name, content)
+        out = _emit(source, home, root / "backup")
+        assert not stale.exists() and "kept (" not in out, (name, out)
+        assert (root / "backup" / "skills" / "old" / "SKILL.md").read_bytes() == content, name
+        assert (home / "rules" / "harness-v2.md").read_bytes() == b"core\n"
+        assert (home / "skills" / "keep" / "SKILL.md").read_bytes() == b"current skill\n"
+
+
+def test_h_shipped_stale_skill_without_backup_is_refused_and_stays():
+    root, home, stale, source = _cline("nobackup")
+    assert "pass --backup" in str(_raises(ValueError, _emit, source, home))
+    assert stale.read_bytes() == OLD
+
+
+def test_h_unproven_file_with_matching_manifest_hash_stays():
+    cases = {
+        "user_skill": dict(content=b"my own skill\n", rel="skills/mine/SKILL.md"),
+        "other_content": dict(content=b"old skill\nedited by the user\n"),
+        "other_path": dict(content=OLD, rel="skills/copy/SKILL.md"),
+        "never_committed": dict(history=False),
+        "no_git": dict(git=False),
+    }
+    for name, case in cases.items():
+        for with_backup in (False, True):
+            root, home, stale, source = _cline(f"kept_{name}_{int(with_backup)}", **case)
+            content = stale.read_bytes()
+            if not with_backup:  # the old manifest itself has to be replaced, so the install stops; "kept" still shows
+                out = io.StringIO()
+                with mock.patch.object(build, "SRC", source), contextlib.redirect_stdout(out):
+                    refusal = _raises(ValueError, build.emit_cline, home, "core\n", None)
+                assert "would replace existing content" in str(refusal)
+                assert f"kept (not proven to be a Harness file): {stale}" in out.getvalue(), (name, out.getvalue())
+                assert stale.read_bytes() == content, name
+                continue
+            out = _emit(source, home, root / "backup")
+            assert stale.read_bytes() == content, name
+            assert f"kept (not proven to be a Harness file): {stale}" in out, (name, out)
+            assert (home / "rules" / "harness-v2.md").read_bytes() == b"core\n", name
+            removed = json.loads((root / "backup" / "manifest.json").read_text(encoding="utf-8"))["removed"]
+            assert removed == [], (name, removed)
+
+
+def test_h_kept_file_stays_listed_until_history_proves_it():
+    content = b"shipped later\n"
+    root, home, stale, source = _cline("relist", content, history=False)
+    old_hash = hashlib.sha256(content).hexdigest()
+    kept = f"kept (not proven to be a Harness file): {stale}"
+
+    def listed():
+        return json.loads((home / ".harness-managed.json").read_text(encoding="utf-8"))["files"]
+
+    for backup in (root / "backup1", None):  # the second refresh changes nothing, so it needs no backup
+        out = _emit(source, home, backup)
+        assert kept in out, (backup, out)
+        assert stale.read_bytes() == content, backup
+        assert listed().get("skills/old/SKILL.md") == old_hash, (backup, listed())
+    top = source.parent
+    h.commit(top, "harness/skills/old/SKILL.md", content.decode(), "ship")
+    ok(h.git(top, "rm", "-q", "harness/skills/old/SKILL.md"))
+    ok(h.git(top, "commit", "-q", "-m", "drop"))
+    out = _emit(source, home, root / "backup3")
+    assert "kept (" not in out and not stale.exists(), out
+    assert (root / "backup3" / "skills" / "old" / "SKILL.md").read_bytes() == content
+    assert "skills/old/SKILL.md" not in listed(), listed()
+
+
+def test_h_folder_name_that_is_a_git_glob_is_not_proof_of_shipping():
+    root, home, stale, source = _cline("glob", rel="skills/[o]ld/SKILL.md")  # history only has skills/old
+    out = _emit(source, home, root / "backup")
+    assert stale.is_file(), "a file the repository never held at this path was removed"
+    assert "kept (not proven to be a Harness file)" in out, out
 
 
 # ---- I. a regression run must start after every verify run has ended ---------
@@ -496,13 +690,19 @@ def test_i_regression_waits_for_the_latest_ending_verify_of_all_tasks():
     ok(d.regress_from(101, "S1-T1,S1-T2"))
 
 
-def test_i_regression_falls_back_to_run_start_without_run_stop():
+def test_i_regression_refuses_a_verify_record_without_run_stop():
     d = Runs("s51_old_record")
-    d.verify_run(100, 900)
-    data = d.data()
-    del data["sprints"][0]["tasks"][0]["verify"]["run_stop"]
-    d.write(data)
-    refused(d.regress_from(99), "no confirmed finished")
+    d.verify_run(0, 100)
+    for stop in ("absent", None):
+        data = d.data()
+        v = data["sprints"][0]["tasks"][0]["verify"]
+        v.pop("run_stop", None)
+        if stop is None:
+            v["run_stop"] = None
+        d.write(data)
+        refused(d.regress_from(1000), "record the verify again")
+        assert d.recorded_regression_head() is None, stop
+    d.verify_run(0, 100)  # doing what the message says clears it
     ok(d.regress_from(101))
 
 
@@ -517,14 +717,13 @@ def test_i_approve_requires_the_regression_to_start_after_run_stop():
         v.update(run_start=start, **stop)
         d.write(data)
 
-    for start, stop in ((100.0, {"run_stop": 250.0}), (100.0, {"run_stop": 200.0}), (200.0, {}),
-                        (250.0, {"run_stop": None})):
+    for start, stop in ((100.0, {"run_stop": 250.0}), (100.0, {"run_stop": 200.0}), (100.0, {}), (199.0, {}),
+                        (100.0, {"run_stop": None})):
         verify_times(start, **stop)
         refused(d.approve(), "requires a fresh `sprint-regression S1")
         d.assert_not_approved()
-    for start, stop in ((100.0, {"run_stop": 199.0}), (199.0, {}), (199.0, {"run_stop": None})):
-        verify_times(start, **stop)
-        ok(d.approve())
+    verify_times(100.0, run_stop=199.0)
+    ok(d.approve())
 
 
 # ---- J. link and junction inspection in tools/build.py -----------------------

@@ -314,9 +314,10 @@ def c_sprint_set(a, d):
         sys.exit("ledger: --reason must state why (at least 10 characters)")
     before = {"branch": s.get("branch"), "base": s.get("base")}
     if a.branch:
-        if a.branch in {"main", "master"}:
+        if a.branch.lower() in {"main", "master"}:
             sys.exit("ledger: a sprint branch cannot be main or master")
-        if git("rev-parse", "--verify", "--quiet", f"refs/heads/{a.branch}", check=False) == "":
+        # An exact name from git's own list: no main~0, and no other letter case, which Windows would resolve too.
+        if a.branch not in git("for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads").splitlines():
             sys.exit(f"ledger: local branch {a.branch} does not exist")
         taken = [o["id"] for o in d["sprints"] if o is not s and o.get("state") != "closed" and o.get("branch") == a.branch]
         if taken:
@@ -328,7 +329,10 @@ def c_sprint_set(a, d):
             sys.exit(f"ledger: the new baseline {base[:12]} must be an ancestor of the recorded one")
         if not is_published(base):
             sys.exit(f"ledger: the new baseline {base[:12]} is not published on origin's main or master")
-        s["base"], s["base_widened"] = base, True
+        s.setdefault("widened_from", s["base"])  # link-commit accepts older unpublished commits up to here
+        s["base"] = base
+    if s.get("base") and not is_ancestor(s["base"], resolve(f"refs/heads/{s['branch']}")):
+        sys.exit(f"ledger: branch {s['branch']} does not contain the sprint baseline {s['base'][:12]}")
     s.pop("regression", None)  # the sprint's scope changed: an earlier regression or approval does not describe it
     if (d.get("approval") or {}).get("sprint") == s["id"]:
         d["approval"] = None
@@ -338,9 +342,12 @@ def c_sprint_set(a, d):
 
 
 def is_published(sha: str) -> bool:
-    """True when sha is reachable from origin's main or master as last fetched."""
-    tips = [git("rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{b}", check=False) for b in ("main", "master")]
-    return any(is_ancestor(sha, tip) for tip in tips if tip)
+    """True when sha is reachable from origin's main or master as last fetched. Raises when neither ref can be read, so
+    an unknown state is never taken for "not published"."""
+    tips = git("for-each-ref", "--format=%(objectname)", "refs/remotes/origin/main", "refs/remotes/origin/master").split()
+    if not tips:
+        raise GitError("origin's main or master is not available locally; fetch first")
+    return any(is_ancestor(sha, tip) for tip in tips)
 
 
 def c_task_add(a, d):
@@ -538,9 +545,14 @@ def c_link_commit(a, d):
         sys.exit(f"ledger: commit {sha[:12]} is not after sprint {s['id']} baseline {s['base'][:12]}")
     ap_rec = d.get("approval") or {}
     last_closed_ap = ap_rec.get("head") if ap_rec.get("sprint") != s.get("id") else None
-    # A widened baseline exists to record commits that were approved once but never published (sprint-set).
-    unpublished_backfill = bool(s.get("base_widened")) and not is_published(sha)
-    if last_closed_ap and is_ancestor(sha, last_closed_ap) and not unpublished_backfill:
+    if last_closed_ap and is_ancestor(sha, last_closed_ap):
+        # A widened baseline (sprint-set) records commits up to the old one that an approval of no sprint once covered
+        # but that were never published. Nothing else is exempt.
+        backfill = (s.get("widened_from") and not ap_rec.get("sprint") and is_ancestor(sha, s["widened_from"])
+                    and not is_published(sha))
+    else:
+        backfill = True
+    if not backfill:
         sys.exit(f"ledger: commit {sha[:12]} predates or equals prior approved head {last_closed_ap[:12]}")
     for other_s in d.get("sprints", []):
         if other_s.get("id") != s.get("id") and any(sha in ot.get("commits", []) for ot in other_s.get("tasks", [])):
@@ -772,10 +784,10 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
 
 
 def _verify_end(t: dict) -> float:
-    """When the task's recorded test run finished (its start for a record without run_stop); a sprint regression must
-    start after it, so an overlapping run does not count."""
-    v = t.get("verify") or {}
-    return float(v.get("run_stop") or v.get("run_start") or 0.0)
+    """When the task's recorded test run finished; a sprint regression must start after it, so an overlapping run does
+    not count. A record without that time proves no order: no regression is later than it, verify the task again."""
+    stop = (t.get("verify") or {}).get("run_stop")
+    return float(stop) if stop else math.inf
 
 
 def c_verify(a, d):
@@ -829,6 +841,8 @@ def c_sprint_regression(a, d):
     not_verified = unverified_tasks(s)
     if not_verified:
         sys.exit(f"ledger: sprint-regression requires all non-blocked tasks verified pass first (pending: {', '.join(not_verified)}){STALE_HINT}")
+    if last_task_run == math.inf:
+        sys.exit("ledger: a task verify has no recorded end time (older record); record the verify again before the sprint regression")
     run_starts_by_role = {
         r: require_agent_run(r, h, f"sprint {a.id} full regression ({r})", min_start=last_task_run or None)
         for r in roles

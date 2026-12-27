@@ -755,6 +755,25 @@ def install_antigravity_root(root: Path, backup: Path, python: str) -> None:
     print(f"Antigravity Harness configured for {root}; runtime: {version_dir}; settings snapshot: {backup}")
 
 
+def _shipped_by_harness(rel: str, content: bytes) -> bool:
+    """True only when this repository's history holds the same content at harness/<rel>. The manifest and its hash are
+    editable by anyone, so they do not prove who owns a file. Without that proof the file stays."""
+    top = SRC.parent
+    try:
+        log = subprocess.run(["git", "-C", str(top), "log", "--all", "--format=", "--raw", "--no-abbrev", "--no-renames", "--",
+                              f":(literal){SRC.name}/{rel}"], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        if log.returncode != 0:
+            return False
+        blobs = {b for line in log.stdout.splitlines() if line.startswith(":") for b in line.split()[2:4]} - {"0" * 40}
+        for blob in blobs:
+            shown = subprocess.run(["git", "-C", str(top), "cat-file", "blob", blob], capture_output=True, timeout=60)
+            if shown.returncode == 0 and shown.stdout.replace(b"\r\n", b"\n") == content.replace(b"\r\n", b"\n"):
+                return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return False
+
+
 def emit_cline(home: Path, core: str, backup: Path | None = None) -> None:
     """Install or refresh Harness-owned Cline files; snapshot differing/stale files before replacement."""
     import hashlib
@@ -778,12 +797,20 @@ def emit_cline(home: Path, core: str, backup: Path | None = None) -> None:
         if isinstance(prev_data, dict) and isinstance(prev_data.get("files"), dict):
             prev_hashes = {str(k): str(v) for k, v in prev_data["files"].items()}
     stale_rel = sorted(set(prev_hashes.keys()) - set(payload.keys()))
-    for rel in stale_rel:  # the manifest may only name files in the folders this installer writes (B115 F06)
+    for rel in stale_rel:  # the manifest may only name files in the folders this installer writes (B115)
         parts = rel.split("/")
         if parts[0] not in ("rules", "skills") or len(parts) < 2 or any(p in ("", ".", "..") for p in parts) \
                 or "\\" in rel or ":" in rel:
             raise ValueError(f"Cline managed manifest names a file outside the managed folders: {rel}")
     file_hashes = {k: hashlib.sha256(v).hexdigest() for k, v in payload.items()}
+    for rel in stale_rel:  # a stale file that is not proven to be ours stays, and stays listed so a later run checks it again
+        target = home / rel
+        _validate_no_redirect(target, "Cline stale target")
+        if target.is_file():
+            data = target.read_bytes()
+            if hashlib.sha256(data).hexdigest() == prev_hashes[rel] and not _shipped_by_harness(rel, data):
+                file_hashes[rel] = prev_hashes[rel]
+                print(f"kept (not proven to be a Harness file): {target}")
     payload[".harness-managed.json"] = (json.dumps({"files": file_hashes}, indent=2) + "\n").encode("utf-8")
 
     pending: dict[Path, bytes] = {}
@@ -812,6 +839,8 @@ def emit_cline(home: Path, core: str, backup: Path | None = None) -> None:
             current_bytes = target.read_bytes()
             # Only remove stale files whose content still matches the installer's recorded fingerprint.
             if hashlib.sha256(current_bytes).hexdigest() != prev_hashes.get(rel):
+                continue
+            if rel in file_hashes:
                 continue
             if backup is None:
                 raise ValueError(f"Cline refresh would remove stale managed file; pass --backup <new-folder>: {target}")

@@ -942,4 +942,10 @@ HK-D02.1 | FAILURE | The decision log said the 2026-12-13 commits had passed no 
 HK-D02.1 | SHORTCOMING | A regression was compared with the start of the task verify, so an overlapping run counted as later; GPT-PM named it in six receipts of old commits. Layer: author and earlier tests, which used runs of zero length. Rule: &quot;after&quot; between two runs means start after the other&#x27;s end; test it with overlapping runs.
 
 HK-D02.1 | SHORTCOMING | The operator was given an antivirus exclusion as the likely fix for the hook error, and the error came back within minutes. Layer: author. Rule: name an unproven cause as a test, and measure under the real load (many hooks at once), not with single process starts.
+
+HK-D02.1 | SHORTCOMING | A new check kept a fallback for old records, and the fallback accepted exactly the overlap the check was added to refuse; my own test fixed that as expected behavior. Layer: author; found by GPT-PM. Rule: when old evidence lacks the field a gate now needs, refuse it and ask for new evidence; do not fall back to the weaker field.
+
+HK-D02.1 | SHORTCOMING | A path was handed to git as a pathspec, so a folder named `[o]ld` matched the history of `old` and a user&#x27;s file could count as a shipped one. Layer: author; found by the tester. Rule: a path from data goes to git with `:(literal)`.
+
+HK-D02.1 | SHORTCOMING | &quot;Does this branch exist&quot; was asked with a git command that also resolves expressions and, on Windows, other letter cases, so an ownership check could be passed with a second spelling. Layer: author; found by the reviewer and the tester. Rule: validate a name against the exact list (`for-each-ref`), not by asking whether it resolves.
 </pre></main></body></html>
