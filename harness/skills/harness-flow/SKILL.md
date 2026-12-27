@@ -15,8 +15,8 @@ Two planning levels only: a sprint and the tasks inside it. Epics exist only as 
 ## /next
 1. Pick the next pending task from the ledger. Show a 3-7 step plan for it.
 2. Implement with `implementation-engineer`: the whole task, no tests, no documentation.
-3. Run independent tests before committing (`/verify` pre-commit cycle): `functional-test-reviewer` (or `tdd-guide`) and `e2e-runner` (when applicable) write and run tests from acceptance criteria (as many runs as needed until green; fix defects and re-run).
-4. Commit implementation and tests together. The message is at most two sentences plus a last line `Task: <ID>`. Commit before any push.
+3. No tests at this step: tests are written and run only when the sprint's stories are coded, before the push (CORE.md development rule 2).
+4. Commit the implementation. The message is at most two sentences plus a last line `Task: <ID>`. Commit before any push.
 5. Send the exact commit through the per-commit path in `gpt-pm-gate`. Record the verdict before moving on.
    If PM Bridge is down, keep the commit local and retry the missing review before delivery.
 
@@ -29,7 +29,7 @@ Codex when verifiable lifecycle evidence is required.
 
 1. `functional-test-reviewer` writes and runs tests from the task's acceptance criteria and run instructions, not from the diff. Expected values come only from spec examples or an independent formula.
 2. `e2e-runner` adds one scenario per acceptance criterion when the task has a user journey.
-3. Run the task's tests before each commit and GPT-PM task approval (as many runs as needed until green). At sprint end, run a full re-run of all sprint tests authored by `functional-test-reviewer` and `e2e-runner` before the overall sprint GPT-PM approval.
+3. `/verify` runs only when the sprint's stories are coded, before the push: all tests of the sprint's tasks, then the regression after every fix, round after round until green, before the overall sprint GPT-PM approval.
 4. Never run auto-generated Python test suites, `vitest`, `npm test`, `pytest`, `lint`, `typecheck`, `build`, `verify` scripts, or CI. Never weaken a test to get green; fix the code.
 5. A bug found by a test gets a regression test and a fix, then the affected tests run again until green.
 
