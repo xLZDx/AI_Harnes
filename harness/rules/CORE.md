@@ -103,6 +103,10 @@ Coder final reports use this format:
 - Risky tasks (money, access, data, concurrency, migrations) always answer: two concurrent
   requests, a retry, a crash half-way.
 - The agent that implements a change never approves it.
+- Hung subagents (operator 2026-12-11): every background agent or long job gets a time limit; before ending a
+  turn while one runs, schedule a check at its deadline (`ScheduleWakeup`, max 1800 s, or `Monitor`).
+  On wake: inside the limit, schedule the next check; past it, `TaskStop`, record the cause, check its changes,
+  continue or rerun.
 
 ## Tests
 - Only `functional-test-reviewer`, `tdd-guide` and `e2e-runner` write and run tests.
@@ -202,10 +206,12 @@ Coder final reports use this format:
 - Operator-only: unrecoverable deletion, real money and live trading, force-push,
   `git reset --hard`, `git clean -f`, deleting remote branches, production data.
 - A scratch worktree lives under `D:\tmp\scratch_worktrees` and is removed after its branch is
-  merged. No permanent worktrees. Removing it is part of the process (operator 2026-11-15): the agent does it itself with
-  `git worktree remove --force <path>` and `git branch -d <merged sprint branch>`, never asks and is never blocked, also
-  when only ignored build output (`out/`, caches) is left in it. Removal still needs: the branch is merged (verified), no tracked or
-  unignored change is left in the tree, no process uses it, no junction inside points outside it. The main project branch
+  merged. No permanent worktrees. At task and sprint close (operator 2026-12-11) the agent runs
+  `python ~/.claude/hooks/scratch_cleanup.py <path>` for each scratch worktree it created that no open task needs; it
+  never asks and is never blocked. It takes only a clean, merged worktree of a closed sprint or of this session
+  and deletes nothing: it moves it to the `_quarantine` subfolder, which only the operator empties.
+  Run `git branch -d <branch>` only when it answers `branch_released` true. Other scratch folders
+  stay untouched. A `refused` or `partial` result is reported, never worked around. The main project branch
   (`main`, `master`) is never deleted, locally or on the remote, with any flag; the hook refuses it.
 - Secrets stay in environment variables, never in config files or git.
 - Do not bypass hooks or permission denies; fix a broken hook instead.
