@@ -1411,6 +1411,15 @@ def c_check_approval(a, d):
     shas = [l[1] for l in lines if len(l) == 4 and set(l[1]) != {"0"}] if lines else [head()]
     sprint_refs = {}
     rec = d.get("approval") or {}
+    if not rec and shas and os.environ.get("HARNESS_SKIP_APPROVAL") != "1":
+        # Without an approval nothing below can pass. When a verify that did not pass dropped it, say so and name the task.
+        names = {ref.removeprefix("refs/heads/") for l in lines if len(l) == 4 for ref in (l[0], l[2])} | {current_branch()}
+        for s in d["sprints"]:
+            if s.get("state") != "closed" and s.get("branch") in names:
+                failed = [t["id"] for t in s["tasks"] if t["id"] in unverified_tasks(s) and (t.get("verify") or {}).get("result", "pass") != "pass"]
+                if failed:
+                    print(f"push blocked: sprint {s['id']} has task(s) without a passing verify: {', '.join(failed)}", file=sys.stderr)
+                    return 1
     for line in lines:
         if len(line) != 4 or set(line[1]) == {"0"}:
             continue

@@ -952,3 +952,5 @@ HK-D02.1 | SUCCESS | An advisory sprint review was asked before the hour-long re
 HK-D02.1 | SHORTCOMING | A log was sanitized in the branch the finding named, and two other branches kept writing the same text; a parser was fixed for the quoted example only. Layer: author; found by GPT-PM. Rule: fix the class, not the example: list every writer of the log and every spelling the rule must cover before editing.
 
 HK-D02.1 | SHORTCOMING | The first task verify ran five heavy test processes on a machine at 86-99 % CPU and could not be counted. Layer: author of the brief. Rule: measure the load before a tester run and choose the number of processes and the limits from it.
+
+HK-D02.1 | SHORTCOMING | A change that drops an approval after a new verify altered the refusal text that an older test reads, and it was committed before that test file had run; the hour-long regression found it. Layer: author. Rule: when a command starts to delete a record, first run every test file that asserts on refusals built from that record, before the commit.
