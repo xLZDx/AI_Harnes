@@ -791,7 +791,7 @@ def _verify_end(t: dict) -> float:
 
 
 def c_verify(a, d):
-    _, t = find_task(d, a.id)
+    s, t = find_task(d, a.id)
     if not t["commits"]:
         sys.exit(f"ledger: {a.id} has no commit yet; verify needs code (commit with 'Task: {a.id}')")
     roles = [r.strip() for r in (a.by or "").split(",") if r.strip()]
@@ -817,6 +817,9 @@ def c_verify(a, d):
                    "run_start": max(run_starts) if run_starts else None,
                    "run_stop": max(run_stops) if run_stops else None}
     recompute(t)
+    s.pop("regression", None)  # it was run before this verify, so it and an approval based on it no longer count
+    if (d.get("approval") or {}).get("sprint") == s["id"]:
+        d["approval"] = None
     event(d, "verify", task=a.id, result=a.result)
     print(f"{a.id} verify={a.result} state={t['state']}")
 
@@ -1074,6 +1077,14 @@ def unrecorded_code_commits(delta: set[str], candidates: list[dict]) -> list[str
     return [sha for sha in sorted(delta - recorded) if commit_code_paths(sha)]
 
 
+def unpublished_closed_sprints(data: dict, delta: set[str] | None) -> list[str]:
+    """Closed sprints that recorded an outgoing code commit. Closing a sprint does not end its delivery duties, so such
+    a commit is delivered only after `reopen`, with the sprint's own receipts, regression and approval."""
+    return [s["id"] for s in data["sprints"] if s.get("state") == "closed" and delta
+            and any(sha in delta and commit_code_paths(sha) for t in s["tasks"] for sha in t.get("commits", []))]
+
+
+CLOSED_HINT = "outgoing code of closed sprint(s) was never delivered; run `ledger.py reopen <id> --reason ...` and review it: "
 STALE_HINT = "; a pass recorded before the task's latest product code does not count, verify the task again"
 
 
@@ -1286,6 +1297,9 @@ def c_approve(a, d):
     unaccounted = unaccounted_protected_sprints(d, refs | ({target} if target else set()), candidates, delta, h)
     if unaccounted:
         sys.exit(f"ledger: approval for main or master refused owing to unaccounted active sprint work: {', '.join(unaccounted)}")
+    closed = unpublished_closed_sprints(d, delta) if base else []
+    if closed:
+        sys.exit(f"ledger: approval refused: {CLOSED_HINT}{', '.join(closed)}")
     stray = unrecorded_code_commits(delta, candidates) if base else []
     if stray:
         sys.exit("ledger: approval refused: outgoing code commit(s) recorded by no task of the delivered sprint: "
@@ -1444,6 +1458,10 @@ def c_check_approval(a, d):
             print(f"push blocked: {boundary} to main or master has unaccounted active sprint work: {', '.join(unaccounted)}",
                   file=sys.stderr)
             return 1
+        closed = unpublished_closed_sprints(d, delta) if base else []
+        if closed:
+            print(f"push blocked: {CLOSED_HINT}{', '.join(closed)}", file=sys.stderr)
+            return 1
         stray = unrecorded_code_commits(delta, candidates) if base else []
         if stray:
             print(f"push blocked: outgoing code commit(s) recorded by no task of the delivered sprint: "
@@ -1475,6 +1493,10 @@ def c_check_approval(a, d):
         if unaccounted:
             print(f"approval check blocked: delivery to main or master has unaccounted active sprint work: {', '.join(unaccounted)}",
                   file=sys.stderr)
+            return 1
+        closed = unpublished_closed_sprints(d, delta) if base else []
+        if closed:
+            print(f"push blocked: {CLOSED_HINT}{', '.join(closed)}", file=sys.stderr)
             return 1
         stray = unrecorded_code_commits(delta, candidates) if base else []
         if stray:

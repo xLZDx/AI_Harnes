@@ -946,3 +946,9 @@ HK-D02.1 | SHORTCOMING | A new check kept a fallback for old records, and the fa
 HK-D02.1 | SHORTCOMING | A path was handed to git as a pathspec, so a folder named `[o]ld` matched the history of `old` and a user's file could count as a shipped one. Layer: author; found by the tester. Rule: a path from data goes to git with `:(literal)`.
 
 HK-D02.1 | SHORTCOMING | "Does this branch exist" was asked with a git command that also resolves expressions and, on Windows, other letter cases, so an ownership check could be passed with a second spelling. Layer: author; found by the reviewer and the tester. Rule: validate a name against the exact list (`for-each-ref`), not by asking whether it resolves.
+
+HK-D02.1 | SUCCESS | An advisory sprint review was asked before the hour-long regression and found seven real defects; the formal order would have found them after it. Why it worked: the request said it was not an approval request, listed the recorded limits and asked for a failing scenario per finding. Rule: before a long regression, ask for the sweep that can invalidate it.
+
+HK-D02.1 | SHORTCOMING | A log was sanitized in the branch the finding named, and two other branches kept writing the same text; a parser was fixed for the quoted example only. Layer: author; found by GPT-PM. Rule: fix the class, not the example: list every writer of the log and every spelling the rule must cover before editing.
+
+HK-D02.1 | SHORTCOMING | The first task verify ran five heavy test processes on a machine at 86-99 % CPU and could not be counted. Layer: author of the brief. Rule: measure the load before a tester run and choose the number of processes and the limits from it.

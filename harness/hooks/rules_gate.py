@@ -773,9 +773,9 @@ def _resolve_outgoing_push(cwd: str, args: tuple[str, ...]):
         if pushed.returncode:
             return None, f"the push URL of remote {name} cannot be read, so the destination is not proven unique"
         urls = [u.strip() for u in pushed.stdout.splitlines() if u.strip()]
-        if urls == [url]:
-            owners.append(name)
-    if len(owners) != 1:
+        if url in urls:  # also a remote that has the URL among several
+            owners.append(urls)
+    if owners != [[url]]:
         return None, "the URL must be the single push URL of exactly one configured remote"
     rewrite = _git(["config", "--get-regexp", r"^url\..*\.(insteadof|pushinsteadof)$"], cwd=cwd)
     if rewrite.returncode not in (0, 1) or rewrite.stdout.strip():

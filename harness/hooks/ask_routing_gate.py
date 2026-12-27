@@ -32,6 +32,7 @@ Design notes, because the failure modes here are the interesting part:
 
 Kill switch: CLAUDE_ASK_ROUTING_GATE=off -- process-level, set before the session starts.
 """
+import hashlib
 import json
 import os
 import re
@@ -85,8 +86,13 @@ def allow(reason=None, extra=None):
     sys.exit(0)
 
 
-def deny(reason, payload_preview):
-    log({"decision": "deny", "reason": "routed to GPT-PM", "question": payload_preview})
+def fingerprint(question):
+    """What the log may hold about a question: it can contain a secret, so only its length and a digest to match it by."""
+    return {"question_chars": len(question), "question_sha256": hashlib.sha256(question.encode("utf-8", "replace")).hexdigest()}
+
+
+def deny(reason, question):
+    log({"decision": "deny", "reason": "routed to GPT-PM", **fingerprint(question)})
     print(
         json.dumps(
             {
@@ -143,7 +149,7 @@ def main():
     try:
         data = json.load(sys.stdin)
     except Exception as e:
-        log({"decision": "fail-open", "reason": f"bad stdin: {e}"})
+        log({"decision": "fail-open", "reason": f"bad stdin: {type(e).__name__}"})
         allow()
 
     if data.get("tool_name") != "AskUserQuestion":
@@ -156,7 +162,7 @@ def main():
     try:
         text = collect_text(tool_input)
     except Exception as e:
-        log({"decision": "fail-open", "reason": f"could not read questions: {e}"})
+        log({"decision": "fail-open", "reason": f"could not read questions: {type(e).__name__}"})
         allow()
 
     if not text.strip():
@@ -164,14 +170,13 @@ def main():
 
     if GPT_ASKED_MARKER.lower() in text.lower():
         allow("session declares GPT-PM was already asked or is unreachable",
-              {"question": text[:400]})
+              fingerprint(text))
 
-    m = DESTRUCTIVE_RE.search(text)
-    if m:
+    if DESTRUCTIVE_RE.search(text):
         allow("irreversible/authorization class -- stays with the operator",
-              {"matched": m.group(0)[:60], "question": text[:400]})
+              fingerprint(text))
 
-    deny(DENY_MESSAGE, text[:600])
+    deny(DENY_MESSAGE, text)
 
 
 if __name__ == "__main__":

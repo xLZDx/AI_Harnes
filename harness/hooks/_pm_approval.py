@@ -34,6 +34,11 @@ STRUCTURE_RE = re.compile(r"^[^A-Za-z]+")
 VERDICT_LABEL = re.compile(r"^(?:FINAL_)?VERDICT\s*:", re.I)
 BARE_NEGATIVE = re.compile(r"^(?:REVISE|REJECT|MODIFY|RESEND|BLOCKED|REQUEST[_ ]CHANGES|CHANGES[_ ]REQUESTED|"
                            r"NOT APPROVED)\s*[.!]?\s*$", re.I)
+# One canonical verdict only: a verdict label anywhere in the reply, also behind a link text, must say APPROVE.
+# The second form catches a label separated from an upper-case refusal by a link target or a dash instead of a colon.
+OTHER_VERDICT = re.compile(r"(?i:VERDICT)\W*:\W*(?!(?i:APPROVED?)(?![\w-]))\w"
+                           r"|(?i:VERDICT)\b.{0,40}?\b(?:REJECT|REVISE|RESEND|BLOCKED|MODIFY|NOT APPROVED|"
+                           r"REQUEST[_ ]CHANGES|CHANGES[_ ]REQUESTED)")
 # A scope declaration anywhere in the request: the marker followed by a colon or a scope word.
 SCOPE_DECLARATION = re.compile(r"HARNESS_REVIEW_SCOPE(?=[\s_\]\)]*(?:[:=]|(?:COMMIT|SPRINT|SUPERSEDE)\b))", re.I)
 HEAD_LINE = re.compile(r"^[\s*#>_]*HEAD\s*:\s*`?([0-9a-f]{7,64})`?\s*$", re.I | re.M)
@@ -125,7 +130,8 @@ def find_pm_approve(request_id: str, sha: str, ledger_project: str, repo_main_ro
     bare = [STRUCTURE_RE.sub("", ln) for ln in plain]
     refused = (any(NEGATIVE_LINE.match(ln) or BLOCKED_LINE.match(ln) for ln in plain)
                or any(BARE_NEGATIVE.match(ln) or (VERDICT_LABEL.match(ln) and not APPROVE_LINE.match(ln))
-                      for ln in bare))
+                      for ln in bare)
+               or any(OTHER_VERDICT.search(ln) for ln in plain))
     if refused or not any(APPROVE_LINE.match(ln) for ln in lines):
         return None, f"the latest GPT-PM reply to {request_id} is not a bare APPROVE", {}
     heads = HEAD_LINE.findall(text)

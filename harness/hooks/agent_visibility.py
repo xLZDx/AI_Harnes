@@ -476,6 +476,8 @@ def _product_diff_snapshot(cwd: str, deadline: float | None = None) -> tuple[str
         if any(untracked):
             r = subprocess.run(["git", "-C", str(top_root), "config", "--bool", "core.filemode"], capture_output=True,
                                text=True, timeout=max(MIN_GIT_S, deadline - time.monotonic()))
+            if r.returncode not in (0, 1):  # 1 = not set, which means true
+                raise OSError("git config core.filemode failed")
             file_mode = r.stdout.strip() != "false"
             for rel in filter(None, untracked):
                 fp = top_root / rel

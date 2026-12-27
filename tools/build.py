@@ -863,29 +863,37 @@ def emit_cline(home: Path, core: str, backup: Path | None = None) -> None:
 
     written: dict[Path, bytes] = {}
     removed: dict[Path, bytes] = {}
+
+    def write_file(target: Path, content: bytes) -> None:
+        _validate_no_redirect(target, "Cline target")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if _is_link_or_junction(target) or (target.read_bytes() if target.exists() else None) != previous[target]:
+            raise OSError(f"Cline target changed during install: {target}")
+        fd, temp_name = tempfile.mkstemp(prefix=f".{target.name}.harness-", suffix=".tmp",
+                                         dir=target.parent)
+        temp = Path(temp_name)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(content)
+            os.replace(temp, target)
+        except BaseException:
+            temp.unlink(missing_ok=True)
+            raise
+        written[target] = content
+
     try:
         for target, content in pending.items():
-            _validate_no_redirect(target, "Cline target")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if _is_link_or_junction(target) or (target.read_bytes() if target.exists() else None) != previous[target]:
-                raise OSError(f"Cline target changed during install: {target}")
-            fd, temp_name = tempfile.mkstemp(prefix=f".{target.name}.harness-", suffix=".tmp",
-                                             dir=target.parent)
-            temp = Path(temp_name)
-            try:
-                with os.fdopen(fd, "wb") as stream:
-                    stream.write(content)
-                os.replace(temp, target)
-            except BaseException:
-                temp.unlink(missing_ok=True)
-                raise
-            written[target] = content
+            if target != managed_manifest:
+                write_file(target, content)
         for target, before in removals.items():
             _validate_no_redirect(target, "Cline stale target")
             if _is_link_or_junction(target) or (target.read_bytes() if target.exists() else None) != before:
                 raise OSError(f"Cline stale target changed during install: {target}")
             target.unlink()
             removed[target] = before
+        # The manifest goes last: a crash before this leaves the old one, which still names every stale file.
+        if managed_manifest in pending:
+            write_file(managed_manifest, pending[managed_manifest])
     except (OSError, ValueError) as install_error:
         try:
             for target, content in written.items():
