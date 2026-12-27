@@ -954,3 +954,13 @@ HK-D02.1 | SHORTCOMING | A log was sanitized in the branch the finding named, an
 HK-D02.1 | SHORTCOMING | The first task verify ran five heavy test processes on a machine at 86-99 % CPU and could not be counted. Layer: author of the brief. Rule: measure the load before a tester run and choose the number of processes and the limits from it.
 
 HK-D02.1 | SHORTCOMING | A change that drops an approval after a new verify altered the refusal text that an older test reads, and it was committed before that test file had run; the hour-long regression found it. Layer: author. Rule: when a command starts to delete a record, first run every test file that asserts on refusals built from that record, before the commit.
+
+HK-LAUNCHER.1 | FAILURE | Two versions of the launcher could let a call through (exit code 1): on an error of its own, and when the watchdog ended the hook and the main thread passed on the code of the killed process. Layer: author; found by GPT-PM and by the tester before anything was installed. Rule: for a wrapper around a gate, list every way the wrapper itself can end and test that each one is the blocking code.
+
+HK-LAUNCHER.1 | SUCCESS | Letting the child inherit the streams removed the copying of output and with it a whole class of findings. Why it worked: the refused child touches no stream, so there was nothing that needed a copy. Rule: when fixes for one mechanism keep producing findings, remove the mechanism.
+
+HK-D02.1 | SHORTCOMING | The two installed push checks excluded each other, which was known since 2026-12-23, and it stopped the delivery at its last step. Layer: author. Rule: before a long delivery run, do a dry run of the installed pre-push check with the exact push form.
+
+HK-LAUNCHER.1 | SHORTCOMING | Three runs of the 57 launcher tests on a busy machine gave 3, 1 and 2 failures: with a limit of 3 to 5 s the hook had often not started when the limit came, so the test had nothing to check. Layer: tests. Rule: a test of a time limit first waits for the event it depends on and reports a missed precondition by name; only one test measures the time itself. After the correction the 58 tests passed twice; the third run missed one precondition (three process starts within 12 s), so that test got more room. Three deliberately broken launchers are each caught.
+
+HK-LAUNCHER.1 | FAILURE | The clean-up of a timed-out hook had 2 s; a slower `taskkill` left the hook's own children running. Layer: author; found by the tester only in the second full run. After the change to 5 s the 59 tests passed twice, and the new test fails on the old version. Rule: when a wait is cut short, test the case where the awaited work needs a little longer than the wait.

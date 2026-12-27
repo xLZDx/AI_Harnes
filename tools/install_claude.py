@@ -38,6 +38,9 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Callable
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from hook_launcher import MARK as LAUNCHER_MARK  # noqa: E402
+
 ROOT = Path(__file__).absolute().parent.parent
 HOOK_FILE_RE = re.compile(r"[\w.-]+\.py\b")
 
@@ -1206,6 +1209,8 @@ def _python_script_index(tokens: list[str]) -> int | None:
         token = tokens[index]
         if token == "--":
             return index + 1 if index + 1 < len(tokens) else None
+        if token == "-c" and index + 3 < len(tokens) and tokens[index + 1].splitlines()[:1] == [LAUNCHER_MARK]:
+            return index + 3  # our inline launcher, any version: -c <code> <seconds> <runner>
         if token in ("-c", "-m", "-h", "-V", "--help", "--version"):
             return None
         if token in ("-X", "-W", "--check-hash-based-pycs"):

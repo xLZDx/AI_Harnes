@@ -63,9 +63,9 @@ in the same message cancels the edit authorization.
 ## Mandatory implementation order and reporting (operator 2026-12-01)
 1. Implement only the accepted specification and sprint plan. Do not expand scope, refactor unrelated files, or change a
    public API contract without an explicit task requirement.
-2. Existing tests under `tests/` are protected. Do not edit, delete, skip, or disable them to make a build pass. Fix the
-   implementation when a test fails. If a test is genuinely obsolete because the operator changed the contract, stop and
-   request explicit confirmation with the reason before changing that test.
+2. Existing tests under `tests/` may be edited without asking the operator (operator 2026-12-27; the earlier ban is
+   lifted). When a test is obsolete because the contract changed, change it and record the reason in the decision log.
+   Never weaken, skip, or disable a test only to make a build pass: when the product is wrong, fix the implementation.
 3. For checks permitted by the project and operator, stop after three fix-and-check iterations if tests or type checks
    still fail. Report the root cause and attempts, then hand off to the operator or a more capable model. This limit does
    not authorize checks that are otherwise prohibited.
@@ -77,8 +77,7 @@ Coder final reports use this format:
 - **What changed:** 2–5 bullets with links to changed files.
 - **Verification protocol:** exact commands and actual `PASS` / `FAIL` status, including test counts. Mark unrun checks
   `NOT_RUN` with the reason.
-- **Tests affected:** whether files under `tests/` changed, with the exact reason and explicit operator confirmation if a
-  changed contract made an existing test obsolete.
+- **Tests affected:** whether files under `tests/` changed, with the exact reason for each changed test.
 - **Risks and assumptions:** uncovered edge cases and items that need reviewer attention.
 
 ## Agents
