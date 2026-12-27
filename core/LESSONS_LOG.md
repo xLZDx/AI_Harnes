@@ -930,3 +930,5 @@ HK-D02.1 | SHORTCOMING | "Permission denied" on the hook runner was treated as a
 HK-D02.1 | SHORTCOMING | Two lines added to the output of `delivery-scope` broke five existing tests that read the whole output. Layer: author; found by the tester run. Rule: before changing what a command prints, search the tests and tools that parse it, and prefer a documentation fix when the data is already there.
 
 HK-D02.1 | FAILURE | The first fix for "a failed git call allows a delivery" handled only the timeout and cannot-start codes, so any other git failure still read as "not a repository" and allowed it. Layer: author and four internal reviewers; found by GPT-PM. Rule: in a gate, list the results that prove the allowing state and deny all others; do not list the failures.
+
+HK-D02.1 | FAILURE | A check meant to prove that `.git` is absent used `os.path.lexists`, which returns False for an access error as well, so an unreadable folder still allowed delivery. Layer: author; found by GPT-PM. Rule: when absence is the proof, use a call that raises (`lstat`) and accept only FileNotFoundError; `exists`, `lexists` and `is_file` hide errors.

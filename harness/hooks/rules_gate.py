@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -663,13 +664,31 @@ def _git(args, cwd=None):
     return _agentio.run_git(args, cwd=cwd, timeout=min(left, _agentio.GIT_TIMEOUT_S))
 
 
+def _is_kind(path, kind) -> bool:
+    """kind(st_mode) for an existing path, False only when the path is confirmed absent. An entry that cannot be inspected
+    raises, unlike is_file / is_dir / os.path.isdir, which would answer False and look like "no harness here"."""
+    try:
+        return kind(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
 def _no_repository_here(cwd: str) -> bool:
     """True only when the file system confirms it: no GIT_DIR and no `.git` in the folder or above it. A failed
     rev-parse alone proves nothing (unsafe owner, damaged or unreadable repository) and its message may be translated."""
     if os.environ.get("GIT_DIR"):
         return False
-    here = Path(cwd).resolve()
-    return not any(os.path.lexists(folder / ".git") for folder in (here, *here.parents))
+    try:
+        here = Path(cwd).resolve(strict=True)
+        for folder in (here, *here.parents):
+            try:
+                (folder / ".git").lstat()
+            except FileNotFoundError:
+                continue  # the only answer that proves absence; os.path.lexists would hide an access error
+            return False
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return True
 
 
 def find_ledger(cwd: str):
@@ -686,13 +705,11 @@ def find_ledger(cwd: str):
         return None, GIT_FAILED
     top_p, common_dir = Path(top.stdout.strip()), Path(com.stdout.strip())
     common = common_dir.parent if common_dir.name == ".git" else common_dir
-    installed = (common / ".harness-tools" / "ledger.py").is_file() or (common / ".harness").is_dir()
+    installed = _is_kind(common / ".harness-tools" / "ledger.py", stat.S_ISREG) or _is_kind(common / ".harness", stat.S_ISDIR)
     if not installed:
         lp = top_p / "tools" / "ledger.py"
-        try:
-            installed = "single source of sprint and task state" in lp.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            installed = False
+        installed = _is_kind(lp, stat.S_ISREG) and (
+            "single source of sprint and task state" in lp.read_text(encoding="utf-8", errors="replace"))
     if not installed:
         hp = _git(["config", "--get", "core.hooksPath"], cwd=cwd)
         if hp.returncode not in (0, 1):  # 1 = the setting is absent; anything else is a failed read
@@ -706,9 +723,9 @@ def find_ledger(cwd: str):
 
 
 def _safe_find_ledger(cwd: str):
-    if not os.path.isdir(str(cwd)):
-        return None, "not a git repository"
     try:
+        if not _is_kind(str(cwd), stat.S_ISDIR):
+            return None, "not a git repository"
         return find_ledger(str(cwd))
     except Exception:  # noqa: BLE001 - nothing is known about the repository: the caller denies
         return None, GIT_FAILED

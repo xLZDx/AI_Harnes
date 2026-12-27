@@ -4,6 +4,7 @@ Written from the six acceptance contracts. All repositories, PM Bridge roots and
 S50_SRC, when set, points at another copy of the sources (used to show that a test fails on the HEAD version).
 Run: python -I tests/test_s50_reviewer_fixes.py [test_name ...]"""
 import contextlib
+import errno
 import importlib.util
 import io
 import json
@@ -507,9 +508,8 @@ def test_f02_an_unreadable_push_url_of_any_remote_denies_although_another_matche
         assert reason and "is denied" in reason and "cannot be read" in reason, (code, reason)
 
 
-def test_f05_a_last_answer_after_the_deadline_denies_and_the_next_decision_is_normal():
-    r = Release()
-    hkd.ok(r.approve())
+def _late_last_answer(decide):
+    """`decide` is allowed in time, is denied when only its last git answer comes after the budget, then allowed again."""
     real, answers = agentio.run_git, []
 
     def record(args, cwd=None, timeout=None):
@@ -517,7 +517,7 @@ def test_f05_a_last_answer_after_the_deadline_denies_and_the_next_decision_is_no
         return answers[-1][1]
 
     with patched(agentio, "run_git", record):
-        assert r.decide() is None  # control: allowed when in time
+        assert decide() is None  # control: allowed when in time
     budget, served = 5.0, []
 
     def replay(late):
@@ -532,13 +532,188 @@ def test_f05_a_last_answer_after_the_deadline_denies_and_the_next_decision_is_no
 
     with patched(rules_gate, "PUSH_BUDGET_S", budget):
         with patched(agentio, "run_git", replay(late=False)):
-            assert r.decide() is None  # the replayed answers alone are allowed
+            assert decide() is None  # the replayed answers alone are allowed
         served.clear()
         with patched(agentio, "run_git", replay(late=True)):
-            reason = r.decide()
+            reason = decide()
         assert len(served) == len(answers), ("a call was cut off, not merely late", len(served), len(answers))
         assert reason and "is denied" in reason, reason
-        assert r.decide() is None, "the late decision leaked into the next one"
+        assert decide() is None, "the late decision leaked into the next one"
+
+
+def test_f05_a_last_answer_after_the_deadline_denies_and_the_next_decision_is_normal():
+    r = Release()
+    hkd.ok(r.approve())
+    _late_last_answer(r.decide)
+
+
+# ---- F01-R1: "no repository" needs a confirmed absence of .git ---------------
+
+@contextlib.contextmanager
+def _inspect_raises(target, error):
+    """Every way of reading `target` without following a link raises `error`, as the operating system would."""
+    wanted, hits = os.path.normcase(str(target)), []
+
+    def wrap(real, only_nofollow=False):
+        def fake(path, *args, **kwargs):
+            nofollow = not only_nofollow or kwargs.get("follow_symlinks") is False
+            if nofollow and not isinstance(path, int) and os.path.normcase(os.fsdecode(path)) == wanted:
+                hits.append(1)
+                raise error
+            return real(path, *args, **kwargs)
+        return fake
+
+    with patched(os, "lstat", wrap(os.lstat)), patched(os, "stat", wrap(os.stat, only_nofollow=True)), \
+            patched(Path, "lstat", wrap(Path.lstat)):
+        yield hits
+
+
+def _folder_without_git():
+    folder = (h.fresh("s50_nogit") / "sub").resolve()
+    folder.mkdir()
+    return folder
+
+
+def _lookups_fail():
+    return _lookup_fails(128, ["rev-parse"])
+
+
+def _assert_uninspectable_denies(folder, target, error):
+    with _lookups_fail(), _inspect_raises(target, error) as hits:
+        _assert_git_denied(folder, repr(error))
+    assert hits, "the simulated error was never raised"
+
+
+def test_f01r1_permission_error_on_dot_git_in_the_folder_denies():
+    folder = _folder_without_git()
+    _assert_uninspectable_denies(folder, folder / ".git", PermissionError(errno.EACCES, "simulated"))
+
+
+def test_f01r1_os_error_on_dot_git_of_an_ancestor_denies():
+    folder = _folder_without_git()
+    for ancestor in (folder.parent, folder.parent.parent):
+        _assert_uninspectable_denies(folder, ancestor / ".git", OSError(errno.EIO, "simulated"))
+
+
+def test_f01r1_dangling_dot_git_link_denies():
+    folder = _folder_without_git()
+    link, gone = folder / ".git", folder.parent / "gone"
+    try:
+        os.symlink(gone, link, target_is_directory=True)
+        print("  dangling link: symbolic link")
+    except OSError as error:  # no symlink privilege: a junction to a removed folder dangles the same way
+        import _winapi
+        gone.mkdir()
+        _winapi.CreateJunction(str(gone), str(link))
+        gone.rmdir()
+        print(f"  dangling link: junction (symbolic link refused: {error})")
+    try:
+        assert link.lstat() and not link.exists(), "fixture: the link is not dangling"
+        for where in (folder, folder / "below"):
+            where.mkdir(exist_ok=True)
+            with _lookups_fail():
+                _assert_git_denied(where, str(where))
+    finally:
+        os.rmdir(link) if os.path.isjunction(link) else os.unlink(link)
+
+
+def test_f01r1_control_confirmed_absence_of_dot_git_is_allowed():
+    folder = _folder_without_git()
+    assert not [f for f in (folder, *folder.parents) if os.path.lexists(f / ".git")], "fixture: .git above the box"
+    with _lookups_fail():
+        for command in (PUSH, PR):
+            reason = rules_gate.decide(_payload(folder, command))
+            assert reason is None, (command, reason)
+
+
+def test_f01r1_git_dir_set_and_failed_lookups_deny():
+    folder = _folder_without_git()
+    with env(GIT_DIR=str(folder / "elsewhere")), _lookups_fail():
+        _assert_git_denied(folder, "GIT_DIR")
+
+
+def test_f01r1_a_successful_lookup_that_prints_nothing_denies():
+    repo, real = _harness_repo(), agentio.run_git
+    for silent in (["rev-parse", "--show-toplevel"], COMMON_DIR, ["rev-parse"]):
+        def fake(args, cwd=None, timeout=None):
+            if args[:len(silent)] == silent:
+                return subprocess.CompletedProcess(["git", *args], 0, "", "")
+            return real(args, cwd=cwd, timeout=timeout)
+        with patched(agentio, "run_git", fake):
+            _assert_git_denied(repo, silent)
+
+
+def test_f05_a_last_answer_after_the_deadline_denies_pr_create():
+    r = Release()
+    hkd.ok(r.approve())
+
+    def decide():
+        with env(HARNESS_PM_BRIDGE_ROOT=str(r.pm_root)):
+            return rules_gate.decide(_payload(r.d.repo, PR))
+
+    _late_last_answer(decide)
+
+
+# ---- F01-R1: a discovery file check that hides an access error must not allow -
+
+@contextlib.contextmanager
+def _raises_at(obj, name, target, error):
+    """obj.name (os.stat or io.open) raises `error` for exactly `target`; yields the list of raised hits."""
+    wanted, hits, real = os.path.normcase(str(target)), [], getattr(obj, name)
+
+    def fake(path, *args, **kwargs):
+        if not isinstance(path, int) and os.path.normcase(os.fsdecode(path)) == wanted:
+            hits.append(1)
+            raise error
+        return real(path, *args, **kwargs)
+
+    with patched(obj, name, fake):
+        yield hits
+
+
+def _plain_repo(tools_ledger=None):
+    repo = h.mk_repo("s50_disc").resolve()
+    if tools_ledger:
+        (repo / "tools").mkdir()
+        (repo / "tools" / "ledger.py").write_text(tools_ledger, encoding="utf-8")
+    return repo
+
+
+MARKER = '"""The single source of sprint and task state."""\n'
+
+
+def test_f01r1_an_uninspectable_or_unreadable_discovery_path_denies_push_and_pr():
+    plain, marked = _plain_repo(), _plain_repo(MARKER)
+    cases = [(os, "stat", plain, rel) for rel in ("", ".harness-tools/ledger.py", ".harness", "tools/ledger.py")]
+    cases.append((io, "open", marked, "tools/ledger.py"))  # inspectable, but its text cannot be read
+    errors = (PermissionError(errno.EACCES, "simulated"), OSError(errno.EIO, "simulated"))
+    failed = []
+    for obj, name, repo, rel in cases:
+        for error in errors:
+            for command in (PUSH, PR):
+                with _raises_at(obj, name, repo / rel, error) as hits:
+                    reason = rules_gate.decide(_payload(repo, command))
+                if not (hits and reason and "is denied" in reason and GIT_REASON in reason):
+                    failed.append((name, rel or "<folder>", type(error).__name__, command[:6], len(hits), reason and reason[-90:]))
+    assert not failed, "\n".join(map(str, failed))
+
+
+def test_f01r1_control_confirmed_absence_and_unrelated_tools_ledger_stay_allowed():
+    plain, other, marked = _plain_repo(), _plain_repo("print('unrelated')\n"), _plain_repo(MARKER)
+    gone = h.fresh("s50_disc_gone").resolve() / "gone"
+    for command in (PUSH, PR):
+        for folder in (plain, other, gone):  # a missing session folder is allowed, as on 15fe43e
+            assert rules_gate.decide(_payload(folder, command)) is None, (folder, command)
+        for rel in (".harness-tools/ledger.py", ".harness", "tools/ledger.py"):
+            for kind in (FileNotFoundError, NotADirectoryError):
+                with _raises_at(os, "stat", plain / rel, kind("simulated")) as hits:
+                    reason = rules_gate.decide(_payload(plain, command))
+                assert hits and reason is None, (rel, kind.__name__, command, len(hits), reason)
+        reason = rules_gate.decide(_payload(marked, command))  # the text of tools/ledger.py is really consulted
+        assert reason and "ledger.json missing" in reason, (command, reason)
+    explicit = f'git -C "{gone.as_posix()}" push origin HEAD:refs/heads/x'
+    reason = rules_gate.decide(_payload(plain, explicit))
+    assert reason and "cannot be resolved" in reason, reason
 
 
 if __name__ == "__main__":
