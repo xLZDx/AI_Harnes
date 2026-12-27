@@ -30,4 +30,4 @@ else
   exit 1
 fi
 # Push only commits covered by a GPT-PM approval (gpt-pm-gate skill).
-printf '%s\n' "$REFS" | run_py "$T/ledger.py" check-approval
+printf '%s\n' "$REFS" | run_py "$T/ledger.py" check-approval --remote "$1" --url "$2"

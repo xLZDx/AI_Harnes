@@ -1,5 +1,7 @@
 """Criteria 1 and 2: ledger state machine, location/lock, approval binding (contract at 6a6de90)."""
+import hashlib
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -26,10 +28,78 @@ def _implemented(name, risk="local"):
     return r
 
 
+TESTER = "functional-test-reviewer"
+REVIEWER = "code-reviewer"
+REQUEST_ID = "00000000-0000-0000-0000-000000000001"
+
+
+def _state_env(r):
+    return {"HARNESS_HOOK_STATE": str(r.parent / (r.name + "-state"))}
+
+
+def _seed_runs(r):
+    """Confirmed finished tester and reviewer runs bound to the current HEAD, as the lifecycle hooks record them."""
+    folder = Path(_state_env(r)["HARNESS_HOOK_STATE"]) / "agents"
+    folder.mkdir(parents=True, exist_ok=True)
+    start = time.time()
+    runs = [{"type": role, "start": start, "stop": start + 1, "project": str(r.resolve()), "session": "s",
+             "head_at_stop": h.head(r), "product_diff_hash": hashlib.sha256(b"").hexdigest(),  # no change after HEAD
+             "snapshot_ok": True, "snapshot_version": 5} for role in (TESTER, REVIEWER)]
+    (folder / "active.json").write_text(json.dumps({"agents": runs}), encoding="utf-8")
+
+
+def _pass(r, evidence="e"):
+    _seed_runs(r)
+    res = h.ledger(r, "verify", "S1-T1", "--result", "pass", "--evidence", evidence, "--by", TESTER, env=_state_env(r))
+    assert res.rc == 0, res.all
+
+
+def _accept(r):
+    _seed_runs(r)
+    res = h.ledger(r, "review", "S1-T1", "--result", "accepted", "--by", REVIEWER, env=_state_env(r))
+    assert res.rc == 0, res.all
+
+
+def _with_origin(r):
+    """A bare origin holding the current HEAD as main: protected delivery needs a verified remote baseline."""
+    bare = h.fresh("led_origin") / "origin.git"
+    assert h.git(r, "init", "-q", "--bare", str(bare)).rc == 0
+    assert h.git(r, "remote", "add", "origin", str(bare)).rc == 0
+    assert h.git(r, "push", "-q", "origin", "main").rc == 0
+
+
+def _pm_env(r, sha, marker=""):
+    """Synthetic PM Bridge log: an unscoped review request and its APPROVE reply for sha."""
+    path = r.parent / (r.name + "-pm.jsonl")
+    rows = [{"direction": "outbound", "reviewRequestId": REQUEST_ID, "project": r.name,
+             "text": f"Review this HEAD for delivery.\n{marker}\n"},
+            {"direction": "inbound", "reviewRequestId": REQUEST_ID, "project": r.name, "correlated": True,
+             "replyId": "reply-1", "text": f"VERDICT: APPROVE\nHEAD: {sha}\n"}]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n")
+    return {"HARNESS_PM_BRIDGE_MESSAGES": str(path)}
+
+
+def _approve(r, *args, sha=None):
+    """approve backed by a PM reply; bound to protected main when the repository has an origin."""
+    marker, target = "", []
+    if "origin" in h.git(r, "remote").out.split():
+        scope = h.ledger(r, "delivery-scope", "--target", "main")
+        assert scope.rc == 0, scope.all
+        marker, target = scope.out.strip(), ["--target", "main"]
+    return h.ledger(r, "approve", *target, *args, "--request-id", REQUEST_ID, env=_pm_env(r, sha or h.head(r), marker))
+
+
 def _pushcheck(r, *shas, env=None):
-    zero = "0" * 40
-    lines = "".join(f"refs/heads/main {s} refs/heads/main {zero}\n" for s in shas)
-    return h.ledger(r, "check-approval", inp=lines, env=env)
+    """pre-push of shas to origin main, with the sha origin advertises for main."""
+    base = h.git(r, "rev-parse", "refs/remotes/origin/main").out.strip()
+    url = h.git(r, "remote", "get-url", "--push", "origin").out.strip()
+    # a sha source keeps the pushed commit independent of which local branch holds it
+    lines = "".join(f"{s} {s} refs/heads/main {base}\n" for s in shas)
+    return h.ledger(r, "check-approval", "--remote", "origin", "--url", url, inp=lines, env=env)
+
+
+def _uncovered(res):
+    return res.rc == 1 and "no GPT-PM APPROVE covers" in res.err
 
 
 # ---- criterion 1 ---------------------------------------------------------------
@@ -95,10 +165,10 @@ def test_start_allowed_again_after_first_leaves_in_progress():
 
 def test_start_refuses_verified_and_done_tasks():
     r = _implemented("led_start_done")
-    h.ledger(r, "verify", "S1-T1", "--result", "pass", "--evidence", "e")
+    _pass(r)
     assert h.ledger(r, "start", "S1-T1").rc != 0, "verified"
     assert h.task(r, "S1-T1")["state"] == "verified"
-    h.ledger(r, "review", "S1-T1", "--result", "accepted")
+    _accept(r)
     assert h.ledger(r, "start", "S1-T1").rc != 0, "done"
     assert h.task(r, "S1-T1")["state"] == "done"
 
@@ -144,30 +214,30 @@ def test_commit_hook_unknown_task_records_visible_hook_error():
 
 def test_verify_pass_plus_review_accepted_is_done_either_order():
     r = _implemented("led_done_a")
-    assert h.ledger(r, "verify", "S1-T1", "--result", "pass", "--evidence", "e").rc == 0
+    _pass(r)
     assert h.task(r, "S1-T1")["state"] == "verified"
-    assert h.ledger(r, "review", "S1-T1", "--result", "accepted").rc == 0
+    _accept(r)
     assert h.task(r, "S1-T1")["state"] == "done"
     r2 = _implemented("led_done_b")
-    h.ledger(r2, "review", "S1-T1", "--result", "accepted")
+    _accept(r2)
     assert h.task(r2, "S1-T1")["state"] != "done", "review alone must not complete a task"
-    h.ledger(r2, "verify", "S1-T1", "--result", "pass", "--evidence", "e")
+    _pass(r2)
     assert h.task(r2, "S1-T1")["state"] == "done"
 
 
 def test_verify_pass_alone_not_done_for_local_but_done_for_trivial():
     r = _implemented("led_alone")
-    h.ledger(r, "verify", "S1-T1", "--result", "pass", "--evidence", "e")
+    _pass(r)
     assert h.task(r, "S1-T1")["state"] == "verified"
     rt = _implemented("led_trivial", risk="trivial")
-    h.ledger(rt, "verify", "S1-T1", "--result", "pass", "--evidence", "e")
+    _pass(rt)
     assert h.task(rt, "S1-T1")["state"] == "done"
 
 
 def test_verify_pass_with_review_changes_is_not_done():
     r = _implemented("led_changes")
     h.ledger(r, "review", "S1-T1", "--result", "changes", "--findings", "2")
-    h.ledger(r, "verify", "S1-T1", "--result", "pass", "--evidence", "e")
+    _pass(r)
     assert h.task(r, "S1-T1")["state"] == "verified"
 
 
@@ -199,28 +269,28 @@ def test_verify_and_review_require_a_task_commit():
 
 def test_new_task_commit_after_evidence_returns_task_to_implemented():
     r = _implemented("led_stale")
-    h.ledger(r, "verify", "S1-T1", "--result", "pass", "--evidence", "e")
+    _pass(r)
     assert h.task(r, "S1-T1")["state"] == "verified"
     h.commit(r, "b.py", "b = 1\n", "more", "Task: S1-T1")
     h.ledger(r, "commit-hook")
     assert h.task(r, "S1-T1")["state"] == "implemented", "verify belongs to the old commit"
-    h.ledger(r, "verify", "S1-T1", "--result", "pass", "--evidence", "e2")
-    h.ledger(r, "review", "S1-T1", "--result", "accepted")
+    _pass(r, "e2")
+    _accept(r)
     assert h.task(r, "S1-T1")["state"] == "done"
     h.commit(r, "c.py", "c = 1\n", "again", "Task: S1-T1")
     h.ledger(r, "commit-hook")
     assert h.task(r, "S1-T1")["state"] == "implemented"
     assert len(h.task(r, "S1-T1")["commits"]) == 3
-    h.ledger(r, "verify", "S1-T1", "--result", "pass", "--evidence", "e3")
+    _pass(r, "e3")
     assert h.task(r, "S1-T1")["state"] == "verified", "the accepted review is for an older commit"
-    h.ledger(r, "review", "S1-T1", "--result", "accepted")
+    _accept(r)
     assert h.task(r, "S1-T1")["state"] == "done"
 
 
 def test_review_changes_on_done_task_returns_to_verified():
     r = _implemented("led_done_changes")
-    h.ledger(r, "verify", "S1-T1", "--result", "pass", "--evidence", "e")
-    h.ledger(r, "review", "S1-T1", "--result", "accepted")
+    _pass(r)
+    _accept(r)
     assert h.task(r, "S1-T1")["state"] == "done"
     h.ledger(r, "review", "S1-T1", "--result", "changes", "--findings", "1")
     assert h.task(r, "S1-T1")["state"] == "verified"
@@ -228,7 +298,7 @@ def test_review_changes_on_done_task_returns_to_verified():
 
 def test_trivial_task_new_commit_needs_new_verify():
     r = _implemented("led_trivial_stale", risk="trivial")
-    h.ledger(r, "verify", "S1-T1", "--result", "pass", "--evidence", "e")
+    _pass(r)
     assert h.task(r, "S1-T1")["state"] == "done"
     h.commit(r, "b.py", "b = 1\n", "more", "Task: S1-T1")
     h.ledger(r, "commit-hook")
@@ -239,8 +309,8 @@ def test_status_prints_done_n_of_m():
     r = _implemented("led_status")
     out = h.ledger(r, "status").out
     assert re.search(r"done 0 of 2", out), out
-    h.ledger(r, "verify", "S1-T1", "--result", "pass", "--evidence", "e")
-    h.ledger(r, "review", "S1-T1", "--result", "accepted")
+    _pass(r)
+    _accept(r)
     out = h.ledger(r, "status").out
     assert re.search(r"done 1 of 2", out), out
     assert "S1-T1" in out and "S1-T2" in out
@@ -300,80 +370,95 @@ def test_writer_waits_for_held_lock_file():
 
 def test_approve_binds_head_and_goes_stale_after_new_commit():
     r = h.mk_repo("led_approve")
+    _with_origin(r)
     head = h.head(r)
     nap = h.ledger(r, "check-approval")
     assert nap.rc != 0 and "approved: none" in nap.err, nap.all
-    assert h.ledger(r, "approve").rc != 0, "approve without --evidence must be refused"
-    assert h.ledger(r, "approve", "--evidence", "gpt-pm reply 17").rc == 0
+    bare = h.ledger(r, "approve", "--target", "main", "--evidence", "typed text", env=_pm_env(r, head))
+    assert bare.rc != 0 and "--request-id" in bare.err, "approve without --request-id must be refused"
+    ledger_file = r / ".harness" / "ledger.json"
+    assert not ledger_file.exists() or h.load_ledger(r)["approval"] is None
+    res = _approve(r, "--evidence", "gpt-pm reply 17")
+    assert res.rc == 0, res.all
     ap = h.load_ledger(r)["approval"]
     assert ap["head"] == head and ap["evidence"] == "gpt-pm reply 17", ap
     ok = h.ledger(r, "check-approval")
     assert ok.rc == 0, ok.all
     h.commit(r, "more.py", "m = 1\n", "one more")
-    assert h.ledger(r, "check-approval").rc != 0, "approval must not carry over to a new code HEAD"
+    assert _uncovered(h.ledger(r, "check-approval")), "approval must not carry over to a new code HEAD"
 
 
 def test_approve_head_resolves_short_sha_and_rejects_unknown():
     r = h.mk_repo("led_approve_head")
     first = h.head(r)
     h.commit(r, "more.py", "m = 1\n", "second")
-    assert h.ledger(r, "approve", "--head", first[:8], "--evidence", "e").rc == 0
+    res = _approve(r, "--head", first[:8], "--evidence", "e", sha=first)
+    assert res.rc == 0, res.all
     assert h.load_ledger(r)["approval"]["head"] == first, "short sha must be stored as the full sha"
-    assert h.ledger(r, "approve", "--head", "deadbeefdeadbeef", "--evidence", "e").rc != 0
+    unknown = _approve(r, "--head", "deadbeefdeadbeef", "--evidence", "e", sha=first)
+    assert unknown.rc != 0 and "rev-parse" in unknown.all, unknown.all
     assert h.load_ledger(r)["approval"]["head"] == first, "failed approve must not change the approval"
 
 
 def test_check_approval_stdin_ancestor_descendant_and_docs_only():
     r = h.mk_repo("led_stdin")
+    _with_origin(r)
     c1 = h.head(r)
     c2 = h.commit(r, "a.py", "a = 1\n", "c2")
-    assert h.ledger(r, "approve", "--evidence", "e").rc == 0  # approved = c2
+    res = _approve(r, "--evidence", "e")  # approved = c2
+    assert res.rc == 0, res.all
     c3_doc = h.commit(r, "NOTES.md", "n\n", "docs only")
     c4_code = h.commit(r, "b.py", "b = 1\n", "code")
     assert _pushcheck(r, c2).rc == 0, "the approved sha itself"
     assert _pushcheck(r, c1).rc == 0, "ancestor of the approved sha"
     assert _pushcheck(r, c3_doc).rc == 0, "docs-only descendant"
     blocked = _pushcheck(r, c4_code)
-    assert blocked.rc != 0 and "push blocked" in blocked.err, blocked.all
-    assert _pushcheck(r, c2, c4_code).rc != 0, "one bad ref among good ones must block"
+    assert blocked.rc != 0 and "push blocked" in blocked.err and _uncovered(blocked), blocked.all
+    assert _uncovered(_pushcheck(r, c2, c4_code)), "one bad ref among good ones must block"
     assert _pushcheck(r, c1, c2, c3_doc).rc == 0
-    assert h.ledger(r, "check-approval").rc != 0, "no stdin checks HEAD (c4_code is not covered)"
+    assert _uncovered(h.ledger(r, "check-approval")), "no stdin checks HEAD (c4_code is not covered)"
 
 
 def test_check_approval_agent_rule_files_and_mixed_diffs_are_not_docs():
     r = h.mk_repo("led_stdin_agents")
-    assert h.ledger(r, "approve", "--evidence", "e").rc == 0
+    _with_origin(r)
+    res = _approve(r, "--evidence", "e")
+    assert res.rc == 0, res.all
     ok = h.commit(r, "notes/readme.md", "x\n", "plain md")
     assert _pushcheck(r, ok).rc == 0
     bad = h.commit(r, "harness/agents/new.md", "---\nname: x\n---\n", "agent file")
-    assert _pushcheck(r, bad).rc != 0, "harness/agents/*.md changes behavior, it is not documentation"
+    assert _uncovered(_pushcheck(r, bad)), "harness/agents/*.md changes behavior, it is not documentation"
     for d in ("skills", "commands", "rules"):
         sha = h.commit(r, f"harness/{d}/x.md", "x\n", f"{d} file")
-        assert _pushcheck(r, sha).rc != 0, d
+        assert _uncovered(_pushcheck(r, sha)), d
     h.commit(r, "c.md", "c\n", "md")
     h.commit(r, "d.py", "d = 1\n", "code")
-    assert _pushcheck(r, h.head(r)).rc != 0
+    assert _uncovered(_pushcheck(r, h.head(r)))
 
 
 def test_check_approval_checks_every_commit_not_the_net_diff():
     r = h.mk_repo("led_stdin_revert")
+    _with_origin(r)
     a = h.head(r)
-    assert h.ledger(r, "approve", "--evidence", "e").rc == 0
+    res = _approve(r, "--evidence", "e")
+    assert res.rc == 0, res.all
     b = h.commit(r, "src/payment.py", "pay = 1\n", "B: code change")
-    assert _pushcheck(r, b).rc != 0
+    assert _uncovered(_pushcheck(r, b))
     assert h.git(r, "revert", "--no-edit", b).rc == 0  # C reverts B: net code diff is empty
     c = h.head(r)
     assert h.git(r, "diff", "--name-only", f"{a}..{c}").out.strip() == "", "precondition: net diff of A..C is empty"
-    assert _pushcheck(r, c).rc != 0, "C still carries B's code change in its history"
+    assert _uncovered(_pushcheck(r, c)), "C still carries B's code change in its history"
     d = h.commit(r, "README.md", "docs\n", "D: docs")
     assert h.git(r, "diff", "--name-only", f"{a}..{d}").out.split() == ["README.md"], "precondition: net diff is docs only"
     blocked = _pushcheck(r, d)
-    assert blocked.rc == 1 and "push blocked" in blocked.err, blocked.all
+    assert blocked.rc == 1 and "push blocked" in blocked.err and _uncovered(blocked), blocked.all
 
 
 def test_check_approval_pure_docs_chain_descendant_still_passes():
     r = h.mk_repo("led_stdin_docschain")
-    assert h.ledger(r, "approve", "--evidence", "e").rc == 0
+    _with_origin(r)
+    res = _approve(r, "--evidence", "e")
+    assert res.rc == 0, res.all
     h.commit(r, "README.md", "one\n", "doc 1")
     d2 = h.commit(r, "docs/guide.md", "two\n", "doc 2")
     h.commit(r, "NOTES.md", "three\n", "doc 3")
@@ -383,13 +468,15 @@ def test_check_approval_pure_docs_chain_descendant_still_passes():
 
 def test_check_approval_unrelated_branch_is_blocked():
     r = h.mk_repo("led_stdin_side")
+    _with_origin(r)
     c1 = h.head(r)
     h.commit(r, "a.py", "a = 1\n", "c2")
-    assert h.ledger(r, "approve", "--evidence", "e").rc == 0
+    res = _approve(r, "--evidence", "e")
+    assert res.rc == 0, res.all
     assert h.git(r, "checkout", "-q", "-b", "side", c1).rc == 0
     side = h.commit(r, "s.md", "s\n", "side doc commit")
     h.git(r, "checkout", "-q", "main")
-    assert _pushcheck(r, side).rc != 0, "neither ancestor nor descendant of the approved sha"
+    assert _uncovered(_pushcheck(r, side)), "neither ancestor nor descendant of the approved sha"
 
 
 def test_check_approval_branch_delete_only_push_is_not_blocked():

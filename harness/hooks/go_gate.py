@@ -1905,7 +1905,8 @@ def main():
 
     # An explicit current-turn edit request is the operator's authorization for ordinary code changes.
     # The destructive-command and GPT-PM receipt hooks remain separate and still evaluate the call.
-    if tool_name not in ("Bash", "PowerShell") and agentio.operator_directly_requests_edit(data):
+    # Only the ordinary file-edit tools; shell, MCP and every other mutating tool still need GO.
+    if tool_name in ("Edit", "Write", "MultiEdit", "NotebookEdit") and agentio.operator_directly_requests_edit(data):
         allow()
         return
 

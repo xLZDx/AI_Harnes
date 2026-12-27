@@ -1,0 +1,10 @@
+---
+name: ds-tdd
+description: Specify a regression case before fixing behavior. Use only when the operator explicitly invokes ds-tdd.
+---
+
+# Specify a regression case before fixing behavior
+
+The project and Harness rules control tool use, review, and delivery.
+
+Derive the expected result from the accepted contract. Use `functional-testing` and the permitted tester and test schedule. Preserve existing tests and verify that the named case discriminates the old and new behavior when execution is permitted.

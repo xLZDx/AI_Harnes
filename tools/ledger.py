@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import math
 import os
@@ -22,7 +23,7 @@ from pathlib import Path
 
 STATES = ["todo", "in_progress", "implemented", "not_run", "verified", "done", "failed"]
 RISKS = ["trivial", "local", "multi-module", "risky"]
-TASK_LINE = re.compile(r"^Task:\s*(\S+)\s*$", re.M)
+TASK_LINE = re.compile(r"^Tasks?:\s*([A-Za-z0-9_.-]+(?:\s*,\s*[A-Za-z0-9_.-]+)*)\s*$", re.M)
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -198,6 +199,9 @@ DOC_EXTS = {".md", ".rst", ".txt"}
 DEPENDENCY_NAMES = re.compile(r"^(requirements|constraints|dev-requirements|pipfile|cmakelists)[\w.-]*$", re.I)
 REPORT_RE = re.compile(r"^(reports/[^/]+\.html|\.harness/report\.html)$", re.I)
 LEDGER_FILE = ".harness/ledger.json"
+# the report and its browsable document copies (report.py): generated, never product code for delivery
+GENERATED_REPORT_RE = re.compile(r"^reports/[^/]+\.html(\.docs/.+\.html)?$", re.I)
+FINGERPRINT_VERSION = 5  # must equal agent_visibility.FINGERPRINT_VERSION
 AGENT_CONFIG_RE = re.compile(r"(^|/)\.(claude|codex|agents)/|(^|/)harness/(agents|skills|commands|rules)/"
                              r"|(^|/)(agents|skills|commands|rules|prompts)/"  # B31 + S18 review: plugin layouts at any depth
                              r"|(^|/)(AGENTS|CLAUDE|SKILL)\.md$", re.I)  # agent instruction files change agent behaviour
@@ -218,21 +222,9 @@ def _route_rules():
 
 
 def safe_non_code_path(f: str) -> bool:
-    """A file that can never change product behaviour: a prose document (.md/.rst, or .txt that is not a dependency
-    list) under the route.py doc rules, the generated status report, or test code in a test location. Anything else,
-    e.g. docs/build.py, requirements.txt, api.spec.json, counts as code (B16 review: path rules alone were too broad)."""
+    """Delegate to the single shared route.safe_non_code_path classifier."""
     route, rules = _route_rules()
-    f = f.replace("\\", "/")
-    name = f.rsplit("/", 1)[-1]
-    ext = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
-    if REPORT_RE.match(f) or f == LEDGER_FILE:  # B30: the ledger itself is state, not product code
-        return True
-    if AGENT_CONFIG_RE.search(f):  # agent, command and skill definitions change agent behaviour
-        return False
-    if ext in DOC_EXTS and route.is_doc(rules, f) and not DEPENDENCY_NAMES.match(name):
-        return True
-    in_test_dir = f.lower().startswith(("tests/", "test/")) or "/tests/" in f.lower() or "/test/" in f.lower()
-    return ext in TEST_CODE_EXTS and in_test_dir
+    return route.safe_non_code_path(f, rules)
 
 
 _CLASSIFIED: dict[str, bool] = {}
@@ -291,10 +283,71 @@ def recompute(t: dict) -> None:
 def c_sprint_add(a, d):
     if any(s["id"] == a.id for s in d["sprints"]):
         sys.exit(f"ledger: sprint {a.id} exists")
+    try:
+        base_sha = head()
+    except GitError as exc:
+        sym = subprocess.run(["git", "-C", str(main_root()), "symbolic-ref", "--quiet", "HEAD"],
+                             capture_output=True, text=True, timeout=5)
+        rev = subprocess.run(["git", "-C", str(main_root()), "rev-parse", "--verify", "HEAD"],
+                             capture_output=True, text=True, timeout=5)
+        if sym.returncode == 0 and rev.returncode != 0 and "needed a single revision" in (rev.stderr or "").lower():
+            base_sha = ""
+        else:
+            raise exc
     d["sprints"].append({"id": a.id, "title": a.title, "branch": a.branch or f"sprint/{a.id.lower()}",
-                         "state": "open", "opened": now(), "tasks": []})
+                         "base": base_sha, "state": "open", "opened": now(), "tasks": []})
     event(d, "sprint-add", sprint=a.id)
     print(f"sprint {a.id} added")
+
+
+def c_sprint_set(a, d):
+    """Correct the branch or widen the baseline of an open sprint. The baseline only moves back, to a commit that is
+    already published on origin's main or master, so older unpublished commits can be linked and must be reviewed."""
+    s = next((s for s in d["sprints"] if s["id"] == a.id), None)
+    if not s:
+        sys.exit(f"ledger: sprint {a.id} not found")
+    if s.get("state") == "closed":
+        sys.exit(f"ledger: sprint {a.id} is closed")
+    if not a.branch and not a.base:
+        sys.exit("ledger: sprint-set needs --branch or --base")
+    if len((a.reason or "").strip()) < 10:
+        sys.exit("ledger: --reason must state why (at least 10 characters)")
+    before = {"branch": s.get("branch"), "base": s.get("base")}
+    if a.branch:
+        if a.branch.lower() in {"main", "master"}:
+            sys.exit("ledger: a sprint branch cannot be main or master")
+        # An exact name from git's own list: no main~0, and no other letter case, which Windows would resolve too.
+        if a.branch not in git("for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads").splitlines():
+            sys.exit(f"ledger: local branch {a.branch} does not exist")
+        taken = [o["id"] for o in d["sprints"] if o is not s and o.get("state") != "closed" and o.get("branch") == a.branch]
+        if taken:
+            sys.exit(f"ledger: branch {a.branch} already belongs to open sprint {taken[0]}")
+        s["branch"] = a.branch
+    if a.base:
+        base = resolve(a.base)
+        if not s.get("base") or base == s["base"] or not is_ancestor(base, s["base"]):
+            sys.exit(f"ledger: the new baseline {base[:12]} must be an ancestor of the recorded one")
+        if not is_published(base):
+            sys.exit(f"ledger: the new baseline {base[:12]} is not published on origin's main or master")
+        s.setdefault("widened_from", s["base"])  # link-commit accepts older unpublished commits up to here
+        s["base"] = base
+    if s.get("base") and not is_ancestor(s["base"], resolve(f"refs/heads/{s['branch']}")):
+        sys.exit(f"ledger: branch {s['branch']} does not contain the sprint baseline {s['base'][:12]}")
+    s.pop("regression", None)  # the sprint's scope changed: an earlier regression or approval does not describe it
+    if (d.get("approval") or {}).get("sprint") == s["id"]:
+        d["approval"] = None
+    event(d, "sprint-set", sprint=s["id"], before=before, after={"branch": s["branch"], "base": s.get("base")},
+          reason=a.reason.strip())
+    print(f"sprint {s['id']} branch={s['branch']} base={(s.get('base') or '')[:12]}")
+
+
+def is_published(sha: str) -> bool:
+    """True when sha is reachable from origin's main or master as last fetched. Raises when neither ref can be read, so
+    an unknown state is never taken for "not published"."""
+    tips = git("for-each-ref", "--format=%(objectname)", "refs/remotes/origin/main", "refs/remotes/origin/master").split()
+    if not tips:
+        raise GitError("origin's main or master is not available locally; fetch first")
+    return any(is_ancestor(sha, tip) for tip in tips)
 
 
 def c_task_add(a, d):
@@ -377,36 +430,147 @@ def c_block(a, d):
     print(f"{a.id} blocked ({a.klass})")
 
 
+def _extract_task_ids(msg: str) -> list[str]:
+    ids: list[str] = []
+    for m in TASK_LINE.finditer(msg):
+        for raw in m.group(1).split(","):
+            tid = raw.strip()
+            if tid and tid not in ids:
+                ids.append(tid)
+    return ids
+
+
 def c_commit_hook(a, d):
     sha = head()
     msg = git("log", "-1", "--format=%B")
-    m = TASK_LINE.search(msg)
-    if not m:
+    tids = _extract_task_ids(msg)
+    if not tids:
         return
-    tid = m.group(1)
-    if tid in HOUSEKEEPING_TASKS:  # harness maintenance commits (the retired ci_triggers_off tool used CI-OFF) are not project tasks
-        event(d, "housekeeping-commit", task=tid, sha=sha)
-        return
-    if not any(t["id"] == tid for s in d["sprints"] for t in s["tasks"]):
-        hook_error(d, f"commit {sha[:12]} names unknown task {tid}")
-        return
-    s, t = find_task(d, tid)
+    for tid in tids:
+        if tid in HOUSEKEEPING_TASKS:  # harness maintenance commits (the retired ci_triggers_off tool used CI-OFF) are not project tasks
+            event(d, "housekeeping-commit", task=tid, sha=sha)
+            continue
+        if not any(t["id"] == tid for s in d["sprints"] for t in s["tasks"]):
+            hook_error(d, f"commit {sha[:12]} names unknown task {tid}")
+            continue
+        s, t = find_task(d, tid)
+        if s.get("state") == "closed":
+            # B16: a closed sprint is history. A late commit naming one of its tasks (a log or record) is noted, but the
+            # task state, its commit list and the sprint stay as they were closed.
+            if sha not in t.setdefault("after_close_commits", []):
+                t["after_close_commits"].append(sha)
+            code = not _docs_or_tests_only(sha)
+            event(d, "commit-after-close", task=tid, sha=sha, sprint=s.get("id"), code=code)
+            print(f"ledger: WARNING {tid} belongs to closed sprint {s.get('id')}; {sha[:7]} noted, task state unchanged "
+                  f"({t['state']}). Name a task of the open sprint for new work."
+                  + (" This commit CHANGES PRODUCT CODE that no test or review of that sprint covered." if code else ""))
+            continue
+        owner = next((o["id"] for o in d["sprints"] if o is not s and any(sha in x.get("commits", []) for x in o["tasks"])), None)
+        if owner:  # same ownership rule as link-commit (B115 F08)
+            hook_error(d, f"commit {sha[:12]} already belongs to sprint {owner}; not recorded for {tid}")
+            continue
+        if sha not in t["commits"]:
+            t["commits"].append(sha)
+        recompute(t)  # a new product-code commit makes earlier verify/review stale; docs/tests-only ones do not
+        event(d, "commit", task=tid, sha=sha)
+        print(f"ledger: {tid} <- {sha[:7]} ({t['state']})")
+
+
+def _commit_product_diff_hash(base_sha: str, target_sha: str) -> str:
+    """sha256 of the path, mode and git blob id of every non-doc/non-test entry changed between base_sha and target_sha.
+    agent_visibility._product_diff_snapshot builds the same digest from the working tree (FINGERPRINT_VERSION)."""
+    if not base_sha or not target_sha:
+        return ""
+    try:  # bytes, not git(): a path that is not UTF-8 must keep its exact bytes in the digest
+        r = subprocess.run(["git", "diff-tree", "--no-commit-id", "-r", "--raw", "--no-abbrev", "--no-renames", "-z",
+                            base_sha, target_sha], capture_output=True)
+    except OSError:
+        return ""
+    if r.returncode != 0:
+        return ""
+    tokens = r.stdout.decode("utf-8", errors="surrogateescape").split("\0")
+    entries: dict[str, tuple[str, str]] = {}
+    for meta, rel in zip(tokens[0::2], tokens[1::2]):
+        parts = meta.split()
+        if len(parts) < 4 or not rel or safe_non_code_path(rel):
+            continue
+        entries[rel] = (parts[1], parts[3])
+    h = hashlib.sha256()
+    for rel in sorted(entries):
+        mode, oid = entries[rel]
+        h.update(rel.encode("utf-8", errors="surrogateescape") + b"\0")
+        h.update(b"<deleted-or-nonfile>" if mode == "000000" else f"{mode}:{oid}".encode("ascii"))
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def _is_doc_or_test_path(path: str) -> bool:
+    n = path.replace("\\", "/").lstrip("./")
+    nl = n.lower()
+    name = nl.rsplit("/", 1)[-1]
+    if re.search(r"(^|/)(harness|\.claude|\.agents|\.codex)/(agents|skills|commands|rules)/", nl) or name in ("claude.md", "agents.md", "gemini.md"):
+        return False
+    is_doc = (nl.startswith(("docs/", "reports/", ".harness/")) or nl.endswith((".md", ".rst"))
+              or (nl.endswith(".txt") and name.startswith(("readme", "changelog", "license", "notes"))))
+    is_test = ("/tests/" in f"/{nl}" or "/test/" in f"/{nl}"
+               or name.startswith("test_") or "_test." in name or ".test." in name or ".spec." in name)
+    return is_doc or is_test
+
+
+def _sort_commits_chronological(commits: list[str]) -> list[str]:
+    """Order commits from oldest to newest using git rev-list on HEAD; fail if ordering cannot be established."""
+    if len(commits) <= 1:
+        return commits
+    order = git("rev-list", "--reverse", "HEAD").splitlines()
+    rank = {sha: i for i, sha in enumerate(order)}
+    missing = [c for c in commits if c not in rank]
+    if missing:
+        raise GitError(f"commit(s) not reachable on HEAD for chronological ordering: {', '.join(c[:12] for c in missing)}")
+    return sorted(commits, key=lambda c: rank[c])
+
+
+def c_link_commit(a, d):
+    """Attach an existing git commit to an open-sprint task (e.g. a multi-task sprint commit)."""
+    s, t = find_task(d, a.id)
     if s.get("state") == "closed":
-        # B16: a closed sprint is history. A late commit naming one of its tasks (a log or record) is noted, but the
-        # task state, its commit list and the sprint stay as they were closed.
-        if sha not in t.setdefault("after_close_commits", []):
-            t["after_close_commits"].append(sha)
-        code = not _docs_or_tests_only(sha)
-        event(d, "commit-after-close", task=tid, sha=sha, sprint=s.get("id"), code=code)
-        print(f"ledger: WARNING {tid} belongs to closed sprint {s.get('id')}; {sha[:7]} noted, task state unchanged "
-              f"({t['state']}). Name a task of the open sprint for new work."
-              + (" This commit CHANGES PRODUCT CODE that no test or review of that sprint covered." if code else ""))
-        return
+        sys.exit(f"ledger: cannot link a commit to closed sprint {s['id']}")
+    try:
+        sha = resolve(a.head) if a.head else head()
+        cur_head = head()
+    except GitError as e:
+        sys.exit(f"ledger: invalid commit: {e}")
+    if not is_ancestor(sha, cur_head):
+        sys.exit(f"ledger: commit {sha[:12]} is not an ancestor of HEAD {cur_head[:12]}")
+    if s.get("base") and (sha == s["base"] or not is_ancestor(s["base"], sha)):
+        sys.exit(f"ledger: commit {sha[:12]} is not after sprint {s['id']} baseline {s['base'][:12]}")
+    ap_rec = d.get("approval") or {}
+    last_closed_ap = ap_rec.get("head") if ap_rec.get("sprint") != s.get("id") else None
+    if last_closed_ap and is_ancestor(sha, last_closed_ap):
+        # A widened baseline (sprint-set) records commits up to the old one that an approval of no sprint once covered
+        # but that were never published. Nothing else is exempt.
+        backfill = (s.get("widened_from") and not ap_rec.get("sprint") and is_ancestor(sha, s["widened_from"])
+                    and not is_published(sha))
+    else:
+        backfill = True
+    if not backfill:
+        sys.exit(f"ledger: commit {sha[:12]} predates or equals prior approved head {last_closed_ap[:12]}")
+    for other_s in d.get("sprints", []):
+        if other_s.get("id") != s.get("id") and any(sha in ot.get("commits", []) for ot in other_s.get("tasks", [])):
+            sys.exit(f"ledger: commit {sha[:12]} already belongs to sprint {other_s['id']}")
+        if other_s.get("state") == "closed":
+            closed_ap = other_s.get("closed_approval_head")
+            if closed_ap and is_ancestor(sha, closed_ap):
+                sys.exit(f"ledger: commit {sha[:12]} predates closed sprint {other_s['id']} approval {closed_ap[:12]}")
+            for ot in other_s.get("tasks", []):
+                for osha in ot.get("commits", []):
+                    if sha != osha and is_ancestor(sha, osha):
+                        sys.exit(f"ledger: commit {sha[:12]} predates closed sprint {other_s['id']} ({osha[:12]})")
     if sha not in t["commits"]:
         t["commits"].append(sha)
-    recompute(t)  # a new product-code commit makes earlier verify/review stale; docs/tests-only ones do not
-    event(d, "commit", task=tid, sha=sha)
-    print(f"ledger: {tid} <- {sha[:7]} ({t['state']})")
+        t["commits"] = _sort_commits_chronological(t["commits"])
+    recompute(t)
+    event(d, "commit-link", task=a.id, sha=sha)
+    print(f"ledger: {a.id} <- {sha[:7]} ({t['state']})")
 
 
 TEST_ROLES = {"functional-test-reviewer", "tdd-guide", "e2e-runner"}
@@ -549,7 +713,8 @@ def is_test_path(f: str) -> bool:
             or ".test." in name or ".spec." in name)
 
 
-def require_agent_run(role: str, task_commit: str, what: str) -> None:
+def require_agent_run(role: str, task_commit: str, what: str, min_start: float | None = None,
+                      field: str = "start") -> float:
     """A pass/accepted result needs a finished run of that agent role that started after the task's last commit, as
     recorded by the agent_visibility hook. 2026-11-12 incident: a runaway helper session wrote 'verify pass' and
     'review accepted' for every S14 task with no test or review agent ever run, then closed the sprint."""
@@ -557,7 +722,9 @@ def require_agent_run(role: str, task_commit: str, what: str) -> None:
         # docs-only and tests-only commits do not make a run stale (logs, backlog, the test agent's own tests are
         # committed after its run); a commit that touches product code does. Same strict rule as recompute (B16).
         cur = task_commit
+        same_product = []  # task_commit back to cur: every commit after cur is docs-only or tests-only
         while True:
+            same_product.append(cur)
             if not _docs_or_tests_only(cur):
                 break
             prev = [c for c in git("rev-list", "--parents", "-n", "1", cur).split()[1:2]]
@@ -577,34 +744,125 @@ def require_agent_run(role: str, task_commit: str, what: str) -> None:
         try:
             if not isinstance(e, dict):
                 continue
+            tuid = str(e.get("tool_use_id") or "")
+            if (e.get("confirmed") is False
+                    or e.get("status") not in (None, "completed")
+                    or e.get("product_changed_during_run") is True
+                    or (tuid.startswith("ag-") and e.get("confirmed") is not True)):
+                continue
             start, stop = e.get("start"), e.get("stop")
-            if (isinstance(start, (int, float)) and not isinstance(start, bool)
+            if not (isinstance(start, (int, float)) and not isinstance(start, bool)
                     and isinstance(stop, (int, float)) and not isinstance(stop, bool)
                     and math.isfinite(start) and math.isfinite(stop)
                     and stop >= start and str(e.get("type", "")).lower() == role.lower()
-                    and start >= since - 5
-                    and os.path.normcase(str(e.get("project") or "")) == here):  # a run in another project does not count
-                runs.append(e)
+                    and os.path.normcase(str(e.get("project") or "")) == here):
+                continue
+            if min_start is not None and start <= min_start:
+                continue
+            head_at_stop = str(e.get("head_at_stop") or "")
+            prod_hash = str(e.get("product_diff_hash") or "")
+            if e.get("snapshot_ok") is not True or e.get("snapshot_version") != FINGERPRINT_VERSION or not head_at_stop or not prod_hash:
+                continue
+            if start >= since - 5:
+                # a run on a later docs-only or tests-only commit of the walk tested the product code of cur (B117)
+                if head_at_stop in same_product and prod_hash == _commit_product_diff_hash(cur, cur):
+                    runs.append(e)
+                    continue
+            # Pre-commit test run bound to the exact product-code diff committed in `cur`. An empty diff from an older
+            # commit binds nothing: any earlier clean run would match after a change and its revert (B114).
+            if is_ancestor(head_at_stop, cur):
+                expected = _commit_product_diff_hash(head_at_stop, cur)
+                if prod_hash == expected and (head_at_stop == cur or expected != _commit_product_diff_hash(cur, cur)):
+                    runs.append(e)
         except (OverflowError, TypeError, ValueError):
             continue
     if not runs:
-        sys.exit(f"ledger: no finished {role} agent run after commit {task_commit[:12]} is recorded; {what} needs one "
-                 "(the agent_visibility hook records START/STOP). Run that agent, then record the result.")
+        sys.exit(f"ledger: no confirmed finished {role} agent run bound to {task_commit[:12]} is recorded; {what} needs one "
+                 "(Claude Code or Codex lifecycle hooks record confirmed START/STOP; Antigravity/Cline runs are unconfirmed). "
+                 "Run that agent in a supported client, then record the result.")
+    return max(float(r[field]) for r in runs)
+
+
+def _verify_end(t: dict) -> float:
+    """When the task's recorded test run finished; a sprint regression must start after it, so an overlapping run does
+    not count. A record without that time proves no order: no regression is later than it, verify the task again."""
+    stop = (t.get("verify") or {}).get("run_stop")
+    return float(stop) if stop else math.inf
 
 
 def c_verify(a, d):
-    _, t = find_task(d, a.id)
+    s, t = find_task(d, a.id)
     if not t["commits"]:
         sys.exit(f"ledger: {a.id} has no commit yet; verify needs code (commit with 'Task: {a.id}')")
+    roles = [r.strip() for r in (a.by or "").split(",") if r.strip()]
     if a.result == "pass":
-        if (a.by or "").lower() not in TEST_ROLES:
-            sys.exit(f"ledger: verify pass needs --by <test agent role>: one of {', '.join(sorted(TEST_ROLES))}")
-        require_agent_run(a.by, t["commits"][-1], "a verify pass")
+        if not roles or any(r.lower() not in TEST_ROLES for r in roles):
+            sys.exit(f"ledger: verify pass needs --by <test agent role(s)>: {', '.join(sorted(TEST_ROLES))}")
+        if not any(r.lower() in ("functional-test-reviewer", "tdd-guide") for r in roles):
+            sys.exit("ledger: verify pass requires functional-test-reviewer or tdd-guide in --by")
+        if t.get("journey") and getattr(a, "e2e_na", False):
+            sys.exit("ledger: --e2e-na cannot override a task marked journey=True")
+        if t.get("journey") and not any(r.lower() == "e2e-runner" for r in roles):
+            sys.exit("ledger: journey task requires e2e-runner in --by")
+        run_starts = [require_agent_run(r, t["commits"][-1], f"a verify pass ({r})") for r in roles]
+        run_stops = [require_agent_run(r, t["commits"][-1], f"a verify pass ({r})", field="stop") for r in roles]
+    else:
+        run_starts, run_stops = [], []
+    categories = {
+        "functional": any(r.lower() in ("functional-test-reviewer", "tdd-guide") for r in roles),
+        "e2e": "applicable" if any(r.lower() == "e2e-runner" for r in roles) else ("not-applicable" if getattr(a, "e2e_na", False) or not t.get("journey") else "missing"),
+    }
     t["verify"] = {"result": a.result, "evidence": a.evidence, "at": now(), "task_commit": t["commits"][-1],
-                   "by": a.by or None}
+                   "by": ", ".join(roles) if roles else None, "categories": categories,
+                   "run_start": max(run_starts) if run_starts else None,
+                   "run_stop": max(run_stops) if run_stops else None}
     recompute(t)
+    s.pop("regression", None)  # it was run before this verify, so it and an approval based on it no longer count
+    if (d.get("approval") or {}).get("sprint") == s["id"]:
+        d["approval"] = None
     event(d, "verify", task=a.id, result=a.result)
     print(f"{a.id} verify={a.result} state={t['state']}")
+
+
+def c_sprint_regression(a, d):
+    """Record the separate full-sprint regression test pass on outgoing HEAD before sprint approval."""
+    s = next((item for item in d["sprints"] if item["id"] == a.id), None)
+    if not s:
+        sys.exit(f"ledger: sprint {a.id} not found")
+    h = resolve(a.head) if a.head else head()
+    roles = [r.strip() for r in (a.by or "").split(",") if r.strip()]
+    if not roles or any(r.lower() not in TEST_ROLES for r in roles):
+        sys.exit(f"ledger: sprint-regression needs --by <test agent role(s)>: {', '.join(sorted(TEST_ROLES))}")
+    if not any(r.lower() == "functional-test-reviewer" for r in roles):
+        sys.exit("ledger: sprint-regression requires functional-test-reviewer in --by")
+    if any(task.get("journey") for task in s.get("tasks", []) if not task.get("blocked")) and not any(r.lower() == "e2e-runner" for r in roles):
+        sys.exit("ledger: sprint with non-blocked journey tasks requires e2e-runner in --by for sprint-regression")
+    last_task_run = max(
+        (_verify_end(t) for t in s.get("tasks", []) if not t.get("blocked")),
+        default=0.0,
+    )
+    not_verified = unverified_tasks(s)
+    if not_verified:
+        sys.exit(f"ledger: sprint-regression requires all non-blocked tasks verified pass first (pending: {', '.join(not_verified)}){STALE_HINT}")
+    if last_task_run == math.inf:
+        sys.exit("ledger: a task verify has no recorded end time (older record); record the verify again before the sprint regression")
+    run_starts_by_role = {
+        r: require_agent_run(r, h, f"sprint {a.id} full regression ({r})", min_start=last_task_run or None)
+        for r in roles
+    }
+    declared = [x.strip() for x in (getattr(a, "covered_tasks", "") or "").split(",") if x.strip()]
+    expected = {t["id"] for t in s.get("tasks", []) if not t.get("blocked")}
+    if expected and not declared:
+        sys.exit("ledger: sprint-regression requires explicit --covered-tasks <comma-separated task IDs>")
+    if not expected.issubset(set(declared)):
+        missing = sorted(expected - set(declared))
+        sys.exit(f"ledger: sprint-regression --covered-tasks is missing non-blocked tasks: {', '.join(missing)}")
+    s["regression"] = {"head": h, "by": ", ".join(roles), "evidence": a.evidence, "at": now(),
+                       "run_starts": run_starts_by_role,
+                       "oldest_run_start": min(run_starts_by_role.values()),
+                       "declared_covered_tasks": declared}
+    event(d, "sprint-regression", sprint=a.id, head=h)
+    print(f"sprint {a.id} regression recorded for {h[:12]} by {', '.join(roles)}")
 
 
 def c_review(a, d):
@@ -652,7 +910,8 @@ def pm_bridge_messages() -> Path | None:
 
 
 def find_pm_review(request_id: str, h: str, project: str, scope: str | None = None,
-                   verdicts: tuple[str, ...] = ("APPROVE",), reject_scoped: bool = False
+                   verdicts: tuple[str, ...] = ("APPROVE",), reject_scoped: bool = False,
+                   delivery_scope: tuple[str, str, str] | None = None
                    ) -> tuple[str | None, str, str | None]:
     """Return (reply ID, error, verdict) for the latest correlated GPT-PM reply matching the requested scope and HEAD."""
     path = pm_bridge_messages()
@@ -699,8 +958,20 @@ def find_pm_review(request_id: str, h: str, project: str, scope: str | None = No
         scopes = [line.strip() for line in out_text.splitlines() if line.strip().startswith("HARNESS_REVIEW_SCOPE:")]
         if scopes != [f"HARNESS_REVIEW_SCOPE: {scope}"]:
             return None, f"request {request_id} must contain exactly HARNESS_REVIEW_SCOPE: {scope}", None
+        if scope.startswith("SUPERSEDE "):
+            _, old, replacement = scope.rsplit(" ", 2)
+            pairs = [line.strip() for line in lines if line.strip().startswith("SUPERSEDE:")]
+            if pairs != [f"SUPERSEDE: {old} → {replacement}"]:
+                return None, "supersession reply must confirm the exact old and replacement commits", None
     elif reject_scoped and any(line.strip().startswith("HARNESS_REVIEW_SCOPE:") for line in out_text.splitlines()):
         return None, f"request {request_id} is scoped and cannot be used for an unscoped approval", None
+    if delivery_scope:
+        target, base, remote = delivery_scope
+        marker = "HARNESS_DELIVERY_BASE:"
+        found = [line.strip() for line in out_text.splitlines() if line.strip().startswith(marker)]
+        expected = f"{marker} {target} {base} {remote}"
+        if found != [expected]:
+            return None, f"request {request_id} must contain exactly {expected}", None
     heads = HEAD_LINE.findall(text)  # the reply itself must name the HEAD; our own request text proves nothing
     if not heads or not all(h.startswith(x.lower()) for x in heads):
         return None, f"the {verdict} reply to {request_id} names HEAD {', '.join(heads) or '(none)'}, not {h[:12]}", None
@@ -718,14 +989,203 @@ def find_pm_approve(request_id: str, h: str, project: str) -> tuple[str | None, 
     return reply, why
 
 
-def sprint_receipt_error(sprint: dict, outgoing_head: str, project: str, sprint_request_id: str) -> str | None:
+def protected_delivery_base(target: str, tip: str, advertised: str | None = None) -> str:
+    """Resolve the protected baseline and reject a stale or non-fast-forward delivery."""
+    base = resolve(f"refs/remotes/origin/{target}")
+    if advertised is not None and advertised != base:
+        raise GitError(f"protected {target} changed; fetch before reviewing the outgoing range")
+    if not is_ancestor(base, tip):
+        raise GitError(f"outgoing HEAD is not a fast-forward of protected {target}")
+    return base
+
+
+def outgoing_commits(tip: str, base: str | None) -> set[str] | None:
+    return set(git("rev-list", f"{base}..{tip}").splitlines()) if base else None
+
+
+def origin_push_url() -> str:
+    """The one push URL of origin; several would let a delivery reach a remote that was never checked."""
+    urls = git("remote", "get-url", "--push", "--all", "origin").splitlines()
+    if len(urls) != 1:
+        raise GitError("origin must have exactly one push URL for protected delivery")
+    return urls[0]
+
+
+def delivery_remote_fingerprint(url: str | None = None) -> str:
+    configured = origin_push_url()
+    if not configured or (url is not None and url != configured):
+        raise GitError("delivery remote does not match the configured origin")
+    return hashlib.sha256(configured.encode("utf-8")).hexdigest()
+
+
+def origin_heads(*refs: str) -> dict[str, str]:
+    """What origin's push URL advertises for refs. Fails closed; the URL (it may hold a token) is never printed."""
+    url = origin_push_url()
+    try:
+        r = subprocess.run(["git", "ls-remote", "--", url, *refs], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=30, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise GitError(f"cannot look up protected branches on origin: {type(exc).__name__}") from None
+    if r.returncode != 0:
+        raise GitError(f"cannot look up protected branches on origin (git ls-remote exit {r.returncode})")
+    rows = (line.split("\t") for line in r.stdout.splitlines())
+    return {row[1]: row[0] for row in rows if len(row) == 2 and row[1] in refs}
+
+
+def has_protected_origin() -> bool:
+    if any(git("show-ref", "--verify", "--hash", f"refs/remotes/origin/{name}", check=False)
+           for name in ("main", "master")):
+        return True
+    if "origin" not in git("remote").splitlines():
+        return False
+    return bool(origin_heads("refs/heads/main", "refs/heads/master"))  # never fetched is not the same as absent
+
+
+def require_current_target(target: str, base: str) -> None:
+    """Fail closed unless origin itself still advertises the local origin/<target> baseline."""
+    ref = f"refs/heads/{target}"
+    if origin_heads(ref).get(ref) != base:
+        raise GitError(f"protected {target} changed on origin; fetch before reviewing the outgoing range")
+
+
+def commit_code_paths(sha: str) -> list[str]:
+    """Paths of commit sha that are not strictly non-code. A two-parent merge is compared with the automatic merge of
+    its parents, so only conflicted paths and hand-made changes count; joining histories cleanly adds nothing."""
+    parents = git("rev-list", "--parents", "-n", "1", sha).split()[1:]
+    listing = ("diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames")
+    files: list[str] = []
+    if len(parents) == 2:
+        r = subprocess.run(["git", "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", *parents],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if r.returncode not in (0, 1):
+            raise GitError(f"cannot recompute merge {sha[:12]}: {r.stderr.strip()}")
+        tree, *conflicted = r.stdout.split("\0")
+        files = conflicted + git(*listing, tree, sha).split("\0")
+    elif parents:  # an ordinary commit; an octopus merge is compared with its first parent
+        files = git(*listing, parents[0], sha).split("\0")
+    else:
+        files = git(*listing, "--root", sha).split("\0")
+    return sorted({f for f in files if f and not GENERATED_REPORT_RE.match(f) and not safe_non_code_path(f)})
+
+
+def unrecorded_code_commits(delta: set[str], candidates: list[dict]) -> list[str]:
+    """Outgoing commits that change code and that no task of a candidate sprint records. A delivery that belongs to no
+    sprint (an operator-directed fix) is covered by the unscoped full-HEAD approval, so nothing is listed for it."""
+    if not candidates:
+        return []
+    recorded = {sha for sprint in candidates for task in sprint["tasks"] for sha in task.get("commits", [])}
+    return [sha for sha in sorted(delta - recorded) if commit_code_paths(sha)]
+
+
+def unpublished_closed_sprints(data: dict, delta: set[str] | None) -> list[str]:
+    """Closed sprints that recorded an outgoing code commit. Closing a sprint does not end its delivery duties, so such
+    a commit is delivered only after `reopen`, with the sprint's own receipts, regression and approval."""
+    return [s["id"] for s in data["sprints"] if s.get("state") == "closed" and delta
+            and any(sha in delta and commit_code_paths(sha) for t in s["tasks"] for sha in t.get("commits", []))]
+
+
+CLOSED_HINT = "outgoing code of closed sprint(s) was never delivered; run `ledger.py reopen <id> --reason ...` and review it: "
+STALE_HINT = "; a pass recorded before the task's latest product code does not count, verify the task again"
+
+
+def unverified_tasks(sprint: dict) -> list[str]:
+    """Non-blocked tasks without a passing verify that still covers their code: a pass recorded before a later
+    product-code commit of the task is stale and does not count."""
+    pending = []
+    for t in sprint.get("tasks", []):
+        v = t.get("verify") or {}
+        if not t.get("blocked") and (v.get("result") != "pass" or not _evidence_fresh(t, v.get("task_commit"))):
+            pending.append(t["id"])
+    return pending
+
+
+def pushes_to_origin(remote: str | None, url: str | None) -> bool:
+    """True when Git's pre-push arguments name origin: by name, or by origin's one push URL. A push to a literal URL
+    hands the hook that URL as both arguments."""
+    if not remote or not url:
+        return False
+    if remote == "origin":
+        return True
+    return remote == url and git("remote", "get-url", "--push", "--all", "origin", check=False).splitlines() == [url]
+
+
+def c_delivery_scope(a, d):
+    base = protected_delivery_base(a.target, head())
+    print(f"HARNESS_DELIVERY_BASE: {a.target} {base} {delivery_remote_fingerprint()}")
+
+
+def check_supersession(task: dict, old: str, tip: str, project: str, base: str | None,
+                       record: dict) -> tuple[str | None, str]:
+    replacement = record.get("replacement", "")
+    target = record.get("target")
+    rid = record.get("request_id", "")
+    if (not base or target not in {"main", "master"} or record.get("base") != base
+            or record.get("head") != tip or record.get("remote") != delivery_remote_fingerprint()
+            or protected_delivery_base(target, tip) != base):
+        return None, "supersession is not bound to this protected delivery"
+    if (not task.get("commits") or old not in task["commits"][:-1]
+            or not isinstance(replacement, str) or not re.fullmatch(r"[0-9a-f]{40}", replacement)
+            or replacement not in task["commits"]
+            or not is_ancestor(replacement, base) or is_ancestor(old, tip)):
+        return None, "supersession requires an older recorded candidate and a protected replacement"
+    if not isinstance(rid, str) or not REQ_ID_RE.fullmatch(rid):
+        return None, "supersession has no valid request ID"
+    reply, why, _ = find_pm_review(rid, tip, project, f"SUPERSEDE {task['id']} {old} {replacement}",
+                                   delivery_scope=(target, base, record["remote"]))
+    return reply, why
+
+
+def c_record_supersession(a, d):
+    sprint, task = find_task(d, a.id)
+    if sprint.get("state") == "closed":
+        sys.exit(f"ledger: cannot supersede a commit in closed sprint {sprint['id']}")
+    tip = head()
+    old, replacement = resolve(a.old), resolve(a.replacement)
+    base = protected_delivery_base(a.target, tip)
+    record = {"replacement": replacement, "target": a.target, "base": base, "head": tip,
+              "remote": delivery_remote_fingerprint(), "request_id": a.request_id}
+    reply, why = check_supersession(task, old, tip, d.get("project") or main_root().name, base, record)
+    if not reply:
+        sys.exit(f"ledger: supersession refused: {why}")
+    records = task.setdefault("commit_supersessions", {}).setdefault(old, {})
+    if tip in records:
+        previous = records[tip]
+        if all(previous.get(key) == value for key, value in record.items()) and previous.get("reply_id") == reply:
+            print(f"{task['id']} supersession already recorded for {tip[:12]}")
+            return
+        sys.exit("ledger: a different supersession is already recorded for this HEAD")
+    records[tip] = {**record, "reply_id": reply, "at": now()}
+    event(d, "record-supersession", task=a.id, old=old, replacement=replacement, head=tip,
+          target=a.target, base=base, request_id=a.request_id, reply_id=reply)
+    print(f"{a.id} supersession recorded: {old[:12]} -> {replacement[:12]} at {tip[:12]}")
+
+
+def sprint_receipt_error(sprint: dict, outgoing_head: str, project: str, sprint_request_id: str,
+                         base: str | None = None, target: str | None = None) -> str | None:
     """Revalidate every commit review and ensure all sprint commits lead to outgoing_head."""
     used = set()
+    published = set(git("rev-list", base).splitlines()) if base else set()
     for task in sprint["tasks"]:
-        commits = task.get("commits", [])
+        recorded = task.get("commits", [])
+        commits = [sha for sha in recorded if sha not in published]
+        if recorded and recorded[-1] not in commits:
+            # Reachability establishes the delivery range, not the task's review status.
+            commits.append(recorded[-1])
         for sha in commits:
             if not is_ancestor(sha, outgoing_head):
-                return f"recorded commit {task['id']} {sha[:12]} is not an ancestor of outgoing HEAD {outgoing_head[:12]}"
+                record = task.get("commit_supersessions", {}).get(sha, {}).get(outgoing_head)
+                if not isinstance(record, dict):
+                    return f"recorded commit {task['id']} {sha[:12]} is not an ancestor of outgoing HEAD {outgoing_head[:12]}"
+                if record.get("target") != target:
+                    return f"supersession for {task['id']} {sha[:12]} is bound to a different destination"
+                reply, why = check_supersession(task, sha, outgoing_head, project, base, record)
+                if not reply or reply != record.get("reply_id"):
+                    return f"invalid supersession for {task['id']} {sha[:12]}: {why or 'reply changed'}"
+                rid = record["request_id"]
+                if rid in used or rid == sprint_request_id:
+                    return "commit, supersession and sprint approvals must use distinct request IDs"
+                used.add(rid)
+                continue
             receipt = task.get("commit_reviews", {}).get(sha)
             if not receipt:
                 return f"missing commit review receipt for {task['id']} {sha[:12]}"
@@ -736,16 +1196,23 @@ def sprint_receipt_error(sprint: dict, outgoing_head: str, project: str, sprint_
             reply, why, verdict = find_pm_review(rid, sha, project, f"COMMIT {task['id']}", ("APPROVE", "REVISE"))
             if not reply or reply != receipt.get("reply_id") or verdict != receipt.get("verdict"):
                 return f"invalid commit review receipt for {task['id']} {sha[:12]}: {why or 'reply/verdict changed'}"
-            if sha == commits[-1] and verdict != "APPROVE":
+            if sha == task.get("commits", [])[-1] and verdict != "APPROVE":
                 return f"latest commit of {task['id']} is still marked {verdict}; review the correction before sprint approval"
     return None
 
 
-def sprint_candidates(data: dict, outgoing_head: str, refs: set[str]) -> list[dict]:
+def sprint_candidates(data: dict, outgoing_head: str, refs: set[str], delta: set[str] | None = None,
+                      sprint_branch: str | None = None) -> list[dict]:
     """Find active sprints named by refs or represented by commits reachable from outgoing_head."""
     candidates = []
     for sprint in data["sprints"]:
         if sprint.get("state") == "closed":
+            continue
+        if delta is not None:
+            if (sprint_branch and sprint.get("branch") == sprint_branch) or any(
+                delta.intersection(task.get("commits", [])) for task in sprint["tasks"]
+            ):
+                candidates.append(sprint)
             continue
         if sprint.get("branch") in refs:
             candidates.append(sprint)
@@ -755,13 +1222,29 @@ def sprint_candidates(data: dict, outgoing_head: str, refs: set[str]) -> list[di
     return candidates
 
 
-def unaccounted_protected_sprints(data: dict, refs: set[str], candidates: list[dict]) -> list[str]:
+def predates_sprint(tip: str | None, sprint: dict) -> bool:
+    """True when the outgoing head is already in the sprint's baseline. No base or a failed lookup keeps blocking."""
+    if not tip or not sprint.get("base"):
+        return False
+    try:
+        return is_ancestor(tip, sprint["base"])
+    except GitError:
+        return False
+
+
+def unaccounted_protected_sprints(data: dict, refs: set[str], candidates: list[dict],
+                                   delta: set[str] | None = None, tip: str | None = None) -> list[str]:
     """List active work that may have been rewritten and cannot be attributed on a protected target."""
     if not refs & {"main", "master"}:
         return []
     accounted = {sprint["id"] for sprint in candidates}
+    if delta is not None and candidates:
+        attributed = {sha for sprint in candidates for task in sprint["tasks"] for sha in task.get("commits", [])}
+        if all(doc_only_commit(sha) for sha in delta - attributed):
+            return []
     return [sprint["id"] for sprint in data["sprints"] if sprint.get("state") != "closed"
-            and sprint["id"] not in accounted and any(task.get("commits") for task in sprint["tasks"])]
+            and sprint["id"] not in accounted and any(task.get("commits") for task in sprint["tasks"])
+            and not predates_sprint(tip, sprint)]
 
 
 def c_review_commit(a, d):
@@ -796,34 +1279,78 @@ def c_approve(a, d):
         sys.exit("ledger: sprint approval must target current HEAD")
     branch = current_branch()
     refs = {branch} if branch else set()
-    candidates = sprint_candidates(d, h, refs)
+    target = getattr(a, "target", None)
+    if target is None and branch in {"main", "master"} and git(
+        "show-ref", "--verify", "--hash", f"refs/remotes/origin/{branch}", check=False
+    ):
+        sys.exit(f"ledger: protected delivery from {branch} requires approve --target {branch}")
+    if target is None and sprint_id and has_protected_origin():
+        sys.exit("ledger: sprint approval with a protected origin branch requires approve --target <main-or-master>")
+    base = protected_delivery_base(target, h) if target else None
+    if base:
+        require_current_target(target, base)
+    remote = delivery_remote_fingerprint() if base else None
+    delta = outgoing_commits(h, base)
+    candidates = sprint_candidates(d, h, refs, delta, branch if branch != target else None)
     if len(candidates) > 1:
         sys.exit("ledger: outgoing HEAD matches multiple active sprints; resolve the sprint ambiguity before approval")
-    unaccounted = unaccounted_protected_sprints(d, refs, candidates)
+    unaccounted = unaccounted_protected_sprints(d, refs | ({target} if target else set()), candidates, delta, h)
     if unaccounted:
         sys.exit(f"ledger: approval for main or master refused owing to unaccounted active sprint work: {', '.join(unaccounted)}")
+    closed = unpublished_closed_sprints(d, delta) if base else []
+    if closed:
+        sys.exit(f"ledger: approval refused: {CLOSED_HINT}{', '.join(closed)}")
+    stray = unrecorded_code_commits(delta, candidates) if base else []
+    if stray:
+        sys.exit("ledger: approval refused: outgoing code commit(s) recorded by no task of the delivered sprint: "
+                 + ", ".join(sha[:12] for sha in stray))
     active = candidates[0] if candidates else None
     if sprint_id:
         s = next((item for item in candidates if item["id"] == sprint_id), None)
         if not s:
             sys.exit(f"ledger: sprint {sprint_id} is not the unique active sprint represented by outgoing HEAD {h[:12]}")
-        why = sprint_receipt_error(s, h, d.get("project") or main_root().name, a.request_id)
+        why = sprint_receipt_error(s, h, d.get("project") or main_root().name, a.request_id, base, target)
         if why:
             sys.exit(f"ledger: {why}")
+        pending = unverified_tasks(s)
+        if pending:
+            sys.exit(f"ledger: sprint {sprint_id} has task(s) without a passing verify: {', '.join(pending)}{STALE_HINT}")
+        reg = s.get("regression") or {}
+        last_task_run = max(
+            (_verify_end(t) for t in s.get("tasks", []) if not t.get("blocked")),
+            default=0.0,
+        )
+        required_tasks = {t["id"] for t in s.get("tasks", []) if not t.get("blocked")}
+        reg_starts = reg.get("run_starts") or {}
+        oldest_reg_start = float(reg.get("oldest_run_start") or (min(reg_starts.values()) if reg_starts else 0.0))
+        has_e2e_req = not any(task.get("journey") for task in s.get("tasks", []) if not task.get("blocked")) or ("e2e-runner" in {k.lower() for k in reg_starts})
+        if (reg.get("head") != h
+                or "functional-test-reviewer" not in {k.lower() for k in reg_starts}
+                or not has_e2e_req
+                or oldest_reg_start <= last_task_run
+                or not required_tasks.issubset(set(reg.get("declared_covered_tasks") or []))):
+            sys.exit(f"ledger: sprint {sprint_id} requires a fresh `sprint-regression {sprint_id} --by ... --evidence ...` "
+                     f"covering all non-blocked tasks and required roles on outgoing HEAD {h[:12]} after all task verifications")
         reply, why, _ = find_pm_review(a.request_id, h, d.get("project") or main_root().name,
-                                       f"SPRINT {sprint_id}")
+                                       f"SPRINT {sprint_id}", delivery_scope=(target, base, remote) if base else None)
     else:
         if active:
             sys.exit(f"ledger: active sprint {active['id']} requires `approve --sprint {active['id']} --request-id <UUID>`")
-        reply, why, _ = find_pm_review(a.request_id, h, d.get("project") or main_root().name, reject_scoped=True)
+        reply, why, _ = find_pm_review(a.request_id, h, d.get("project") or main_root().name, reject_scoped=True,
+                                       delivery_scope=(target, base, remote) if base else None)
     if not reply:
         sys.exit(f"ledger: approval refused: {why}")
     d["approval"] = {"head": h, "by": "GPT-PM", "at": now(), "evidence": a.evidence or "",
                      "request_id": a.request_id, "reply_id": reply}
     if sprint_id:
         d["approval"]["sprint"] = sprint_id
-    event(d, "approve", head=h, request_id=a.request_id, reply_id=reply)
+    if base:
+        d["approval"].update(delivery_base=base, delivery_target=target,
+                             delivery_remote=remote, delivery_branch=branch)
+    event(d, "approve", head=h, request_id=a.request_id, reply_id=reply, delivery_base=base, delivery_target=target)
     print(f"approval bound to {h[:12]} (GPT-PM reply {reply})")
+    if not base:
+        print("legacy-only approval: protected delivery requires approve --target with a verified origin baseline")
 
 
 def c_reopen(a, d):
@@ -859,6 +1386,10 @@ def is_ancestor(a: str, b: str) -> bool:
     raise GitError(f"git merge-base --is-ancestor {a} {b} failed: {r.stderr.decode(errors='replace').strip()}")
 
 
+def doc_only_commit(sha: str) -> bool:
+    return not commit_code_paths(sha)
+
+
 def doc_only_since(base: str, tip: str) -> bool:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import route
@@ -879,6 +1410,16 @@ def c_check_approval(a, d):
     lines = [l.split() for l in (sys.stdin.read() if not sys.stdin.isatty() else "").splitlines() if l.strip()]
     shas = [l[1] for l in lines if len(l) == 4 and set(l[1]) != {"0"}] if lines else [head()]
     sprint_refs = {}
+    rec = d.get("approval") or {}
+    if not rec and shas and os.environ.get("HARNESS_SKIP_APPROVAL") != "1":
+        # Without an approval nothing below can pass. When a verify that did not pass dropped it, say so and name the task.
+        names = {ref.removeprefix("refs/heads/") for l in lines if len(l) == 4 for ref in (l[0], l[2])} | {current_branch()}
+        for s in d["sprints"]:
+            if s.get("state") != "closed" and s.get("branch") in names:
+                failed = [t["id"] for t in s["tasks"] if t["id"] in unverified_tasks(s) and (t.get("verify") or {}).get("result", "pass") != "pass"]
+                if failed:
+                    print(f"push blocked: sprint {s['id']} has task(s) without a passing verify: {', '.join(failed)}", file=sys.stderr)
+                    return 1
     for line in lines:
         if len(line) != 4 or set(line[1]) == {"0"}:
             continue
@@ -886,34 +1427,96 @@ def c_check_approval(a, d):
             current_branch() if line[0] == "HEAD" else None)
         dest = line[2].removeprefix("refs/heads/") if line[2].startswith("refs/heads/") else None
         refs = {ref for ref in (source, dest) if ref}
-        candidates = sprint_candidates(d, line[1], refs)
+        protected = dest in {"main", "master"}
+        target = dest if protected else rec.get("delivery_target")
+        advertised = line[3] if protected else None
+        base = None
+        if protected and set(advertised) == {"0"}:
+            print("push blocked: protected branch creation requires a separate bootstrap", file=sys.stderr)
+            return 1
+        if target in {"main", "master"}:
+            if not pushes_to_origin(getattr(a, "remote", None), getattr(a, "url", None)):
+                print("push blocked: protected delivery is restricted to origin with verified remote identity", file=sys.stderr)
+                return 1
+            if rec.get("delivery_remote") != delivery_remote_fingerprint(a.url):
+                print("push blocked: approval is not bound to this remote", file=sys.stderr)
+                return 1
+            if not protected and dest != rec.get("delivery_branch"):
+                print("push blocked: protected approval is not bound to this sprint branch", file=sys.stderr)
+                return 1
+            if protected and source and source != rec.get("delivery_branch"):
+                print("push blocked: protected approval is not bound to this source branch", file=sys.stderr)
+                return 1
+            base = protected_delivery_base(target, line[1], advertised)
+            if not protected:  # git advertises only the pushed ref; ask origin for the target itself
+                require_current_target(target, base)
+            if rec.get("delivery_base") != base or rec.get("delivery_target") != target:
+                print("push blocked: approval must be bound to the current protected target", file=sys.stderr)
+                return 1
+        delta = outgoing_commits(line[1], base)
+        owner_branch = (source if source != dest else None) if protected else dest
+        candidates = sprint_candidates(d, line[1], refs, delta, owner_branch if base else None)
         if len(candidates) > 1:
             print(f"push blocked: outgoing tip {line[1][:12]} matches multiple active sprints ({', '.join(s['id'] for s in candidates)})",
                   file=sys.stderr)
             return 1
-        unaccounted = unaccounted_protected_sprints(d, {dest} if dest else set(), candidates)
+        destination_refs = {target} if base else ({dest} if dest else set())
+        unaccounted = unaccounted_protected_sprints(d, destination_refs, candidates, delta, line[1])
         if unaccounted:
             boundary = "delivery" if candidates else "unscoped delivery"
             print(f"push blocked: {boundary} to main or master has unaccounted active sprint work: {', '.join(unaccounted)}",
                   file=sys.stderr)
             return 1
+        closed = unpublished_closed_sprints(d, delta) if base else []
+        if closed:
+            print(f"push blocked: {CLOSED_HINT}{', '.join(closed)}", file=sys.stderr)
+            return 1
+        stray = unrecorded_code_commits(delta, candidates) if base else []
+        if stray:
+            print(f"push blocked: outgoing code commit(s) recorded by no task of the delivered sprint: "
+                  f"{', '.join(s[:12] for s in stray)}", file=sys.stderr)
+            return 1
+        if candidates and not protected and not rec.get("delivery_target") and has_protected_origin():
+            print("push blocked: a sprint branch needs an approval bound to a protected target "
+                  "(approve --target <main-or-master> --sprint <id>)", file=sys.stderr)
+            return 1
         if candidates:
-            sprint_refs[(candidates[0]["id"], line[1])] = candidates[0]
+            sprint_refs[(candidates[0]["id"], line[1])] = (candidates[0], base)
     if not lines:
         branch = current_branch()
         refs = {branch} if branch else set()
-        candidates = sprint_candidates(d, shas[-1], refs)
+        target = rec.get("delivery_target")
+        base = protected_delivery_base(target, shas[-1]) if target in {"main", "master"} else None
+        if base:
+            require_current_target(target, base)
+        if base and (rec.get("delivery_base") != base or rec.get("delivery_remote") != delivery_remote_fingerprint()):
+            print("approval check blocked: the protected target has changed", file=sys.stderr)
+            return 1
+        delta = outgoing_commits(shas[-1], base)
+        candidates = sprint_candidates(d, shas[-1], refs, delta, branch if base and branch != target else None)
         if len(candidates) > 1:
             print(f"approval check blocked: HEAD {shas[-1][:12]} matches multiple active sprints ({', '.join(s['id'] for s in candidates)})",
                   file=sys.stderr)
             return 1
-        unaccounted = unaccounted_protected_sprints(d, refs, candidates)
+        unaccounted = unaccounted_protected_sprints(d, refs | ({target} if base else set()), candidates, delta, shas[-1])
         if unaccounted:
             print(f"approval check blocked: delivery to main or master has unaccounted active sprint work: {', '.join(unaccounted)}",
                   file=sys.stderr)
             return 1
+        closed = unpublished_closed_sprints(d, delta) if base else []
+        if closed:
+            print(f"push blocked: {CLOSED_HINT}{', '.join(closed)}", file=sys.stderr)
+            return 1
+        stray = unrecorded_code_commits(delta, candidates) if base else []
+        if stray:
+            print(f"approval check blocked: outgoing code commit(s) recorded by no task of the delivered sprint: "
+                  f"{', '.join(s[:12] for s in stray)}", file=sys.stderr)
+            return 1
+        if candidates and not target and has_protected_origin():
+            print("approval check blocked: a sprint needs an approval bound to a protected target", file=sys.stderr)
+            return 1
         if candidates:
-            sprint_refs[(candidates[0]["id"], shas[-1])] = candidates[0]
+            sprint_refs[(candidates[0]["id"], shas[-1])] = (candidates[0], base)
     if lines and not shas:
         print("approval check: delete-only push, nothing to check")
         return 0
@@ -922,25 +1525,31 @@ def c_check_approval(a, d):
             event(dd, "approval-skipped", shas=shas)
         print("approval check skipped by HARNESS_SKIP_APPROVAL=1 (recorded in the ledger)", file=sys.stderr)
         return 0
-    rec = d.get("approval") or {}
     # an approval without the PM Bridge request id was typed, not checked against a GPT-PM reply (2026-11-12 incident)
     ap = rec.get("head") if rec.get("request_id") else None
     if len({sprint_id for sprint_id, _ in sprint_refs}) > 1 or len(sprint_refs) > 1:
         print("push blocked: outgoing refs resolve to multiple active sprint tips; approve one sprint and push one exact tip at a time",
               file=sys.stderr)
         return 1
-    for (sprint_id, tip), sprint in sprint_refs.items():
+    for (sprint_id, tip), (sprint, base) in sprint_refs.items():
         if rec.get("sprint") != sprint["id"] or ap != tip:
             print(f"push blocked: active sprint {sprint['id']} needs an exact sprint-scoped APPROVE for outgoing HEAD {tip[:12]}", file=sys.stderr)
             return 1
         reply, why, _ = find_pm_review(rec.get("request_id", ""), tip, d.get("project") or main_root().name,
-                                       f"SPRINT {sprint['id']}")
+                                       f"SPRINT {sprint['id']}",
+                                       delivery_scope=(rec["delivery_target"], base, rec["delivery_remote"]) if base else None)
         if not reply or reply != rec.get("reply_id"):
             print(f"push blocked: sprint approval for {sprint['id']} is not verifiable: {why or 'reply ID changed'}", file=sys.stderr)
             return 1
-        why = sprint_receipt_error(sprint, tip, d.get("project") or main_root().name, rec.get("request_id", ""))
+        why = sprint_receipt_error(sprint, tip, d.get("project") or main_root().name,
+                                   rec.get("request_id", ""), base, rec.get("delivery_target"))
         if why:
             print(f"push blocked: {why}", file=sys.stderr)
+            return 1
+        pending = unverified_tasks(sprint)
+        if pending:
+            print(f"push blocked: sprint {sprint['id']} has task(s) without a passing verify: {', '.join(pending)}{STALE_HINT}",
+                  file=sys.stderr)
             return 1
     bad = []
     for sha in shas:
@@ -951,7 +1560,7 @@ def c_check_approval(a, d):
         print(f"approval ok ({len(shas)} ref(s), approved {ap[:12]})")
         return 0
     print(f"push blocked: no GPT-PM APPROVE covers {', '.join(s[:12] for s in bad)} (approved: {(ap or 'none')[:12]}). "
-          "Run the gpt-pm-gate skill, then `python .harness-tools/ledger.py approve --request-id <PM Bridge request id>` (checked against the real reply).", file=sys.stderr)
+          "Review the outgoing range, then use approve --target <main-or-master> --sprint <id> --request-id <PM Bridge request id> for protected delivery.", file=sys.stderr)
     return 1
 
 
@@ -963,6 +1572,9 @@ def c_sprint_close(a, d):
     if open_ and not a.force:
         sys.exit(f"ledger: not done: {', '.join(open_)} (use --force to close anyway)")
     s["state"], s["closed"] = "closed", now()
+    ap_rec = d.get("approval") or {}
+    if ap_rec.get("head") and ap_rec.get("sprint") == a.id:
+        s["closed_approval_head"] = ap_rec.get("head")
     event(d, "sprint-close", sprint=a.id, forced=bool(open_))
     print(f"sprint {a.id} closed")
 
@@ -1013,13 +1625,16 @@ def c_status(a, d):
                 print(f"    {t['id']:10} {t['state']:12} {t['risk']:12} {t['title']}")
 
 
-READ_ONLY = {"next", "status", "check-approval"}
+READ_ONLY = {"next", "status", "check-approval", "delivery-scope"}
 
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="ledger", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     x = sub.add_parser("sprint-add"); x.add_argument("--id", required=True); x.add_argument("--title", required=True); x.add_argument("--branch")
+    x = sub.add_parser("sprint-set", help="correct the branch or widen the baseline of an open sprint"); x.add_argument("id")
+    x.add_argument("--branch", help="existing local branch that delivers the sprint"); x.add_argument("--base", help="published ancestor of the recorded baseline")
+    x.add_argument("--reason", required=True)
     x = sub.add_parser("task-add"); x.add_argument("--sprint"); x.add_argument("--id"); x.add_argument("--title", required=True)
     x.add_argument("--criterion", action="append", help="repeat for each acceptance criterion")
     x.add_argument("--run", help="how a tester runs the feature (command, screen, endpoint)")
@@ -1030,12 +1645,24 @@ def main(argv=None) -> int:
     x.add_argument("--cause", required=True, help="the verified cause")
     x.add_argument("--case", help="OPERATOR only: " + "|".join(OPERATOR_CASES))
     sub.add_parser("commit-hook")
-    x = sub.add_parser("verify"); x.add_argument("id"); x.add_argument("--result", choices=["pass", "fail", "NOT_RUN"], required=True); x.add_argument("--evidence", required=True); x.add_argument("--by", help="test agent role that ran the tests (required for pass)")
+    x = sub.add_parser("link-commit"); x.add_argument("id"); x.add_argument("--head", help="commit rev to link (default: HEAD)")
+    x = sub.add_parser("verify"); x.add_argument("id"); x.add_argument("--result", choices=["pass", "fail", "NOT_RUN"], required=True); x.add_argument("--evidence", required=True); x.add_argument("--by", help="test agent role(s) that ran the tests, comma separated (required for pass)"); x.add_argument("--e2e-na", action="store_true", help="mark E2E explicitly not applicable for this task")
+    x = sub.add_parser("sprint-regression"); x.add_argument("id", help="sprint ID"); x.add_argument("--head"); x.add_argument("--by", required=True, help="test agent role(s), comma separated"); x.add_argument("--covered-tasks", default="", help="comma-separated non-blocked task IDs covered"); x.add_argument("--evidence", required=True)
     x = sub.add_parser("review"); x.add_argument("id"); x.add_argument("--result", choices=["accepted", "changes"], required=True); x.add_argument("--findings", type=int, default=0); x.add_argument("--by", help="reviewer role(s) that ran, comma separated (required for accepted)")
     x = sub.add_parser("tokens"); x.add_argument("id"); x.add_argument("--code", type=int, default=0); x.add_argument("--tests", type=int, default=0); x.add_argument("--docs", type=int, default=0)
     x = sub.add_parser("review-commit"); x.add_argument("id", help="task ID"); x.add_argument("--head", required=True, help="commit hash to review"); x.add_argument("--request-id", required=True, help="scoped PM Bridge review request UUID")
-    x = sub.add_parser("approve"); x.add_argument("--head"); x.add_argument("--sprint", help="sprint ID; requires commit review receipts and a distinct full-sprint APPROVE"); x.add_argument("--request-id", required=True, help="PM Bridge review request id whose GPT-PM reply is APPROVE for this HEAD"); x.add_argument("--evidence", default="", help="optional note")
-    sub.add_parser("check-approval")
+    x = sub.add_parser("approve"); x.add_argument("--head"); x.add_argument("--target", choices=["main", "master"], help="protected destination of the outgoing range"); x.add_argument("--sprint", help="sprint ID; requires commit review receipts and a distinct full-sprint APPROVE"); x.add_argument("--request-id", required=True, help="PM Bridge review request id whose GPT-PM reply is APPROVE for this HEAD"); x.add_argument("--evidence", default="", help="optional note")
+    x = sub.add_parser("check-approval")
+    x.add_argument("--remote", help="remote name provided by Git pre-push")
+    x.add_argument("--url", help="remote URL provided by Git pre-push")
+    x = sub.add_parser("delivery-scope", help="print the approved-range marker to include in the review request")
+    x.add_argument("--target", choices=["main", "master"], required=True)
+    x = sub.add_parser("record-supersession", help="record an independently reviewed replacement for an older candidate")
+    x.add_argument("id")
+    x.add_argument("--old", required=True)
+    x.add_argument("--replacement", required=True)
+    x.add_argument("--target", choices=["main", "master"], required=True)
+    x.add_argument("--request-id", required=True)
     x = sub.add_parser("sprint-close"); x.add_argument("id"); x.add_argument("--force", action="store_true")
     x = sub.add_parser("reopen"); x.add_argument("id"); x.add_argument("--reason", required=True)
     x.add_argument("--keep-evidence", action="store_true", help="keep every task's verify and review and the GPT-PM approval (default: clear all of them)")

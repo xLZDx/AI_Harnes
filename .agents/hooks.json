@@ -1,0 +1,16 @@
+{
+  "harness-v2": {
+    "PreToolUse": [
+      {
+        "matcher": "^run_command$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:/Python314/python.exe -I -X utf8 D:/Repo/Harness_v2/.agents/harness-hooks/antigravity_adapter.py PreToolUse",
+            "timeout": 45
+          }
+        ]
+      }
+    ]
+  }
+}

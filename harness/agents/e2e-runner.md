@@ -24,7 +24,7 @@ Use the E2E stack the repository already has. Detect it first (`playwright.confi
 
 ## Scope
 - One scenario per acceptance criterion of the task.
-- Run the task's own scenarios once after the task. Run the full e2e set once at sprint end only.
+- Run the task's own scenarios before each commit and GPT-PM task approval (as many runs as needed until green). At sprint end, run a full re-run of the sprint's E2E set for the overall sprint GPT-PM approval.
 
 ## Triage before fixing
 Classify the primary cause of each red test; the evidence is the main deliverable:

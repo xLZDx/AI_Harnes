@@ -9,18 +9,20 @@ Contract (GPT-PM plan rounds 4-5):
     FINISHED_CONFIRMED (STOP seen), ACTIVE_CONFIRMED (a later event of that agent was recorded in `activity`, younger than
     UNKNOWN_AFTER_S). Only a STOP finishes a run. Completed evictions are kept in history.jsonl; unfinished runs stay live
     up to MAX_ACTIVE_ENTRIES, after which a new start is reported as unrecorded rather than growing state without bound.
-  * Claude shows hook output with {"systemMessage": ...}. Codex has no such field: the line goes to stderr, which is NOT
-    claimed to be visible to the user.
+  * Claude shows hook output with {"systemMessage": ...}. Codex and Antigravity have no such field: the line goes to
+    stderr, which is NOT claimed to be visible to the user.
   * The hook never blocks agent execution; persistence errors are reported in its START/STOP output.
-Used two ways: imported by agent_model_gate.py (announce_start after an allowed spawn) and run as a SubagentStop hook.
+Used by agent_model_gate.py and Claude/Codex lifecycle hooks; Antigravity calls it from its invoke_subagent pre/post hooks.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import stat
 import re
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -393,7 +395,7 @@ def task_id(cwd: str) -> str:
 
 
 def _emit(line: str, client: str) -> None:
-    if client == "codex":
+    if client in ("codex", "antigravity"):
         sys.stderr.write(line + "\n")
     else:
         sys.stdout.write(json.dumps({"systemMessage": line}, ensure_ascii=False))
@@ -425,8 +427,112 @@ def _archive_stale(d: dict, now: float) -> None:
         pass
 
 
+FINGERPRINT_VERSION = 5  # path, mode and git blob id; must equal ledger.FINGERPRINT_VERSION
+
+
+def _load_project_route(top_root: Path):
+    """Load the project's own route.py and rules (including .harness/profile.json), else None."""
+    for cand in (top_root / ".harness-tools", Path(__file__).resolve().parents[2] / "tools"):
+        if (cand / "route.py").is_file():
+            if str(cand) not in sys.path:
+                sys.path.insert(0, str(cand))
+            try:
+                import route
+                return route, route.load_rules(top_root)
+            except Exception:
+                return None, None
+    return None, None
+
+
+def _product_diff_snapshot(cwd: str, deadline: float | None = None) -> tuple[str, str]:
+    """Read-only snapshot (HEAD sha, digest of non-doc/non-test working-tree changes) resolved at worktree root. Content
+    is hashed as git would store it, so the digest equals ledger._commit_product_diff_hash of the later commit. Every
+    git call is bounded by the hook deadline; any doubt or timeout gives an empty value (the run is not evidence)."""
+    if not cwd:
+        return "", ""
+    if deadline is None:
+        deadline = time.monotonic() + HOOK_BUDGET_S - LOCK_RESERVE_S
+    head_sha = ""
+    try:
+        def run(root, *args, inp=None) -> str:
+            left = deadline - time.monotonic()
+            if left < MIN_GIT_S:
+                raise TimeoutError("hook deadline")
+            r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, input=inp, timeout=left)
+            if r.returncode != 0:
+                raise OSError("git failed")
+            return r.stdout.decode("utf-8", errors="surrogateescape")  # paths keep their exact bytes
+
+        top_root = Path(run(cwd, "rev-parse", "--show-toplevel").strip())
+        head_sha = run(top_root, "rev-parse", "HEAD").strip()
+        raw = run(top_root, "diff", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "-z", "HEAD").split("\0")
+        untracked = run(top_root, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
+        before: dict[str, tuple[str, str]] = {}
+        modes: dict[str, str] = {}
+        for meta, rel in zip(raw[0::2], raw[1::2]):
+            parts = meta.lstrip(":").split()
+            before[rel] = (parts[0], parts[2])
+            modes[rel] = parts[1]  # git's own view of the mode (the index mode when core.filemode is false)
+        if any(untracked):
+            r = subprocess.run(["git", "-C", str(top_root), "config", "--bool", "core.filemode"], capture_output=True,
+                               text=True, timeout=max(MIN_GIT_S, deadline - time.monotonic()))
+            if r.returncode not in (0, 1):  # 1 = not set, which means true
+                raise OSError("git config core.filemode failed")
+            file_mode = r.stdout.strip() != "false"
+            for rel in filter(None, untracked):
+                fp = top_root / rel
+                if fp.is_symlink():
+                    modes[rel] = "120000"
+                else:
+                    modes[rel] = "100755" if file_mode and fp.lstat().st_mode & 0o111 else "100644"
+
+        route, rules = _load_project_route(top_root)
+        classify = getattr(route, "safe_non_code_path", None) if rules is not None else None
+        after: dict[str, tuple[str, str]] = {}
+        regular = []
+        for rel, mode in modes.items():
+            if classify and classify(rel, rules):
+                continue
+            fp = top_root / rel
+            if mode == "000000":
+                after[rel] = (mode, "")
+            elif mode == "160000":
+                after[rel] = (mode, run(fp, "rev-parse", "HEAD").strip())
+            elif mode == "120000":  # a link is stored as its target text, never filtered
+                if fp.is_symlink():
+                    target = os.fsencode(os.readlink(fp))
+                    if os.name == "nt":  # Git for Windows stores "/"; on POSIX a backslash is an ordinary character
+                        target = target.replace(b"\\", b"/")
+                else:
+                    target = fp.read_bytes()
+                after[rel] = (mode, run(top_root, "hash-object", "--no-filters", "--stdin", inp=target).strip())
+            else:
+                if "\n" in rel:
+                    return head_sha, ""
+                regular.append(rel)
+        if regular:  # --stdin-paths applies each path's clean filters and line-ending rules, like --path
+            oids = run(top_root, "hash-object", "--stdin-paths",
+                       inp="".join(rel + "\n" for rel in regular).encode("utf-8", errors="surrogateescape")).split()
+            if len(oids) != len(regular):
+                return head_sha, ""
+            after.update({rel: (modes[rel], oid) for rel, oid in zip(regular, oids)})
+
+        h = hashlib.sha256()
+        for rel in sorted(after):
+            mode, oid = after[rel]
+            old = before.get(rel)
+            if old == (mode, oid) or (mode == "000000" and (old is None or old[0] == "000000")):
+                continue  # stat or line-ending noise: a commit would not change this path
+            h.update(rel.encode("utf-8", errors="surrogateescape") + b"\0")
+            h.update(b"<deleted-or-nonfile>" if mode == "000000" else f"{mode}:{oid}".encode("ascii"))
+            h.update(b"\0")
+        return head_sha, h.hexdigest()
+    except Exception:
+        return head_sha, ""
+
+
 def announce_start(data: dict, client: str, model: str = "", effort: str = "", source: str = "pre",
-                   agent_id: str = "") -> None:
+                   agent_id: str = "", confirmed: bool = True) -> None:
     """Print one START line per agent. Two hooks can report the same start (PreToolUse of the Agent/Task tool and the
     SubagentStart event); the line is printed once: the same tool_use_id is skipped, and a start of the other `source`
     claims an unclaimed recent entry of the same type and session instead of adding a second one."""
@@ -441,9 +547,16 @@ def announce_start(data: dict, client: str, model: str = "", effort: str = "", s
         tuid = str(data.get("tool_use_id") or "")[:64]
         root_s = min(3.0, hook_deadline - LOCK_RESERVE_S - time.monotonic())
         project = project_root(str(data.get("cwd") or ""), timeout=root_s) if root_s >= MIN_GIT_S else ""
+        work_cwd = str(data.get("cwd") or "")
+        head_start, prod_start = _product_diff_snapshot(work_cwd or project, hook_deadline - LOCK_RESERVE_S)
         entry = {"type": name, "model": model, "effort": effort, "task": task, "start": time.time(),
                  "project": project or project_from_text(ti, hook_deadline=hook_deadline),
-                 "session": session, "tool_use_id": tuid, "sources": [source]}
+                 "session": session, "tool_use_id": tuid, "sources": [source],
+                 "confirmed": bool(confirmed), "status": "started" if confirmed else "requested"}
+        if head_start:
+            entry["head_at_start"] = head_start
+        if prod_start:
+            entry["product_diff_hash_at_start"] = prod_start
         aid = str(agent_id or "")[:64]
         if aid:
             entry["agent_id"] = aid
@@ -536,7 +649,7 @@ def touch(data: dict) -> None:
         pass
 
 
-def announce_stop(data: dict, client: str) -> None:
+def announce_stop(data: dict, client: str, status: str = "completed", confirmed: bool | None = None) -> None:
     try:
         name = str(data.get("agent_type") or "agent").strip()[:60]
         res = {"secs": 0, "hit": False, "ran": False, "dup": False}
@@ -544,8 +657,40 @@ def announce_stop(data: dict, client: str) -> None:
         aid = str(data.get("agent_id") or "")[:64]
         tuid = str(data.get("tool_use_id") or "")[:64]
 
+        # the snapshot runs git over the working tree: take it before the state lock, inside the hook deadline
+        hook_deadline = time.monotonic() + HOOK_BUDGET_S
+        snap_cwd = str(data.get("cwd") or "")
+        if not snap_cwd:
+            try:
+                projects = {str(e.get("project") or "") for e in load()["agents"] if not e.get("stop")
+                            and ((tuid and e.get("tool_use_id") == tuid) or (aid and e.get("agent_id") == aid)
+                                 or e.get("type") == name)}
+                snap_cwd = projects.pop() if len(projects) == 1 else ""
+            except Exception:
+                snap_cwd = ""
+        snapshot = _product_diff_snapshot(snap_cwd, hook_deadline - LOCK_RESERVE_S)
+
         def finish(e: dict) -> bool:
             e["stop"] = time.time()
+            e["status"] = status
+            if confirmed is not None:
+                e["confirmed"] = bool(confirmed)
+            elif "confirmed" not in e:
+                e["confirmed"] = True
+            # without a cwd in the payload the snapshot counts only for an entry of the project it was taken in
+            head_sha, prod_hash = snapshot if data.get("cwd") or str(e.get("project") or "") == snap_cwd else ("", "")
+            if head_sha:
+                e["head_at_stop"] = head_sha
+            if prod_hash:
+                e["product_diff_hash"] = prod_hash
+            e["snapshot_version"] = FINGERPRINT_VERSION
+            e["snapshot_ok"] = bool(
+                e.get("head_at_start") and e.get("product_diff_hash_at_start") and head_sha and prod_hash
+            )
+            if ((e.get("product_diff_hash_at_start") and prod_hash
+                    and e.get("product_diff_hash_at_start") != prod_hash)
+                    or (e.get("head_at_start") and head_sha and e.get("head_at_start") != head_sha)):
+                e["product_changed_during_run"] = True
             res["secs"], res["hit"] = int(e["stop"] - e["start"]), True
             return True
 

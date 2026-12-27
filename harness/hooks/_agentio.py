@@ -637,6 +637,7 @@ def _current_operator_snapshot(data: dict) -> dict:
     source_timestamp = None
     source_ids: list[str] = []
     known_source_ids: list[str] = []
+    example_lead = False
     for record in all_records:
         if record.get("kind") != "user" or not record.get("whole_user"):
             continue
@@ -677,6 +678,8 @@ def _current_operator_snapshot(data: dict) -> dict:
         sanitized = sanitized.strip()
         if sanitized:
             text = sanitized
+            raw_lines = [ln for ln in str(record.get("text") or "").splitlines() if ln.strip()]
+            example_lead = bool(raw_lines and _EXAMPLE_LINE_RE.match(raw_lines[0]))
             invalid = False
             source_id = record.get("source_id")
             prompt_id = record.get("prompt_id")
@@ -696,6 +699,7 @@ def _current_operator_snapshot(data: dict) -> dict:
         "source_timestamp": source_timestamp,
         "source_ids": source_ids,
         "known_source_ids": known_source_ids,
+        "example_lead": example_lead,
     }
 
 
@@ -737,8 +741,9 @@ def _has_edit_cancellation(text: str) -> bool:
 
 def operator_directly_requests_edit(data: dict) -> bool:
     """Recognize an explicit edit command in the latest genuine operator message in this turn only."""
-    text, invalid, _, _, _ = _current_operator_instruction(data)
-    if invalid or not text or _has_edit_cancellation(text):
+    snapshot = _current_operator_snapshot(data)
+    text = snapshot["text"]
+    if snapshot["invalid"] or not text or snapshot.get("example_lead") or _has_edit_cancellation(text):
         return False
     return _contains_direct_edit_request(text)
 
@@ -762,7 +767,7 @@ def operator_edit_authorization_snapshot(data: dict) -> dict | None:
     """One coherent transcript snapshot, including authorization text and row aliases."""
     snapshot = _current_operator_snapshot(data)
     text = snapshot["text"]
-    if (snapshot["invalid"] or not snapshot["source_id"] or not text
+    if (snapshot["invalid"] or not snapshot["source_id"] or not text or snapshot.get("example_lead")
             or _has_edit_cancellation(text) or not _contains_direct_edit_request(text)):
         return None
     return snapshot
@@ -774,11 +779,40 @@ def operator_edit_authorization_line(data: dict) -> int | None:
     return source_line
 
 
+# Illustrative, conditional or hypothetical wording is never a direct edit request (GPT-PM review of 72cb86f,
+# MAJOR-02): such a sentence is skipped, which can only cost an extra GO, never grant one.
+_NON_DIRECT_EDIT_RE = re.compile(
+    r"\b(?:if|unless|when|whether|suppose|supposing|hypothetical(?:ly)?|e\.g\.|for\s+example|example|"
+    r"such\s+as|imagine|would\s+it|если|когда|например|допустим|предположим|пример|гипотетически|"
+    r"представь|вроде)\b",
+    re.I,
+)
+# Indented code (4 spaces or a tab) and shell or prompt prefixes mark an example, not an instruction.
+_EXAMPLE_LINE_RE = re.compile(r"^(?:\t| {4,})|^\s*(?:\$|PS>|>>>|#\s|//)")
+
+
+# A message that asks for an explanation, an example, a meaning or a translation is not an edit request as a whole:
+# its imperative lines may be the thing being explained (GPT-PM round 2, MAJOR-02). Explicit GO still works.
+_EXPLANATORY_MESSAGE_RE = re.compile(
+    r"\b(?:explain|explanation|example|e\.g\.|what\s+does|what\s+do|what\s+is\s+meant|meaning|means|describe|"
+    r"translate|hypothetical(?:ly)?|suppose|imagine|if|unless|when|whether|later|maybe|perhaps|"
+    r"объясни|поясни|объяснение|пример|например|что\s+делает|что\s+значит|что\s+означает|означает|опиши|"
+    r"переведи|гипотетически|допустим|предположим|представь|если|когда|позже|потом|может\s+быть|возможно)\b",
+    re.I,
+)
+
+
 def _contains_direct_edit_request(text: str) -> bool:
+    if _EXPLANATORY_MESSAGE_RE.search(text):
+        return False
     for line in text.splitlines():
+        if _EXAMPLE_LINE_RE.match(line):
+            continue
         visible = line.strip()
         visible = re.sub(r"^[\\*_#-]+\s*", "", visible)
         for sentence in re.split(r"(?<=[.!?;])\s+", visible):
+            if _NON_DIRECT_EDIT_RE.search(sentence):
+                continue
             if _DESCRIPTIVE_EDIT_RE.match(sentence) or _INFORMATIONAL_EDIT_QUESTION_RE.match(sentence):
                 continue
             if _DIRECT_EDIT_RE.match(sentence) or _QUESTION_EDIT_RE.match(sentence):
@@ -844,10 +878,47 @@ def is_writer(data: dict) -> bool:
     return isinstance(names, list) and name in names
 
 
+BLOCK_CLASSES = ("OPERATOR", "EXTERNAL", "PROHIBITED")
+DISPOSITION_STATES = ("superseded", "deferred")
+
+
+def valid_blocked_marker(blocked) -> bool:
+    """One contract for a ledger `blocked` marker, shared by the push gate and the session-close gate.
+    Matches what `ledger.py block` writes: a known class, a cause of at least 10 characters and an ISO-8601
+    timestamp with a time zone."""
+    return (isinstance(blocked, dict)
+            and blocked.get("class") in BLOCK_CLASSES
+            and isinstance(blocked.get("cause"), str) and len(blocked["cause"].strip()) >= 10
+            and _iso_timestamp(blocked.get("at")))
+
+
+def _iso_timestamp(value) -> bool:
+    """True for an ISO-8601 date-time with a time zone, as `ledger.py` now() writes (GPT-PM NB-02)."""
+    import datetime as _dt
+    if not isinstance(value, str) or "T" not in value:
+        return False
+    try:
+        return _dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00")).tzinfo is not None
+    except ValueError:
+        return False
+
+
+def valid_disposition(task: dict) -> bool:
+    """A task taken out of the delivery sequence by `ledger.py disposition` (superseded or deferred) with a recorded
+    reason. Such a task is closed for delivery and for the session-close check."""
+    disp = task.get("disposition")
+    return (task.get("state") in DISPOSITION_STATES and isinstance(disp, dict)
+            and disp.get("state") == task.get("state")
+            and isinstance(disp.get("reason"), str) and bool(disp["reason"].strip()))
+
+
 class file_lock:
     """Cross-process lock for a read-modify-write of a shared state file (Claude and Codex sessions share state).
     The OS lock serializes upgraded writers. A directory at the legacy lock pathname
-    reserves that name against older writers, even if they try to unlink a stale file.
+    reserves that name against older writers, even if they try to unlink a stale file. A legacy lock FILE is
+    never taken over automatically (GPT-PM MINOR-05): legacy writers do not take part in the OS lock, so no check
+    here can prove their quiescence. Recovery is manual: every installed hook uses this class, so once no hook
+    process of the pre-72cb86f version is running, the operator removes the single `<state>.lock` file by hand.
     got=False means the lock was not obtained; the caller decides (hooks fail open and log it)."""
 
     def __init__(self, path: Path, wait: float = 3.0, stale: float = 30.0):
@@ -968,14 +1039,20 @@ GIT_TIMEOUT_S = 20  # one time budget for every git subprocess a hook starts
 def run_git(args, cwd=None, timeout=None) -> "subprocess.CompletedProcess":
     """Run `git <args>` (in cwd when given) within GIT_TIMEOUT_S. Never raises: on timeout, a missing git or any
     OSError it returns a CompletedProcess with returncode 124 (timeout) / 127 (cannot start), empty stdout and a
-    reason in stderr, so callers that check returncode treat it as a failed git call."""
+    reason in stderr, so callers that check returncode treat it as a failed git call. The output goes to files, not
+    pipes: after a timeout a network helper that git started could keep a pipe open and hold the hook past its limit."""
     import subprocess
     cmd = ["git", *[str(a) for a in args]]
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     try:
-        return subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", creationflags=flags,
-                              timeout=timeout or GIT_TIMEOUT_S)
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            r = subprocess.run(cmd, cwd=str(cwd) if cwd else None, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                               creationflags=flags, timeout=timeout or GIT_TIMEOUT_S)
+            texts = []
+            for f in (out, err):
+                f.seek(0)
+                texts.append(f.read().decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n"))
+        return subprocess.CompletedProcess(cmd, r.returncode, *texts)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(cmd, 124, "", "git timed out")
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
