@@ -150,12 +150,17 @@ def test_all_done_no_block():
 
 
 def test_blocked_task_does_not_block():
-    c = Ctx("blk", [mk_task("S9-T1", "todo", blocked={"class": "OPERATOR", "cause": "waiting for the operator answer", "at": "x"})])
+    c = Ctx("blk", [mk_task("S9-T1", "todo", blocked={"class": "OPERATOR", "cause": "waiting for the operator answer", "at": "2026-11-12T10:00:00+02:00"})])
     check(not is_block(c.call()), "blocked task blocked the stop")
-    c.set_tasks([mk_task("S9-T1", "todo", blocked={"class": "EXTERNAL", "cause": "service is down since monday", "at": "x"}),
+    c.set_tasks([mk_task("S9-T1", "todo", blocked={"class": "EXTERNAL", "cause": "service is down since monday", "at": "2026-11-12T10:00:00+02:00"}),
                  mk_task("S9-T2", "todo")])
     p = c.call()
     check(is_block(p) and "S9-T2" in decision(p)["reason"] and "S9-T1" not in decision(p)["reason"], p.stdout)
+    # A marker whose "at" is not a timestamp with a time zone does not release the task.
+    for bad_at in ("x", "2026-11-12T10:00:00"):
+        c.set_tasks([mk_task("S9-T1", "todo", blocked={"class": "EXTERNAL", "cause": "service is down since monday", "at": bad_at})])
+        p = c.call()
+        check(is_block(p) and "S9-T1" in decision(p)["reason"], p.stdout)
 
 
 def test_closed_sprint_no_block():

@@ -70,7 +70,8 @@ def project_agents(project_root: Path) -> set[str]:
 
 DOC_EXTS = {".md", ".rst", ".txt"}
 DEPENDENCY_NAMES = re.compile(r"^(requirements|constraints|dev-requirements|pipfile|cmakelists)[\w.-]*$", re.I)
-REPORT_RE = re.compile(r"^(reports/[^/]+\.html|\.harness/report\.html)$", re.I)
+# the generated report, its browsable document copies (report.py stages them into every commit) and the ledger report
+REPORT_RE = re.compile(r"^(reports/[^/]+\.html(\.docs/.+\.html)?|\.harness/report\.html)$", re.I)
 LEDGER_FILE = ".harness/ledger.json"
 AGENT_CONFIG_RE = re.compile(
     r"(^|/)\.(claude|codex|agents)/|(^|/)harness/(agents|skills|commands|rules)/"

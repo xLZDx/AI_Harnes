@@ -87,6 +87,7 @@ class Fx:
         path = self.repo / ".harness" / "ledger.json"
         data = h.load_ledger(self.repo)
         data["sprints"][0]["tasks"][0]["state"] = "verified"
+        data["sprints"][0]["tasks"][0]["verify"] = {"result": "pass", "run_start": 100.0, "task_commit": self.sha}
         data["approval"] = {"head": self.sha, "by": "GPT-PM", "at": "2026-01-01T00:00:00Z", "evidence": "",
                             "request_id": SPRINT_REQ, "reply_id": "reply-sprint", "sprint": "S1",
                             "delivery_base": self.base, "delivery_target": "master",

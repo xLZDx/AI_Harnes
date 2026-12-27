@@ -190,7 +190,7 @@ def test_statusline_empty_and_corrupt_state():
     state_path(sb).parent.mkdir(parents=True, exist_ok=True)
     state_path(sb).write_text("{broken", encoding="utf-8")
     rc, out, _ = hook(sb, "agents_statusline.py", {})
-    assert rc == 0 and out == "agents: none | task active", out
+    assert rc == 0 and out == "agents: ?", out  # unreadable state is shown as unknown, never as "none"
 
 
 # ---- criterion 3: client channels
@@ -247,6 +247,9 @@ def _install(settings):
         (src / "hooks" / n).write_text("pass", encoding="utf-8")
     (src / "hooks" / "agents_statusline.py").write_text((HOOKS / "agents_statusline.py").read_text(encoding="utf-8"),
                                                           encoding="utf-8")
+    for rel in ("agents/x.md", "skills/s/SKILL.md"):  # the installer refuses a build without agents and skills
+        (src / rel).parent.mkdir(parents=True)
+        (src / rel).write_text("x\n", encoding="utf-8")
     home = sb["root"] / "home"
     (home / "hooks").mkdir(parents=True)
     if settings is not None:

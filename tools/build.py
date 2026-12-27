@@ -569,23 +569,19 @@ def emit_antigravity(target: Path, core: str, python: str) -> None:
 
 
 def _is_link_or_junction(path: Path) -> bool:
-    if path.is_symlink():
-        return True
-    isj = getattr(os.path, "isjunction", None)
-    if callable(isj) and isj(path):
-        return True
+    """Only a confirmed absence means "no link"; any other inspection failure raises, so an install stops (B115)."""
     try:
         st = path.lstat()
-        return bool(getattr(st, "st_file_attributes", 0) & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT on Windows
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & 0x400)  # reparse point on Windows
 
 
 def _validate_no_redirect(path: Path, label: str) -> None:
     if ".." in path.parts:
         raise ValueError(f"{label} contains parent traversal: {path}")
     for ancestor in [*reversed(path.parents), path]:
-        if ancestor.exists() and _is_link_or_junction(ancestor):
+        if _is_link_or_junction(ancestor):  # a dangling link counts too
             raise ValueError(f"Refusing redirected {label} (link/junction at {ancestor}): {path}")
 
 
@@ -604,10 +600,10 @@ def _extract_python_script(cmd: str) -> str:
         if tok in ("-X", "-W"):
             i += 2
             continue
-        if tok.startswith("-"):
+        if tok in ("-I", "-s", "-S", "-E", "-B", "-u"):
             i += 1
             continue
-        return tok
+        return "" if tok.startswith("-") else tok  # -c, -m or an unknown option runs something else than a script
     return ""
 
 
@@ -759,6 +755,25 @@ def install_antigravity_root(root: Path, backup: Path, python: str) -> None:
     print(f"Antigravity Harness configured for {root}; runtime: {version_dir}; settings snapshot: {backup}")
 
 
+def _shipped_by_harness(rel: str, content: bytes) -> bool:
+    """True only when this repository's history holds the same content at harness/<rel>. The manifest and its hash are
+    editable by anyone, so they do not prove who owns a file. Without that proof the file stays."""
+    top = SRC.parent
+    try:
+        log = subprocess.run(["git", "-C", str(top), "log", "--all", "--format=", "--raw", "--no-abbrev", "--no-renames", "--",
+                              f":(literal){SRC.name}/{rel}"], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        if log.returncode != 0:
+            return False
+        blobs = {b for line in log.stdout.splitlines() if line.startswith(":") for b in line.split()[2:4]} - {"0" * 40}
+        for blob in blobs:
+            shown = subprocess.run(["git", "-C", str(top), "cat-file", "blob", blob], capture_output=True, timeout=60)
+            if shown.returncode == 0 and shown.stdout.replace(b"\r\n", b"\n") == content.replace(b"\r\n", b"\n"):
+                return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return False
+
+
 def emit_cline(home: Path, core: str, backup: Path | None = None) -> None:
     """Install or refresh Harness-owned Cline files; snapshot differing/stale files before replacement."""
     import hashlib
@@ -782,7 +797,20 @@ def emit_cline(home: Path, core: str, backup: Path | None = None) -> None:
         if isinstance(prev_data, dict) and isinstance(prev_data.get("files"), dict):
             prev_hashes = {str(k): str(v) for k, v in prev_data["files"].items()}
     stale_rel = sorted(set(prev_hashes.keys()) - set(payload.keys()))
+    for rel in stale_rel:  # the manifest may only name files in the folders this installer writes (B115)
+        parts = rel.split("/")
+        if parts[0] not in ("rules", "skills") or len(parts) < 2 or any(p in ("", ".", "..") for p in parts) \
+                or "\\" in rel or ":" in rel:
+            raise ValueError(f"Cline managed manifest names a file outside the managed folders: {rel}")
     file_hashes = {k: hashlib.sha256(v).hexdigest() for k, v in payload.items()}
+    for rel in stale_rel:  # a stale file that is not proven to be ours stays, and stays listed so a later run checks it again
+        target = home / rel
+        _validate_no_redirect(target, "Cline stale target")
+        if target.is_file():
+            data = target.read_bytes()
+            if hashlib.sha256(data).hexdigest() == prev_hashes[rel] and not _shipped_by_harness(rel, data):
+                file_hashes[rel] = prev_hashes[rel]
+                print(f"kept (not proven to be a Harness file): {target}")
     payload[".harness-managed.json"] = (json.dumps({"files": file_hashes}, indent=2) + "\n").encode("utf-8")
 
     pending: dict[Path, bytes] = {}
@@ -812,6 +840,8 @@ def emit_cline(home: Path, core: str, backup: Path | None = None) -> None:
             # Only remove stale files whose content still matches the installer's recorded fingerprint.
             if hashlib.sha256(current_bytes).hexdigest() != prev_hashes.get(rel):
                 continue
+            if rel in file_hashes:
+                continue
             if backup is None:
                 raise ValueError(f"Cline refresh would remove stale managed file; pass --backup <new-folder>: {target}")
             removals[target] = current_bytes
@@ -833,29 +863,37 @@ def emit_cline(home: Path, core: str, backup: Path | None = None) -> None:
 
     written: dict[Path, bytes] = {}
     removed: dict[Path, bytes] = {}
+
+    def write_file(target: Path, content: bytes) -> None:
+        _validate_no_redirect(target, "Cline target")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if _is_link_or_junction(target) or (target.read_bytes() if target.exists() else None) != previous[target]:
+            raise OSError(f"Cline target changed during install: {target}")
+        fd, temp_name = tempfile.mkstemp(prefix=f".{target.name}.harness-", suffix=".tmp",
+                                         dir=target.parent)
+        temp = Path(temp_name)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(content)
+            os.replace(temp, target)
+        except BaseException:
+            temp.unlink(missing_ok=True)
+            raise
+        written[target] = content
+
     try:
         for target, content in pending.items():
-            _validate_no_redirect(target, "Cline target")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if _is_link_or_junction(target) or (target.read_bytes() if target.exists() else None) != previous[target]:
-                raise OSError(f"Cline target changed during install: {target}")
-            fd, temp_name = tempfile.mkstemp(prefix=f".{target.name}.harness-", suffix=".tmp",
-                                             dir=target.parent)
-            temp = Path(temp_name)
-            try:
-                with os.fdopen(fd, "wb") as stream:
-                    stream.write(content)
-                os.replace(temp, target)
-            except BaseException:
-                temp.unlink(missing_ok=True)
-                raise
-            written[target] = content
+            if target != managed_manifest:
+                write_file(target, content)
         for target, before in removals.items():
             _validate_no_redirect(target, "Cline stale target")
             if _is_link_or_junction(target) or (target.read_bytes() if target.exists() else None) != before:
                 raise OSError(f"Cline stale target changed during install: {target}")
             target.unlink()
             removed[target] = before
+        # The manifest goes last: a crash before this leaves the old one, which still names every stale file.
+        if managed_manifest in pending:
+            write_file(managed_manifest, pending[managed_manifest])
     except (OSError, ValueError) as install_error:
         try:
             for target, content in written.items():

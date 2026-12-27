@@ -861,6 +861,18 @@ HK-D02.1 | SHORTCOMING | The merge commit kept the previous status report and do
 
 HK-D02.1 | SHORTCOMING | A GPT-PM commit review request without the sprint name came back as RESEND with no verdict. Layer: author. Rule: put the sprint id and name, the task id and the full HEAD in the first lines of every review request.
 
+HK-D02.1 | SHORTCOMING | The brief to the test agent said the operator explicitly approved the test change, while the only answer was an automatic one on silence. Layer: author. Rule: state an auto-accepted answer as auto-accepted, never as the operator's approval.
+
+HK-D02.1 | FAILURE | The first HK-D02 delivery gate checked only recorded commits, so an unrecorded code commit reached the protected branch unreviewed; per-commit GPT-PM approvals and the author's tests did not see it. Layer: author and tests, found by sprint reviewers. Rule: a delivery gate enumerates the whole outgoing range and refuses what it cannot attribute.
+
+HK-D02.1 | FAILURE | The stale-target fix queried the fetch URL of origin and detected the protected branch from local tracking refs only. Layer: author (implementer) and tests, found by GPT-PM. Rule: a delivery check asks the same endpoint the delivery writes to, and treats an unanswered question as a refusal.
+
+HK-D02.1 | SHORTCOMING | A known gap on the direct push path was filed as a minor backlog item instead of being fixed with the finding it belonged to. Layer: author, found by GPT-PM. Rule: a gap inside the scope of an open major finding is part of that finding and is fixed before the re-review.
+
+HK-D02.1 | SHORTCOMING | Contract changes to the ledger (--by, --request-id, verify before approval) left 23 existing tests red for several commits because only the new or named test files were run. Layer: author and test scoping. Rule: when a command's required arguments change, run every test file that calls that command in the same sprint step.
+
+HK-D02.1 | FAILURE | A long delivery effort started without checking for other sessions and branches working on the same repository; two of them were changing the same ledger.py and taking the same backlog numbers. Layer: author planning, found by the repeat-work reminder. Rule: before the first change in a shared repository list branches, worktrees and live sessions, and recheck before each delivery step.
+
 HK-PUSHURL | FAILURE | Two push gates contradicted each other: rules_gate accepted only a literal-URL push and check-approval accepted only the remote name origin, so the operator had to push an approved sprint by hand. Layer: tests (each gate was tested alone, the hook arguments were typed by the test and not produced by git). Rule: test a chain of gates with one real git push through the installed hook, not with hand-written hook arguments.
 
 HK-PUSHURL | SHORTCOMING | `git apply --ignore-whitespace` onto an installed LF file rewrote all of it with CRLF; `grep -c` in Git Bash reported no CR in either file and hid it, the plain diff showed every line changed. Layer: author, caught before anything else read the file; bytes restored and the diff reduced to the two hunks. Rule: after patching a file outside its repository workflow, count CRLF and LF bytes and diff against a saved copy.
@@ -871,9 +883,23 @@ HK-PUSHURL | SHORTCOMING | The first test wrote the saved approval by hand and t
 
 HK-PUSHURL | SHORTCOMING | Two GPT-PM reviews ended EXACT_COMMIT_VERIFICATION NOT_VERIFIED: the reviewer read the main checkout because the request named no worktree path and attached no diff. Layer: author. Rule: put the worktree's absolute path in a review request for a commit that is not in the main checkout, or attach the diff.
 
+HK-D02.1 | SHORTCOMING | Two parallel branches gave the same backlog ids B94-B98 to different items. Layer: no check for duplicate ids across branches. Rule: before adding backlog rows read the ids used on every live branch and worktree.
+
+HK-D02.1 | SHORTCOMING | A merged branch brought tests whose fixtures set a task state by hand, which the other branch's new verify requirement rejects. Layer: each branch was green alone. Rule: after joining two branches run both sides' test files on the joined tree before the commit.
+
+HK-D02.1 | SUCCESS | The report rebuild after the merge was planned as its own step and checked for entries of both branches, following the lesson from aef745c.
+
+HK-D02.1 | SHORTCOMING | A test helper asserted success of delivery-scope before the refusal the test was about, so the test failed without reaching its own assertion. Layer: test author. Rule: in a refusal test take every prerequisite while the input is still valid, then add the fault, then assert the refusal with a control.
+
 HK-PUSHURL | SHORTCOMING | A test brief asked go_gate to refuse MCP write tools without checking the hook's registered matcher, so one test failed on behaviour that predates the change. Layer: author. Rule: read the hook's matcher in registry.json before writing an acceptance criterion about which tools it refuses.
 
 HK-PUSHURL | SHORTCOMING | The first copy of the approval verifier refused only the exact line `VERDICT: BLOCKED`; the test agent showed that `VERDICT: BLOCKED (B1)` beside an APPROVE passed. Layer: author. Rule: a refusal pattern for a verdict matches by line prefix and is tested with trailing text.
+
+HK-D02.1 | SHORTCOMING | The ported push gate changed the accepted push form and the blocked-marker rule without updating the older gate tests, which only the joined tree showed. Layer: the porting branch ran its own tests only. Rule: a change of an accepted command form runs every test file of that gate before the commit.
+
+HK-D02.1 | SUCCESS | The report rebuild after the second branch merge was done as a planned step in its own commit.
+
+HK-D02.1 | SUCCESS | The set-aside test updates waited in git stash until the operator confirmed them, then all 70 tests of the three files passed. Why it worked: the edits stayed separate from the merge commits, so the confirmation covered exactly the reviewed diff.
 
 HK-PUSHURL | SHORTCOMING | Installed hooks were copied into the source on the assumption that newer and already installed meant correct; review found four MAJOR defects in the copied code. Layer: author. Rule: a port is reviewed and tested as new code, with a negative case for every destructive or approval path.
 
@@ -915,3 +941,52 @@ OPERATOR-2026-12-27 | SHORTCOMING | The first copy of the two rules into `CORE.m
 OPERATOR-2026-12-27 | SHORTCOMING | The test cadence stood in six source files and the open question about it (B134) named only `CORE.md`; a change of that one file followed by an install would have left two agents, two commands and one skill telling the opposite. Layer: author of the backlog item, found by searching the source for the old wording before the edit. Rule: before changing a rule sentence, search `harness/` for its wording and change every file that repeats it in the same commit.
 
 OPERATOR-2026-12-27 | FAILURE | The harness was installed from a build made with `--python` set to the interpreter that happened to run the build, a virtual environment of another project; every hook command in the installed `settings.json` then named that interpreter until a second install a few minutes later. Root cause: the `--python` argument of `tools/build.py` is written into the hook commands, and it was passed as a convenience without reading what it does. Layer: author; found by reading the installer's "removed" lines right after the install. Rule: build for an install with `--python` equal to the interpreter already named in the installed `settings.json`, and before installing compare `out/claude/settings.hooks.json` with the installed hook commands.
+HK-D02.1 | SHORTCOMING | Two parallel branches numbered new backlog rows from the same base, so ids collided in two merges in a row and git merged them without a conflict. Layer: author; no gate checks backlog ids. Rule: after every merge that touches docs/BACKLOG.md, list duplicate ids before the commit.
+
+HK-D02.1 | FAILURE | I reported the removal of the Antigravity model block as unauthorized and started restoring it; the decision log held the operator's request. My search used words that did not occur in the entry and I did not read the commit's own log additions. Layer: author; caught by the implementation agent before any commit. Rule: before calling a removal unauthorized, read the decision and lessons additions of the commit that removed it.
+
+HK-D02.1 | SHORTCOMING | Under load the 8 s budget of agent_visibility can leave snapshot_ok=false, so a real tester run is silently not evidence, and two refusal tests expect the same message and can pass without testing staleness. Layer: test run on a loaded machine. Rule: a refusal test for stale evidence first asserts that the evidence was valid (snapshot_ok true).
+
+HK-D02.1 | SUCCESS | Rerunning only the four failed tests one at a time separated load failures from merge regressions without another full run of the 27 minute file. Why it worked: the failures named the evidence path, and the rerun also read snapshot_ok.
+
+HK-D02.1 | SHORTCOMING | The sprint gates checked only that a verify said pass, not that it still covered the code, although the task state already used the freshness rule. Layer: author and earlier tests, which always recorded the verify on the last commit; found by the GPT-PM advisory review and confirmed by code reading. Rule: when evidence has a freshness rule, every gate that reads the evidence calls that one function, and a test commits code after the evidence.
+
+HK-D02.1 | SHORTCOMING | A tester run with six test files did not fit its 40 minute limit on a machine at full CPU load, so part of the set is NOT_RUN. Layer: author of the brief. Rule: check the CPU load and the known duration of each file before setting the limit, and give the slow file its own run.
+
+HK-D02.1 | SHORTCOMING | A valid tester run was refused when the tester started after a log-only or tests-only commit, because the check compared the run's HEAD with one commit only. Layer: author; earlier tests started every run on the product commit. Found by the tester by code reading and required by GPT-PM. Rule: for an evidence gate, test the accepting path in each order the workflow allows, not only the refusals.
+
+HK-D02.1 | SUCCESS | Splitting the slow test file into parts with one log each, run one at a time, gave a complete clean result on a machine at full load, and an earlier network cut-off would have lost only one part. Why it worked: the job count followed the measured CPU load.
+
+HK-D02.1 | FAILURE | Replacing a text-mode capture in `run_git` by file output dropped the conversion of a lone carriage return, a change of behavior nobody asked for. Layer: author; found by the new contract test. Rule: when an I/O primitive is replaced, list what the old one did implicitly (newline conversion, decoding, stdin) and keep it.
+
+HK-D02.1 | SHORTCOMING | "Permission denied" on the hook runner was treated as a transient error to retry, although it was blocking the operator's own messages in every project. Layer: author. Rule: count a repeated environment error in the session logs at its second occurrence and report it, instead of retrying silently.
+
+HK-D02.1 | SHORTCOMING | Two lines added to the output of `delivery-scope` broke five existing tests that read the whole output. Layer: author; found by the tester run. Rule: before changing what a command prints, search the tests and tools that parse it, and prefer a documentation fix when the data is already there.
+
+HK-D02.1 | FAILURE | The first fix for "a failed git call allows a delivery" handled only the timeout and cannot-start codes, so any other git failure still read as "not a repository" and allowed it. Layer: author and four internal reviewers; found by GPT-PM. Rule: in a gate, list the results that prove the allowing state and deny all others; do not list the failures.
+
+HK-D02.1 | FAILURE | A check meant to prove that `.git` is absent used `os.path.lexists`, which returns False for an access error as well, so an unreadable folder still allowed delivery. Layer: author; found by GPT-PM. Rule: when absence is the proof, use a call that raises (`lstat`) and accept only FileNotFoundError; `exists`, `lexists` and `is_file` hide errors.
+
+HK-D02.1 | FAILURE | Several hours went into review rounds and test runs for a delivery that recorded conditions already excluded (open B114 and B115, commits that belong to no task, a wrong sprint branch in the ledger). Layer: author. Rule: before the first step of a delivery, run the read-only checks of approve and push on the real branch and read the decision log for the branch name; report what blocks before starting any review or regression.
+
+HK-D02.1 | FAILURE | The decision log said the 2026-12-13 commits had passed no recorded review, and the delivery was planned around that. The ledger's own approval record and the PM Bridge log show eight reviews and a final approval. Layer: author. Rule: before writing that a commit was never reviewed, search the review message log and the ledger approval for its SHA.
+
+HK-D02.1 | SHORTCOMING | A regression was compared with the start of the task verify, so an overlapping run counted as later; GPT-PM named it in six receipts of old commits. Layer: author and earlier tests, which used runs of zero length. Rule: "after" between two runs means start after the other's end; test it with overlapping runs.
+
+HK-D02.1 | SHORTCOMING | The operator was given an antivirus exclusion as the likely fix for the hook error, and the error came back within minutes. Layer: author. Rule: name an unproven cause as a test, and measure under the real load (many hooks at once), not with single process starts.
+
+HK-D02.1 | SHORTCOMING | A new check kept a fallback for old records, and the fallback accepted exactly the overlap the check was added to refuse; my own test fixed that as expected behavior. Layer: author; found by GPT-PM. Rule: when old evidence lacks the field a gate now needs, refuse it and ask for new evidence; do not fall back to the weaker field.
+
+HK-D02.1 | SHORTCOMING | A path was handed to git as a pathspec, so a folder named `[o]ld` matched the history of `old` and a user's file could count as a shipped one. Layer: author; found by the tester. Rule: a path from data goes to git with `:(literal)`.
+
+HK-D02.1 | SHORTCOMING | "Does this branch exist" was asked with a git command that also resolves expressions and, on Windows, other letter cases, so an ownership check could be passed with a second spelling. Layer: author; found by the reviewer and the tester. Rule: validate a name against the exact list (`for-each-ref`), not by asking whether it resolves.
+
+HK-D02.1 | SUCCESS | An advisory sprint review was asked before the hour-long regression and found seven real defects; the formal order would have found them after it. Why it worked: the request said it was not an approval request, listed the recorded limits and asked for a failing scenario per finding. Rule: before a long regression, ask for the sweep that can invalidate it.
+
+HK-D02.1 | SHORTCOMING | A log was sanitized in the branch the finding named, and two other branches kept writing the same text; a parser was fixed for the quoted example only. Layer: author; found by GPT-PM. Rule: fix the class, not the example: list every writer of the log and every spelling the rule must cover before editing.
+
+HK-D02.1 | SHORTCOMING | The first task verify ran five heavy test processes on a machine at 86-99 % CPU and could not be counted. Layer: author of the brief. Rule: measure the load before a tester run and choose the number of processes and the limits from it.
+
+HK-D02.1 | SHORTCOMING | A change that drops an approval after a new verify altered the refusal text that an older test reads, and it was committed before that test file had run; the hour-long regression found it. Layer: author. Rule: when a command starts to delete a record, first run every test file that asserts on refusals built from that record, before the commit.
+
+HK-TESTSTAND.1 | SHORTCOMING | A merge of an unreviewed branch (claude/b94-rules-gate) and three rule commits were put on local main while another open sprint was being delivered from its own branch, so main could not be approved or pushed until that sprint landed and was merged back; two sessions also used the same backlog numbers B133 to B135. Layer: author. Rule: before committing on main, read `ledger.py status` for open sprints and the live origin tip, and take backlog numbers only after fetching origin.

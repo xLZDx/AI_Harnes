@@ -1,7 +1,9 @@
 """Regression coverage for task-commit reviews and separate sprint delivery approval."""
+import hashlib
 import json
 import importlib.util
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -62,6 +64,55 @@ def _review(repo, sha, request_id, env=None):
 def _approve(repo, sha, request_id, env=None):
     return h.ledger(repo, "approve", "--sprint", "S1", "--head", sha,
                     "--request-id", request_id, env=env)
+
+
+def _verify_and_regress(repo):
+    """Record the passing task verify and the later full-sprint regression that sprint approval requires, each backed by
+    a confirmed tester run bound to the current HEAD (as the lifecycle hooks record it)."""
+    env = {"HARNESS_HOOK_STATE": str(repo.parent / (repo.name + "-state"))}
+    folder = Path(env["HARNESS_HOOK_STATE"]) / "agents"
+    folder.mkdir(parents=True, exist_ok=True)
+    tester = "functional-test-reviewer"
+    for args in (("verify", "S1-T1", "--result", "pass"), ("sprint-regression", "S1", "--covered-tasks", "S1-T1")):
+        start = time.time()  # the second run starts after the first, as a regression must
+        run = {"type": tester, "start": start, "stop": start + 1, "project": str(repo.resolve()), "session": "s",
+               "head_at_stop": h.head(repo), "product_diff_hash": hashlib.sha256(b"").hexdigest(),
+               "snapshot_ok": True, "snapshot_version": 5}
+        (folder / "active.json").write_text(json.dumps({"agents": [run]}), encoding="utf-8")
+        result = h.ledger(repo, *args, "--evidence", "ran", "--by", tester, env=env)
+        assert result.rc == 0, result.all
+
+
+def _with_origin(repo, *branches):
+    """A bare origin holding the current HEAD as each protected branch; returns (baseline sha, push URL)."""
+    bare = h.fresh("commit_review_origin") / "origin.git"
+    assert h.git(repo, "init", "-q", "--bare", str(bare)).rc == 0
+    assert h.git(repo, "remote", "add", "origin", str(bare)).rc == 0
+    for branch in branches:
+        assert h.git(repo, "push", "-q", "origin", f"HEAD:refs/heads/{branch}").rc == 0
+        assert h.git(repo, "fetch", "-q", "origin").rc == 0
+    return h.head(repo), h.git(repo, "remote", "get-url", "--push", "origin").out.strip()
+
+
+def _with_marker(repo, records, request_id):
+    """Add the delivery-range marker for protected main to the outbound request request_id."""
+    scope = h.ledger(repo, "delivery-scope", "--target", "main")
+    assert scope.rc == 0, scope.all
+    for row in records:
+        if row["direction"] == "outbound" and row["reviewRequestId"] == request_id:
+            row["text"] += scope.out
+    return records
+
+
+def _saved_approval(repo, url, base, target, head, request_id, reply_id, **extra):
+    """Persist an approval as an earlier version would have, bound to the protected target."""
+    ledger = h.load_ledger(repo)
+    ledger["approval"] = {"head": head, "by": "GPT-PM", "at": "2026-01-01T00:00:00Z", "evidence": "",
+                          "request_id": request_id, "reply_id": reply_id, "delivery_target": target,
+                          "delivery_base": base, "delivery_remote": hashlib.sha256(url.encode("utf-8")).hexdigest(),
+                          "delivery_branch": "main", **extra}
+    (repo / ".harness" / "ledger.json").write_text(
+        json.dumps(ledger, indent=1) + "\n", encoding="utf-8", newline="\n")
 
 
 def test_each_task_commit_records_its_own_approve_or_revise_review():
@@ -147,6 +198,7 @@ def test_distinct_sprint_approval_allows_delivery_and_new_commit_invalidates_it(
     for sha, request_id in ((first, commit_one), (second, commit_two)):
         reviewed = _review(repo, sha, request_id, env)
         assert reviewed.rc == 0, reviewed.all
+    _verify_and_regress(repo)
     approved = _approve(repo, approved_head, sprint_id, env)
     assert approved.rc == 0, approved.all
     approval = h.load_ledger(repo)["approval"]
@@ -188,6 +240,7 @@ def test_latest_revise_blocks_sprint_until_fix_commit_is_approved():
     ])
     fixed_review = _review(repo, fix, fix_id, env)
     assert fixed_review.rc == 0, fixed_review.all
+    _verify_and_regress(repo)
     delivery = _approve(repo, fix, delivery_id, env)
     assert delivery.rc == 0, delivery.all
 
@@ -202,6 +255,7 @@ def test_updated_revise_reply_invalidates_unchanged_sprint_delivery_head():
     ])
     reviewed = _review(repo, sha, commit_id, env)
     assert reviewed.rc == 0, reviewed.all
+    _verify_and_regress(repo)
     approved = _approve(repo, sha, sprint_id, env)
     assert approved.rc == 0, approved.all
 
@@ -218,6 +272,7 @@ def test_updated_revise_reply_invalidates_unchanged_sprint_delivery_head():
     outgoing = f"refs/heads/main {sha} refs/heads/origin/main {'0' * 40}\n"
     result = h.ledger(repo, "check-approval", env=env, inp=outgoing)
     assert result.rc != 0 and "approval ok" not in result.all, result.all
+    assert "invalid commit review receipt" in result.all, result.all
 
 
 def test_integrated_sprint_work_rejects_legacy_approval_for_head_and_sha_sources():
@@ -281,6 +336,7 @@ def test_approved_correction_on_another_branch_is_not_covered_by_sprint_head():
 
 def test_squashed_sprint_commit_cannot_use_legacy_approval_or_explicit_sha_push():
     repo = _repo("commit_review_squash_legacy", branch="sprint/s1")
+    base, url = _with_origin(repo, "main", "master")
     assert h.git(repo, "checkout", "-b", "sprint/s1").rc == 0
     sprint_sha = _task_commit(repo, "feature.py", "feature = True\n")
     assert h.git(repo, "checkout", "main").rc == 0
@@ -292,19 +348,18 @@ def test_squashed_sprint_commit_cannot_use_legacy_approval_or_explicit_sha_push(
     assert h.git(repo, "merge-base", "--is-ancestor", sprint_sha, squash_head).rc == 1
 
     request_id = _request(91)
-    env = _write_pm(repo, _legacy_pm_record(request_id, repo.name, squash_head, "legacy-91"))
-    approval = h.ledger(repo, "approve", "--head", squash_head, "--request-id", request_id, env=env)
+    env = _write_pm(repo, _with_marker(
+        repo, _legacy_pm_record(request_id, repo.name, squash_head, "legacy-91"), request_id))
+    approval = h.ledger(repo, "approve", "--target", "main", "--head", squash_head,
+                        "--request-id", request_id, env=env)
     assert approval.rc != 0 and h.load_ledger(repo).get("approval") is None, approval.all
+    assert "unaccounted active sprint work: S1" in approval.all, approval.all
 
     # Model a prior-version approval so the pre-push guard is independently exercised.
-    ledger = h.load_ledger(repo)
-    ledger["approval"] = {"head": squash_head, "by": "GPT-PM", "at": "2026-01-01T00:00:00Z",
-                          "evidence": "", "request_id": request_id, "reply_id": "legacy-91"}
-    (repo / ".harness" / "ledger.json").write_text(
-        json.dumps(ledger, indent=1) + "\n", encoding="utf-8", newline="\n")
     for target in ("main", "master"):
-        outgoing = f"{squash_head} {squash_head} refs/heads/{target} {'0' * 40}\n"
-        delivery = h.ledger(repo, "check-approval", env=env, inp=outgoing)
+        _saved_approval(repo, url, base, target, squash_head, request_id, "legacy-91")
+        outgoing = f"{squash_head} {squash_head} refs/heads/{target} {base}\n"
+        delivery = h.ledger(repo, "check-approval", "--remote", "origin", "--url", url, env=env, inp=outgoing)
         assert delivery.rc != 0 and "unscoped delivery" in delivery.all.lower(), (target, delivery.all)
     assert sprint_sha in h.task(repo, "S1-T1")["commits"]
 
@@ -317,6 +372,7 @@ def test_protected_delivery_rejects_partial_coverage_when_another_sprint_is_unac
         task = h.ledger(repo, "task-add", "--sprint", sprint_id, "--title", "work", "--risk", "local")
         assert task.rc == 0, task.all
 
+    base, url = _with_origin(repo, "main")
     assert h.git(repo, "checkout", "-b", "sprint/a").rc == 0
     commit_a = h.commit(repo, "a.py", "a = True\n", "Sprint A work", "Task: S1-T1")
     recorded_a = h.ledger(repo, "commit-hook")
@@ -341,25 +397,22 @@ def test_protected_delivery_rejects_partial_coverage_when_another_sprint_is_unac
     assert (repo / "b.py").read_text(encoding="utf-8") == "b = True\n"
 
     commit_request, sprint_request = _request(101), _request(102)
-    env = _write_pm(repo, [
+    env = _write_pm(repo, _with_marker(repo, [
         *_pm_record(commit_request, repo.name, "COMMIT S1-T1", commit_a, "APPROVE", "reply-101"),
         *_pm_record(sprint_request, repo.name, "SPRINT S1", combined_head, "APPROVE", "reply-102"),
-    ])
+    ], sprint_request))
     commit_review = h.ledger(repo, "review-commit", "S1-T1", "--head", commit_a,
                              "--request-id", commit_request, env=env)
     assert commit_review.rc == 0, commit_review.all
-    sprint_approval = _approve(repo, combined_head, sprint_request, env)
+    sprint_approval = h.ledger(repo, "approve", "--target", "main", "--sprint", "S1", "--head", combined_head,
+                               "--request-id", sprint_request, env=env)
     assert sprint_approval.rc != 0 and "unaccounted active sprint work: S2" in sprint_approval.all, sprint_approval.all
     assert h.load_ledger(repo).get("approval") is None
 
     # Model an older saved S1-scoped approval so the independent pre-push guard is exercised.
-    ledger = h.load_ledger(repo)
-    ledger["approval"] = {"head": combined_head, "by": "GPT-PM", "at": "2026-01-01T00:00:00Z",
-                          "evidence": "", "request_id": sprint_request, "reply_id": "reply-102", "sprint": "S1"}
-    (repo / ".harness" / "ledger.json").write_text(
-        json.dumps(ledger, indent=1) + "\n", encoding="utf-8", newline="\n")
-    outgoing = f"{combined_head} {combined_head} refs/heads/main {'0' * 40}\n"
-    pre_push = h.ledger(repo, "check-approval", env=env, inp=outgoing)
+    _saved_approval(repo, url, base, "main", combined_head, sprint_request, "reply-102", sprint="S1")
+    outgoing = f"{combined_head} {combined_head} refs/heads/main {base}\n"
+    pre_push = h.ledger(repo, "check-approval", "--remote", "origin", "--url", url, env=env, inp=outgoing)
     assert pre_push.rc != 0 and "unaccounted active sprint work: S2" in pre_push.all, pre_push.all
 
 
