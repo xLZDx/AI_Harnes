@@ -344,11 +344,11 @@ def ledger_open_tasks(root: Path, mine: set, branches: list[str] | None = None) 
         out = []
         for t in sprint["tasks"]:
             blocked = t.get("blocked")
-            valid_block = (isinstance(blocked, dict)
-                           and blocked.get("class") in {"OPERATOR", "EXTERNAL", "PROHIBITED"}
-                           and isinstance(blocked.get("cause"), str)
-                           and bool(blocked["cause"].strip()))
-            if t.get("state") in OPEN_STATES_SKIP or valid_block:
+            valid_block = _agentio.valid_blocked_marker(blocked)  # same contract as the push gate
+            bad_disposition = (t.get("state") in _agentio.DISPOSITION_STATES
+                               and not _agentio.valid_disposition(t))  # NB-01: open, as the push gate refuses it
+            if not bad_disposition and (t.get("state") in OPEN_STATES_SKIP or valid_block
+                                        or _agentio.valid_disposition(t)):
                 continue
             if mine and t["id"] not in mine:
                 continue  # attribution does not depend on the state: with own ids, only own tasks hold this session

@@ -2,13 +2,14 @@
 """Operator rules gate (recovery plan R1 and R2): PreToolUse on the shell tool of Claude Code (Bash, PowerShell) and
 Codex (Bash). One mechanism for every project and both clients.
 
-R1, operator rule 4 (functional/E2E tests by test agents before commit & at sprint end; no pytest/vitest/npm test/lint/typecheck/build/verify/CI):
-  deny   pytest, vitest, jest, npm/pnpm/yarn/bun test, lint (npm run lint, eslint, ruff, flake8, pylint, biome),
-         typecheck (tsc --noEmit, npm run typecheck, mypy, pyright), build (npm run build, vite build), any `verify` script;
-         `gh workflow run|enable`, `gh run rerun|watch`, `gh run view --log*`, `gh pr checks`;
-         full test suites without a named test file.
-  A permitted test command (e.g. `python tests/functional_x.py`, `node tests/e2e_x.mjs`, `playwright test <file>`)
-  is allowed only for a test agent (functional-test-reviewer, tdd-guide, e2e-runner).
+R1, operator rule 4 (tests only at sprint end, by test agents; no lint, typecheck, verify, CI):
+  deny   full test suites (`npm test`, `npm run test`, `pnpm|yarn test`, bare `vitest`/`jest`, bare `pytest`,
+         `python -m pytest`, bare `python -m unittest`) without a named test file;
+         lint (npm run lint, eslint, ruff, flake8, pylint, biome), typecheck (tsc --noEmit, npm run typecheck, mypy,
+         pyright), any `verify` script; `gh workflow run|enable`, `gh run rerun|watch`, `gh run view --log*`,
+         `gh pr checks`.
+  A test command that names explicit test files is allowed only for a test agent (functional-test-reviewer,
+  tdd-guide, e2e-runner) or, in the main session, as a plain `python <test script>` run by path.
 R2: `git push` and `gh pr create` are allowed only when the ledger approval covers the actual outgoing source and every
   task of its active sprint is verified or done (or explicitly blocked). A repo without a harness ledger is allowed (logged).
 
@@ -27,13 +28,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 TEST_AGENTS = {"functional-test-reviewer", "tdd-guide", "e2e-runner"}
-RULE4 = ("Operator rule 4 (tests authored & run by functional-test-reviewer/tdd-guide/e2e-runner before each commit "
-         "and as a full sprint re-run at sprint end; pytest, vitest, npm test, lint, typecheck, build, verify scripts and CI are prohibited)")
-ALTERNATIVE = ("Allowed instead: ask functional-test-reviewer, tdd-guide or e2e-runner to write and run focused "
-               "functional/E2E test scripts (for example `node tests/functional_x.mjs`, `python tests/functional_x.py`, "
-               "`playwright test tests/e2e_x.spec.ts`), never `pytest`, `vitest`, `npm test`, `build`, `lint`, `typecheck`, or `verify`.")
+RULE4 = "Operator rule 4 (tests run only at sprint end, written and run by test agents; no full suites, lint, typecheck, verify scripts or CI)"
+ALTERNATIVE = ("Allowed instead: ask functional-test-reviewer, tdd-guide or e2e-runner to run the task's own named test "
+               "files (for example `pytest tests/test_x.py`, `npx vitest run path/to/file.test.ts`); the main session "
+               "may run a plain `python -I tests/test_x.py`.")
 FILE_RE = re.compile(r"\.(py|[cm]?[jt]sx?|dart|go|rs|java|kt|cs|rb|php)(::|:\d+|$)", re.I)
-VERIFY_FILE_RE = re.compile(r"^verify([_.-][\w.-]*)?\.(py|sh|ps1|js|mjs|cjs|bat|cmd)$", re.I)
+VERIFY_FILE_RE = re.compile(r"^verify([_.-][\w.-]*)?\.(py|sh|ps1|js|mjs|cjs|ts|tsx|mts|cts|bat|cmd)$", re.I)
 PY_BASES = {"python", "python3", "py", "pypy", "pypy3"}
 SHELLS = {"bash", "sh", "zsh", "dash", "pwsh", "powershell", "cmd"}
 WRAPPERS = {"env", "time", "call", "nohup", "sudo", "doas", "command", "exec", "start-process", "poetry", "pipenv", "uv",
@@ -240,9 +240,10 @@ def looks_like_test(a: str) -> bool:
     return any(d.lower() in TEST_DIRS for d in parts[:-1])
 
 
-def has_file(args: list[str]) -> bool:
-    """True when a test-looking path appears that is not the value of a flag (a config / plugin / setup file is no test)."""
-    skip = False
+def only_files(args: list[str], is_file=looks_like_test, vflags: frozenset = frozenset()) -> bool:
+    """True when the run is bounded to named test files: at least one target, and every argument that is not a flag or a
+    flag's value is such a file. A directory, a glob or a bare filter beside a file widens the run."""
+    skip, found = False, False
     for a in args:
         if skip:
             skip = False
@@ -250,12 +251,42 @@ def has_file(args: list[str]) -> bool:
         if a == "--":
             continue
         if is_flag(a):
-            if "=" not in a and a in TEST_VFLAGS:
+            if "=" not in a and (a in TEST_VFLAGS or a in vflags or a in ("--tb", "--maxfail", "--timeout")):
                 skip = True
             continue
-        if looks_like_test(a):
-            return True
-    return False
+        if any(c in a for c in "*?[{") and "::" not in a:
+            return False
+        if not is_file(a):
+            return False
+        found = True
+    return found
+
+
+def path_like_test(a: str, cwd) -> bool:
+    """vitest and jest read a positional as a filter, so a bare name can match many files: it must be a path."""
+    return looks_like_test(a) and ("/" in a or "\\" in a or os.path.isfile(os.path.join(str(cwd), a)))
+
+
+def script_runtime(b: str, rest: list[str], cwd: str) -> list[tuple]:
+    """node / tsx / ts-node / deno: their own test runners, verify scripts and test scripts run by path."""
+    plain = skip_flags(rest, {"-r", "--require", "--loader", "--import", "--env-file"})
+    if b == "node" and any(a == "--test" or a.startswith("--test=") for a in rest):
+        return [("named-test" if only_files(rest) else "full-test", "node --test", cwd)]
+    if b == "deno" and plain and plain[0].lower() == "test":
+        return [("named-test" if only_files(plain[1:]) else "full-test", "deno test", cwd)]
+    if b == "deno" and plain and plain[0].lower() == "run":
+        plain = skip_flags(plain[1:], set())
+    script = plain[0] if plain else ""
+    if not script:
+        return []
+    sname = script.replace("\\", "/").rsplit("/", 1)[-1]
+    if VERIFY_FILE_RE.match(sname):
+        return [("verify", f"verify script {sname}", cwd)]
+    sp = script.replace("\\", "/").lower()
+    if (re.search(r"(^|/)(tests?|e2e)/", sp)
+            or re.search(r"(^|/)(test_|functional_|e2e_)[^/]*\.([cm]?[jt]s)$|(\.|_)(test|spec)\.([cm]?[jt]s)$", sp)):
+        return [("named-test", f"{b} {sname}", cwd)]
+    return []
 
 
 def skip_flags(args: list[str], vflags: set) -> list[str]:
@@ -330,8 +361,6 @@ def script_kind(name: str) -> str:
         return "lint"
     if re.fullmatch(r"(typecheck|type-check|types?|tsc|check-types|tsc[:_.-].*|typecheck[:_.-].*|type-check[:_.-].*)", n):
         return "typecheck"
-    if re.fullmatch(r"(build|build[:_.-].*|.*[:_.-]build)", n):
-        return "build"
     if re.fullmatch(r"(test|tests|test[:_.-].*|(unit|e2e|integration)[:_-]?test.*)", n):
         return "test"
     return ""
@@ -440,7 +469,8 @@ def classify(tokens: list[str], cwd: str, depth: int = 0, command_env: bool = Fa
             return []
         sub, after = args[0].lower(), args[1:]
         if sub in ("test", "t", "tst"):
-            return [("prohibited-test", f"{b} test", cwd)]
+            named = b == "bun" and only_files(after)
+            return [("named-test" if named else "full-test", f"{b} test", cwd)]
         if sub in ("run", "run-script", "run-s", "run-p"):
             after = skip_flags(after, PKG_VFLAGS)
             if not after:
@@ -448,7 +478,7 @@ def classify(tokens: list[str], cwd: str, depth: int = 0, command_env: bool = Fa
             script = after[0]
             k = script_kind(script)
             if k == "test":
-                return [("prohibited-test", f"{b} run {script}", cwd)]
+                return [("full-test", f"{b} run {script}", cwd)]
             if k:
                 return [(k, f"{b} run {script}", cwd)]
             return []
@@ -463,7 +493,7 @@ def classify(tokens: list[str], cwd: str, depth: int = 0, command_env: bool = Fa
             return classify([b, *a2], cwd, depth + 1, True) if a2 else []
         k = script_kind(sub)
         if k == "test":
-            return [("named-test" if has_file(after) else "full-test", f"{b} {sub}", cwd)]
+            return [("full-test", f"{b} {sub}", cwd)]
         if k:
             return [(k, f"{b} {sub}", cwd)]
         return classify(args, cwd, depth + 1, True) if b in ("pnpm", "yarn", "bun") else []
@@ -488,50 +518,29 @@ def classify(tokens: list[str], cwd: str, depth: int = 0, command_env: bool = Fa
                 return [("py-script-test", "python test script", cwd)]
         return []
 
-    if b in ("pytest", "py.test", "vitest", "jest"):
-        return [("prohibited-test", b, cwd)]
+    if b in ("pytest", "py.test"):
+        return [("named-test" if only_files(rest) else "full-test", "pytest", cwd)]
     if b == "unittest":
         names = [a for a in rest if not is_flag(a) and a.lower() != "discover"]
         return [("named-test" if names and "discover" not in [a.lower() for a in rest] else "full-test", "unittest", cwd)]
+    if b in ("vitest", "jest"):
+        targets = rest[1:] if rest[:1] == ["run"] else rest
+        bounded = only_files(targets, lambda a: path_like_test(a, cwd))
+        return [("named-test" if bounded else "full-test", b, cwd)]
     if b in ("flutter", "dart", "go", "cargo", "playwright", "dotnet", "mvn", "mvnw", "gradle", "gradlew"):
         r = classify_runner(b, rest, cwd)
+        if r:
+            return r
+    if b in ("node", "tsx", "ts-node", "deno"):
+        r = script_runtime(b, rest, cwd)
         if r:
             return r
     if b in ("eslint", "eslint_d", "ruff", "flake8", "pylint", "biome"):
         return [("lint", b, cwd)]
     if b in ("mypy", "pyright", "basedpyright"):
         return [("typecheck", b, cwd)]
-    if b == "vite":
-        plain = [a.lower() for a in rest if not is_flag(a)]
-        if plain and plain[0] == "build":
-            return [("build", "vite build", cwd)]
-    if b in ("webpack", "esbuild", "rollup", "parcel", "tsup"):
-        plain = [a.lower() for a in rest if not is_flag(a)]
-        info_only = any(a in ("-v", "--version", "-h", "--help") for a in rest)
-        if not info_only and not (plain and plain[0] in ("serve", "dev", "info", "init")):
-            return [("build", f"{b} build", cwd)]
-    if b == "turbo":
-        plain = [a.lower() for a in rest if not is_flag(a)]
-        if "build" in plain:
-            return [("build", "turbo build", cwd)]
-    if b in ("node", "tsx", "ts-node", "deno", "bun"):
-        plain = [a for a in rest if not is_flag(a)]
-        if b in ("deno", "bun") and plain and plain[0].lower() == "test":
-            return [("prohibited-test", f"{b} test", cwd)]
-        script = plain[0] if plain else ""
-        if script:
-            sname = script.replace("\\", "/").rsplit("/", 1)[-1]
-            if VERIFY_FILE_RE.match(sname):
-                return [("verify", f"verify script {sname}", cwd)]
-            sp = script.replace("\\", "/").lower()
-            if (re.search(r"(^|/)(tests?|e2e)/", sp)
-                    or re.search(r"(^|/)(test_|functional_|e2e_)[^/]*\.([cm]?[jt]s)$|(\.|_)(test|spec)\.([cm]?[jt]s)$", sp)):
-                return [("named-test", f"{b} {sname}", cwd)]
-    if b == "tsc":
-        if any(a.lower() in ("--noemit", "-noemit") for a in rest):
-            return [("typecheck", "tsc --noEmit", cwd)]
-        if not any(a.lower() in ("-v", "--version", "-h", "--help", "--init", "--showconfig") for a in rest):
-            return [("build", "tsc", cwd)]
+    if b == "tsc" and any(a.lower() in ("--noemit", "-noemit") for a in rest):
+        return [("typecheck", "tsc --noEmit", cwd)]
     if VERIFY_FILE_RE.match(toks[0].replace("\\", "/").rsplit("/", 1)[-1]):
         return [("verify", "verify script " + toks[0].replace("\\", "/").rsplit("/", 1)[-1], cwd)]
     return []
@@ -542,21 +551,19 @@ def classify_runner(b: str, rest: list[str], cwd: str) -> list[tuple]:
     args = [a for a in rest if not a.startswith("+")]  # cargo +nightly test
     plain = [a for a in args if not is_flag(a)]
     sub = plain[0].lower() if plain else ""
-    ext_named = lambda ext: has_file(args) or any(not is_flag(a) and a.lower().endswith(ext) for a in args)  # noqa: E731
+    after = args[args.index(plain[0]) + 1:] if plain else []
     if b in ("flutter", "dart") and sub == "test":
-        return [("named-test" if ext_named(".dart") else "full-test", f"{b} test", cwd)]
-    if b == "flutter" and sub == "build":
-        return [("build", "flutter build", cwd)]
-    if b == "dart" and sub == "compile":
-        return [("build", "dart compile", cwd)]
+        named = only_files(after, lambda a: a.lower().endswith(".dart") and looks_like_test(a),
+                           frozenset({"--name", "--plain-name", "--tags", "--concurrency"}))
+        return [("named-test" if named else "full-test", f"{b} test", cwd)]
     if b == "go" and sub == "test":
-        named = any(not is_flag(a) and a.lower().endswith("_test.go") for a in args)
+        named = only_files(after, lambda a: a.lower().endswith("_test.go"), frozenset({"-run", "-count", "-timeout"}))
         return [("named-test" if named else "full-test", "go test", cwd)]
     if b == "cargo" and sub == "test":
         named = any(a == "--test" or a.startswith("--test=") for a in args)
         return [("named-test" if named else "full-test", "cargo test", cwd)]
     if b == "playwright" and sub == "test":
-        return [("named-test" if has_file(args[args.index(plain[0]) + 1:]) else "full-test", "playwright test", cwd)]
+        return [("named-test" if only_files(after, vflags=frozenset({"--grep", "-g"})) else "full-test", "playwright test", cwd)]
     if b == "dotnet" and sub == "test":
         return [("full-test", "dotnet test", cwd)]
     if b in ("mvn", "mvnw") and "test" in [a.lower() for a in plain]:
@@ -684,84 +691,66 @@ def _safe_find_ledger(cwd: str):
         return None, "not a git repository"
 
 
+DELIVERY_FORM = ("git push --no-follow-tags --recurse-submodules=no <remote URL> "
+                 "<full approved sha>:refs/heads/<branch>")
+
+
 def _resolve_outgoing_push(cwd: str, args: tuple[str, ...]):
-    """Resolve only a plain configured-remote push with one explicit source:destination refspec."""
+    """Accept only a push whose every effect is fixed by the command itself (GPT-PM 72cb86f MAJOR-01):
+    `git push --no-follow-tags --recurse-submodules=no <URL> <full sha>:refs/heads/<branch>`.
+    A URL (not a remote name) means no remote.<name>.* setting (push refspecs, mirror, pushurl) is consulted; the two
+    flags override push.followTags and push.recurseSubmodules from any config; the object id cannot move. The URL must
+    be the single push URL of a configured remote, and no url.*.insteadOf / pushInsteadOf rewrite may exist.
+    Returns ((remote name, destination branch, sha, destination branch, url), None) or (None, reason)."""
     import _agentio
-    bad = "push destination/refspec is ambiguous; use `git push <remote> <branch>:refs/heads/<branch>`"
-    if "--command-scoped-env" in args:
-        return None, "wrapped, environment-modified or compound push is unsupported; use a standalone git push or git -C push"
-    remote, specs, i = None, [], 0
-    valued = {"--repo", "--receive-pack", "--exec", "--push-option", "-o"}
-    while i < len(args):
-        a = args[i]
-        if a in ("-u", "--set-upstream", "--porcelain", "--progress", "--quiet", "-q", "--verbose", "-v"):
-            i += 1; continue
-        if a in ("--force", "-f", "--force-with-lease", "--force-if-includes", "--mirror", "--all", "--tags",
-                 "--follow-tags", "--delete", "-d", "--atomic", "--prune", "--no-verify", "--receive-pack") or a.startswith("+"):
-            return None, bad + " (force, mirror, deletion, or special push option denied)"
-        if a.startswith("--"):
-            if a not in valued or i + 1 >= len(args) or a != "--repo":
-                return None, bad
-            if remote is not None:
-                return None, bad
-            remote = args[i + 1]; i += 2; continue
-        if a.startswith("-"):
-            return None, bad
-        if remote is None:
-            remote = a
+    bad = "push form not accepted; use `" + DELIVERY_FORM + "`"
+    if "--command-scoped-env" in args or "--global-config-override" in args:
+        return None, "wrapped, -c/config-overridden, environment-modified or compound push is unsupported; use " + DELIVERY_FORM
+    flags, words = set(), []
+    for a in args:
+        if a in ("--no-follow-tags", "--recurse-submodules=no", "--porcelain", "--progress", "--quiet", "-q",
+                 "--verbose", "-v"):
+            flags.add(a)
+        elif a.startswith("-") or a.startswith("+"):
+            return None, bad + f" (option {a} denied)"
         else:
-            specs.append(a)
-        i += 1
-    if not remote or len(specs) != 1:
+            words.append(a)
+    if not {"--no-follow-tags", "--recurse-submodules=no"} <= flags or len(words) != 2:
         return None, bad
-    if re.search(r"[$`%*?\[\]]", remote + specs[0]):
+    url, spec = words
+    if re.search(r"[$`%*?\[\]\s]", url + spec):
         return None, bad
-    configured = _agentio.run_git(["remote", "get-url", "--push", "--all", remote], cwd=cwd)
-    fetched = _agentio.run_git(["remote", "get-url", "--all", remote], cwd=cwd)
-    push_urls = configured.stdout.splitlines()
-    fetch_urls = fetched.stdout.splitlines()
-    if (configured.returncode or fetched.returncode or len(push_urls) != 1 or len(fetch_urls) != 1
-            or not push_urls[0].strip() or push_urls[0].strip() != fetch_urls[0].strip()):
-        return None, "push remote is not a configured remote with a resolvable push URL"
-    for key, allowed in (("push.followTags", {"false"}), ("push.recurseSubmodules", {"false", "no", "off", "0"}),
-                         (f"remote.{remote}.mirror", {"false"})):
-        cfg_args = ["config", "--get-all", key]
-        if key != "push.recurseSubmodules":
-            cfg_args.insert(1, "--type=bool")
-        cfg = _agentio.run_git(cfg_args, cwd=cwd)
-        if cfg.returncode == 1 and not cfg.stdout.strip():
-            continue
-        values = [v.strip().lower() for v in cfg.stdout.splitlines()]
-        if cfg.returncode != 0 or len(values) != 1 or values[0] not in allowed:
-            return None, f"configured {key} may add writes beyond the explicit branch refspec, or cannot be read safely"
-    spec = specs[0]
-    if ":" in spec:
-        src, dst = spec.split(":", 1)
-    elif re.fullmatch(r"[A-Za-z0-9._/-]+", spec) and not spec.startswith("-"):
-        # Git's explicit `git push origin branch` maps the branch to the same remote branch.
-        src = spec
-        dst = spec if spec.startswith("refs/heads/") else "refs/heads/" + spec
-    else:
+    # A literal URL only: a scheme URL or scp-like user@host:path, never something git could read as a remote name.
+    if not re.fullmatch(r"(?:https|ssh|file)://[^\s]+|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^\s]+", url):
+        return None, bad + " (the destination must be a literal https://, ssh://, file:// or user@host:path URL)"
+    listing = _agentio.run_git(["remote"], cwd=cwd)
+    if listing.returncode:
+        return None, "configured remotes cannot be read"
+    if url in listing.stdout.split():
+        return None, "the destination is also a remote name; use the literal URL"
+    owners = []
+    for name in listing.stdout.split():
+        pushed = _agentio.run_git(["remote", "get-url", "--push", "--all", name], cwd=cwd)
+        urls = [u.strip() for u in pushed.stdout.splitlines() if u.strip()]
+        if pushed.returncode == 0 and urls == [url]:
+            owners.append(name)
+    if len(owners) != 1:
+        return None, "the URL must be the single push URL of exactly one configured remote"
+    rewrite = _agentio.run_git(["config", "--get-regexp", r"^url\..*\.(insteadof|pushinsteadof)$"], cwd=cwd)
+    if rewrite.returncode not in (0, 1) or rewrite.stdout.strip():
+        return None, "url.*.insteadOf / pushInsteadOf is configured or unreadable; it can redirect the push URL"
+    if ":" not in spec:
         return None, bad + " (implicit destination is not accepted)"
-    if not src or not dst or dst.startswith("+") or not dst.startswith("refs/heads/") or not re.fullmatch(r"refs/heads/[A-Za-z0-9._/-]+", dst):
+    src, dst = spec.split(":", 1)
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", src):
+        return None, bad + " (source must be the full commit id, not a branch or HEAD)"
+    if not re.fullmatch(r"refs/heads/[A-Za-z0-9._/-]+", dst):
         return None, bad + " (deletions and non-branch destinations are denied)"
-    if src == "HEAD":
-        branch = _agentio.run_git(["symbolic-ref", "--quiet", "--short", "HEAD"], cwd=cwd)
-        src_branch = branch.stdout.strip() if branch.returncode == 0 else ""
-        rev = "HEAD"
-    else:
-        if src.startswith("refs/heads/"):
-            src_branch = src[len("refs/heads/"):]
-            rev = src
-        elif re.fullmatch(r"[A-Za-z0-9._/-]+", src):
-            src_branch = src
-            rev = "refs/heads/" + src
-        else:
-            return None, bad + " (source must be a branch name or HEAD)"
-    resolved = _agentio.run_git(["rev-parse", "--verify", rev + "^{commit}"], cwd=cwd)
-    if resolved.returncode or not re.fullmatch(r"[0-9a-f]{40,64}", resolved.stdout.strip()):
-        return None, "outgoing source branch cannot be resolved to a commit"
-    return (remote, src_branch, resolved.stdout.strip(), dst[len("refs/heads/"):]), None
+    resolved = _agentio.run_git(["rev-parse", "--verify", src + "^{commit}"], cwd=cwd)
+    if resolved.returncode or resolved.stdout.strip() != src:
+        return None, "outgoing source is not an existing commit"
+    branch = dst[len("refs/heads/"):]
+    return (url, branch, src, branch), None
 
 
 def push_problems(cwd: str, fallback: str = "", args: tuple[str, ...] | None = None) -> list[str] | None:
@@ -808,31 +797,46 @@ def _outgoing_ledger_problems(cwd: str, led: Path, args: tuple[str, ...]) -> lis
         return ["no correlated GPT-PM approval is recorded for the outgoing commit"]
     if approval.get("head") != sha:
         return ["recorded GPT-PM approval head does not equal the outgoing source commit"]
-    # Reuse the project's own PM Bridge verifier, which validates request, project, latest correlated reply,
-    # bare APPROVE verdict and exact SHA in the reply. Its location follows the installed ledger.
+    # Trusted, Harness-owned verifier: the project's own files are read as data, never executed (BLOCKER-01).
     common = _agentio.run_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd)
-    top = _agentio.run_git(["rev-parse", "--show-toplevel"], cwd=cwd)
-    if common.returncode or top.returncode:
+    if common.returncode or not common.stdout.strip():
         return ["repository root cannot be resolved for PM approval verification"]
     common_path = Path(common.stdout.strip())
-    repo_root = Path(top.stdout.strip())
-    common_root = common_path.parent if common_path.name == ".git" else common_path
-    ledger_script = next((p for p in (common_root / ".harness-tools" / "ledger.py", repo_root / "tools" / "ledger.py") if p.is_file()), None)
-    if ledger_script is None:
-        return ["project ledger PM approval verifier is unavailable"]
-    try:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("rules_gate_project_ledger", ledger_script)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        reply, why = module.find_pm_approve(request_id, sha, data.get("project") or repo_root.name)
-    except Exception:
-        return ["project ledger PM approval verifier failed"]
-    if not reply or approval.get("reply_id") != reply:
-        return [why or "outgoing SHA has no matching recorded GPT-PM reply id"]
+    repo_root = common_path.parent if common_path.name == ".git" else common_path
     if any(not isinstance(s, dict) for s in data["sprints"]):
         return ["ledger unreadable or malformed"]
     active = next((s for s in data["sprints"] if s.get("state") != "closed" and s.get("branch") == branch), None)
+    if active is not None and not isinstance(active.get("id"), str):
+        return ["active sprint has no id"]
+    import _pm_approval
+    reply, why, lines = _pm_approval.find_pm_approve(request_id, sha, data.get("project") or repo_root.name, repo_root,
+                                                    sprint_id=active["id"] if active is not None else None)
+    if not reply or approval.get("reply_id") != reply:
+        return [why or "outgoing SHA has no matching recorded GPT-PM reply id"]
+    if active is not None:
+        # The sprint review must match the integration state that is live now (MAJOR-03): TARGET is the remote's
+        # current main/master tip and BASE is the merge-base of the outgoing commit with it.
+        live = _agentio.run_git(["ls-remote", remote, "refs/heads/main", "refs/heads/master"], cwd=cwd)
+        rows = [line.split() for line in live.stdout.splitlines()]
+        if not live.returncode and len(rows) == 2:
+            # Both main and master exist (a stale one left behind): the target is the remote's default branch,
+            # read from its HEAD symref; anything else than exactly main or master fails closed.
+            head = _agentio.run_git(["ls-remote", "--symref", remote, "HEAD"], cwd=cwd)
+            ref = next((line.split()[1] for line in head.stdout.splitlines()
+                        if line.startswith("ref:") and len(line.split()) >= 3 and line.split()[2] == "HEAD"), "")
+            if head.returncode or ref not in ("refs/heads/main", "refs/heads/master"):
+                return ["the remote has both main and master and its default branch cannot be read as one of them"]
+            rows = [row for row in rows if len(row) == 2 and row[1] == ref]
+        if live.returncode or len(rows) != 1 or len(rows[0]) != 2 or not re.fullmatch(r"[0-9a-f]{40,64}", rows[0][0]):
+            return ["the remote's main/master tip cannot be read as exactly one ref"]
+        tip = rows[0][0].lower()
+        if tip != lines["target"]:
+            return [f"approved TARGET {lines['target'][:12]} is not the live {rows[0][1]} tip {tip[:12]}: re-review the sprint"]
+        mb = _agentio.run_git(["merge-base", sha, tip], cwd=cwd)
+        if mb.returncode or not mb.stdout.strip():
+            return [f"merge-base with the remote {rows[0][1]} tip cannot be computed (fetch it first)"]
+        if mb.stdout.strip().lower() != lines["base"]:
+            return [f"approved BASE {lines['base'][:12]} is not the merge-base {mb.stdout.strip()[:12]} with the live tip"]
     if active is None:
         # A published primary tip may synchronize a main/master target once all rules are satisfied.
         if destination not in ("main", "master"):
@@ -868,23 +872,21 @@ def _sprint_task_problems(sprint: dict) -> list[str]:
     if any(not isinstance(task, dict) for task in tasks):
         return [f"sprint {sprint_id} has invalid tasks: expected each task to be an object"]
 
+    import _agentio
     open_ = []
     for task in tasks:
         blocked = task.get("blocked")
-        if blocked is not None and blocked is not False:
-            cause = blocked.get("cause") if isinstance(blocked, dict) else None
-            blocked_at = blocked.get("at") if isinstance(blocked, dict) else None
-            if (not isinstance(blocked, dict)
-                    or blocked.get("class") not in ("OPERATOR", "EXTERNAL", "PROHIBITED")
-                    or not isinstance(cause, str) or len(cause.strip()) < 10
-                    or not isinstance(blocked_at, str) or not blocked_at.strip()):
-                return [f"sprint {sprint_id} has invalid blocked marker for task {task.get('id')}"]
-        if task.get("state") in ("verified", "done") or isinstance(blocked, dict):
+        if blocked is not None and blocked is not False and not _agentio.valid_blocked_marker(blocked):
+            return [f"sprint {sprint_id} has invalid blocked marker for task {task.get('id')}"]
+        if task.get("state") in _agentio.DISPOSITION_STATES and not _agentio.valid_disposition(task):
+            return [f"sprint {sprint_id} has a {task.get('state')} task without a recorded disposition: {task.get('id')}"]
+        if (task.get("state") in ("verified", "done") or isinstance(blocked, dict)
+                or _agentio.valid_disposition(task)):
             continue
         open_.append(f"{task.get('id')} ({task.get('state')})")
 
     if open_:
-        return [f"sprint {sprint_id} has tasks that are neither verified/done nor explicitly blocked: "
+        return [f"sprint {sprint_id} has tasks that are neither verified/done nor explicitly blocked or dispositioned: "
                 + ", ".join(open_[:12]) + (" ..." if len(open_) > 12 else "")]
     return []
 
@@ -986,12 +988,10 @@ def decide(data: dict) -> str | None:
     cwd = mk_cwd(str(data.get("cwd") or os.getcwd()), False)
     findings = analyze(command, cwd)
     for kind, detail, fcwd in findings:
-        if kind == "prohibited-test":
-            return f"{RULE4}: `{detail}` is prohibited even for test agents. " + ALTERNATIVE
         if kind == "full-test":
             return (f"{RULE4}: `{detail}` would run a whole test suite. Name the specific test file instead. " + ALTERNATIVE)
-        if kind in ("lint", "typecheck", "build", "verify"):
-            word = {"lint": "lint", "typecheck": "typecheck", "build": "a build command", "verify": "a verify script"}[kind]
+        if kind in ("lint", "typecheck", "verify"):
+            word = {"lint": "lint", "typecheck": "typecheck", "verify": "a verify script"}[kind]
             return f"{RULE4}: `{detail}` is {word}, which is prohibited. " + ALTERNATIVE
         if kind == "ci":
             return (f"{RULE4}: `{detail}` starts or reads CI, which is prohibited (CI is off; workflows are "
@@ -1001,10 +1001,9 @@ def decide(data: dict) -> str | None:
             who = f"the subagent `{agent}`" if agent else "the main session"
             return (f"{RULE4}: `{detail}` with named test files may be run only by functional-test-reviewer, tdd-guide or "
                     f"e2e-runner, not by {who}. " + ALTERNATIVE)
-        if kind == "py-script-test" and agent not in TEST_AGENTS:
-            who = f"the subagent `{agent}`" if agent else "the main session"
-            return (f"{RULE4}: running a test script is allowed only for functional-test-reviewer, tdd-guide or "
-                    f"e2e-runner, not for {who}. " + ALTERNATIVE)
+        if kind == "py-script-test" and agent and agent not in TEST_AGENTS:
+            return (f"{RULE4}: running a test script is allowed only for the main session or a test agent, not for the "
+                    f"subagent `{agent}`. " + ALTERNATIVE)
     for kind, detail, fcwd in findings:
         if kind in ("push", "pr-create"):
             probs = push_problems(fcwd, cwd, getattr(detail, "args", None) if kind == "push" else None)

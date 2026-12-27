@@ -30,7 +30,7 @@ class Fixture:
         git("config", "user.email", "test@example.invalid", cwd=self.repo)
         git("config", "user.name", "S33 test", cwd=self.repo)
         self.commit("base")
-        git("remote", "add", "origin", self.remote, cwd=self.repo)
+        git("remote", "add", "origin", self.remote.as_uri(), cwd=self.repo)
         git("push", "origin", "main", cwd=self.repo)
         git("branch", "master", cwd=self.repo)
         git("push", "origin", "main:master", cwd=self.repo)
@@ -49,14 +49,25 @@ class Fixture:
         (self.tmp / "messages.jsonl").write_text("", encoding="utf-8")
         self.ledger_path = self.repo / ".harness" / "ledger.json"
 
-    def journal(self, sha, verdict="APPROVE", reply_id="reply-1", project="s33-fixture", extra=""):
+    def journal(self, sha, verdict="APPROVE", reply_id="reply-1", project="s33-fixture", extra="", sprint=None):
+        pm = self.tmp / "pm"
+        (pm / "config").mkdir(parents=True, exist_ok=True)
+        (pm / "state").mkdir(exist_ok=True)
+        (pm / "config" / "projects.json").write_text(json.dumps(
+            {"projects": [{"projectId": "s33-fixture", "repoRoots": [str(self.repo)]}]}), encoding="utf-8")
+        request = f"Review request\nHEAD: {sha}\n"
+        if sprint:
+            tip = git("ls-remote", "origin", "refs/heads/main", cwd=self.repo).stdout.split()[0]
+            base = git("merge-base", sha, tip, cwd=self.repo).stdout.strip()
+            request = f"HARNESS_REVIEW_SCOPE: SPRINT {sprint}\nHEAD: {sha}\nBASE: {base}\nTARGET: {tip}\n"
         records = [
             {"direction": "outbound", "reviewRequestId": RID, "project": project,
-             "text": f"Review request HEAD {sha}"},
+             "text": request},
             {"direction": "inbound", "reviewRequestId": RID, "project": project,
              "correlated": True, "replyId": reply_id, "text": f"{verdict}\nHEAD: {sha}{extra}"},
         ]
-        (self.tmp / "messages.jsonl").write_text("".join(json.dumps(x) + "\n" for x in records), encoding="utf-8")
+        for target in (self.tmp / "messages.jsonl", pm / "state" / "messages.jsonl"):
+            target.write_text("".join(json.dumps(x) + "\n" for x in records), encoding="utf-8")
 
     def ledger(self, sha, sprints=None, **approval_changes):
         approval = {"head": sha, "request_id": RID, "reply_id": "reply-1"}
@@ -70,6 +81,7 @@ class Fixture:
                    "tool_input": {"command": command}, "agent_type": "functional-test-reviewer"}
         env = os.environ.copy()
         env["HARNESS_PM_BRIDGE_MESSAGES"] = str(self.tmp / "messages.jsonl")
+        env["HARNESS_PM_BRIDGE_ROOT"] = str(self.tmp / "pm")
         env.pop("HARNESS_SKIP_APPROVAL", None)
         p = subprocess.run([os.environ.get("PYTHON", "python"), str(GATE)], input=json.dumps(payload),
                            text=True, capture_output=True, cwd=ROOT, env=env)
@@ -79,6 +91,19 @@ class Fixture:
         if not p.stdout.strip():
             return None
         return json.loads(p.stdout)
+
+    def push(self, sha, branch):
+        """The only accepted delivery form: literal origin URL, full commit id, both override flags."""
+        return (f"git push --no-follow-tags --recurse-submodules=no {self.remote.as_uri()} "
+                f"{sha}:refs/heads/{branch}")
+
+    def tip(self, ref="main"):
+        return git("rev-parse", ref, cwd=self.repo).stdout.strip()
+
+    def refused(self, command, needle):
+        reason = self.expect(command, False)["hookSpecificOutput"]["permissionDecisionReason"]
+        if needle not in reason:
+            raise AssertionError((command, needle, reason))
 
     def expect(self, command, allowed):
         result = self.hook(command)
@@ -116,37 +141,40 @@ class OutgoingReferenceTests(unittest.TestCase):
         outgoing_ledger = f.ledger(outgoing, unrelated)
         task_snapshot = json.dumps(outgoing_ledger["sprints"], sort_keys=True)
         # Remote master is ancestor of the already-published approved main commit.
-        f.expect("git push origin master:refs/heads/master", True)
+        f.expect(f.push(f.tip("master"), "master"), True)
         self.assertEqual(task_snapshot, json.dumps(json.loads(f.ledger_path.read_text())["sprints"], sort_keys=True))
         self.assertEqual(git("ls-remote", "origin", "refs/heads/master", cwd=f.repo).stdout.split()[0], base)
 
     def test_unfinished_matching_sprint_denies_but_unrelated_unfinished_sprint_does_not_select(self):
         f = self.fx
         sha = git("rev-parse", "main", cwd=f.repo).stdout.strip()
-        f.journal(sha)
+        f.journal(sha, sprint="S33")
         f.ledger(sha, [{"id": "S33", "branch": "main", "state": "active", "tasks": [{"id": "T1", "state": "implemented"}]},
                        {"id": "OTHER", "branch": "other", "state": "active", "tasks": [{"id": "T2", "state": "todo"}]}])
-        f.expect("git push origin main:refs/heads/main", False)
+        f.refused(f.push(sha, "main"), "neither verified/done")
         f.ledger(sha, [{"id": "OTHER", "branch": "other", "state": "active", "tasks": [{"id": "T2", "state": "todo"}]}])
-        f.expect("git push origin main:refs/heads/main", True)
+        f.expect(f.push(sha, "main"), True)
         f.ledger(sha, [{"id": "S33", "branch": "main", "state": "active", "tasks": [{"id": "T1", "state": "verified"}]}])
-        f.expect("git push origin main:refs/heads/main", True)
+        f.expect(f.push(sha, "main"), True)
 
     def test_approval_and_durable_latest_reply_must_match_exact_outgoing_sha(self):
         f = self.fx
         sha = git("rev-parse", "main", cwd=f.repo).stdout.strip()
         self.approve(sha)
-        f.expect("git push origin main:refs/heads/main", True)
-        for changes in ({"head": "0" * 40}, {"request_id": "bad"}, {"reply_id": "forged"}):
+        plain = f.push(sha, "main")
+        f.expect(plain, True)
+        for changes, needle in (({"head": "0" * 40}, "approval head does not equal"),
+                                ({"request_id": "bad"}, "no correlated GPT-PM approval"),
+                                ({"reply_id": "forged"}, "no matching recorded GPT-PM reply id")):
             self.approve(sha, **changes)
-            f.expect("git push origin main:refs/heads/main", False)
+            f.refused(plain, needle)
         self.fx.ledger(sha)
         f.journal(sha, verdict="APPROVE\nREVISE")
-        f.expect("git push origin main:refs/heads/main", False)
+        f.refused(plain, "not a bare APPROVE")
         f.journal(sha, verdict="APPROVE", extra="\nHEAD: " + "f" * 40)
-        f.expect("git push origin main:refs/heads/main", False)
+        f.refused(plain, "does not name HEAD")
         f.journal(sha, verdict="APPROVE", project="wrong")
-        f.expect("git push origin main:refs/heads/main", False)
+        f.refused(plain, "exactly one outbound review request")
 
     def test_unapproved_tip_or_non_fast_forward_master_sync_is_denied(self):
         f = self.fx
@@ -155,13 +183,13 @@ class OutgoingReferenceTests(unittest.TestCase):
         git("push", "origin", "main", cwd=f.repo)
         f.journal(first)
         f.ledger(first)
-        f.expect("git push origin main:refs/heads/master", False)
+        f.refused(f.push(second, "master"), "approval head does not equal")
         self.approve(second)
         # Existing remote master equals first and is ancestor: allow.
-        f.expect("git push origin main:refs/heads/master", True)
+        f.expect(f.push(second, "master"), True)
         # A source commit newly advanced beyond approval must fail even when HEAD remains unrelated.
-        f.commit("after approval")
-        f.expect("git push origin main:refs/heads/master", False)
+        third = f.commit("after approval")
+        f.refused(f.push(third, "master"), "approval head does not equal")
 
     def test_ambiguous_and_side_effecting_push_shapes_fail_closed(self):
         f = self.fx
@@ -189,9 +217,9 @@ class OutgoingReferenceTests(unittest.TestCase):
         f.expect("git push origin main:refs/heads/main", False)
         git("config", "--unset", "push.followTags", cwd=f.repo)
         git("config", "remote.origin.pushurl", self.temp.name + "/elsewhere.git", cwd=f.repo)
-        f.expect("git push origin main:refs/heads/main", False)
+        f.refused(f.push(sha, "main"), "single push URL of exactly one configured remote")
         git("config", "--unset-all", "remote.origin.pushurl", cwd=f.repo)
-        f.expect(f'git -C "{f.repo}" push origin main:refs/heads/main', True)
+        f.expect(f.push(sha, "main").replace("git push", f'git -C "{f.repo}" push', 1), True)
 
     def test_r1_ci_and_full_suite_protections_remain_active(self):
         f = self.fx
@@ -209,7 +237,7 @@ class OutgoingReferenceTests(unittest.TestCase):
         f = self.fx
         sha = git("rev-parse", "main", cwd=f.repo).stdout.strip()
         self.approve(sha)
-        plain = "git push origin main:refs/heads/main"
+        plain = f.push(sha, "main")
         f.expect(plain, True)
         value = str(self.temp.name).replace("\\", "/") + "/redirect.git"
         injection = (f"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl "
@@ -221,16 +249,16 @@ class OutgoingReferenceTests(unittest.TestCase):
         for command in (injection, wrapped, f"env -u GIT_CONFIG_COUNT {plain}",
                         f"HOME={self.temp.name} {plain}", f"PATH={self.temp.name} {plain}",
                         f"env -u HOME {plain}", f"env -u PATH {plain}",
-                        "$env:GIT_CONFIG_COUNT=1; git push origin main:refs/heads/main",
-                        "set GIT_CONFIG_COUNT=1 && git push origin main:refs/heads/main",
-                        "env GIT_CONFIG_COUNT=1 bash -c '$(git push origin main:refs/heads/main)'",
+                        f"$env:GIT_CONFIG_COUNT=1; {plain}",
+                        f"set GIT_CONFIG_COUNT=1 && {plain}",
+                        f"env GIT_CONFIG_COUNT=1 bash -c '$({plain})'",
                         f"cross-env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0={value} {plain}",
                         f"dotenv -e {dotenv_file} {plain}",
                         f"dotenvx run -f {dotenv_file} -- {plain}",
-                        f"sudo -H {plain}", "bash -c 'git push origin main:refs/heads/main'",
-                        "npx git push origin main:refs/heads/main"):
+                        f"sudo -H {plain}", f"bash -c '{plain}'",
+                        f"npx {plain}"):
             with self.subTest(command=command):
-                f.expect(command, False)
+                f.refused(command, "compound push is unsupported")
 
     def test_missing_master_destination_denies_without_changing_ledger(self):
         f = self.fx
