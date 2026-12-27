@@ -1596,4 +1596,8 @@ Decision on one tester report: a requirement of mine said that a redirection tar
 Not fixed, recorded as B147: the escaped `&gt;` before `&amp;`, two spellings of a push the hook does not recognise (both older than this sprint; the git pre-push hook still checks the approval), all ports at resume, case-colliding paths, entry validation of the manifest.
 Tests (functional-test-reviewer, named files, on the tree that became this commit): test_hk_teststand_safety 67 passed and 1 skipped (no privilege for a file symlink), test_s49_source_r1 34 passed, test_hk_teststand 14 passed. The publish script is run in local PowerShell for both the replace and the move path and for JSON that is not an object.
 Evidence on the real stand (192.168.0.236, author&#x27;s run, not test evidence): new slot 2 sent; a case-only rename 1 sent and 0 removed; repeat 0 sent. Six probe slots named smoke_sync_* stay in D:\teststand; nothing was deleted there.
+
+## 2026-12-28 - HK-TESTSTAND.1: reviews of 521bbac, documents-only commit
+
+GPT-PM approved 521bbac (request 7c732ab7): all seven changes accepted, no blocker or major, one minor (two test names describe the earlier contract). The third internal review (code-reviewer on the delta 414b42a..521bbac) found no blocker or major and three minors. None of the four changes what the sprint delivers, so they are recorded as B148 and not fixed here: a new code change would need its own review and a new regression for findings that do not make the delivered behavior wrong. This commit holds documents only; the product code of 521bbac is unchanged, and the sprint regression runs on this commit.
 </pre></main></body></html>
