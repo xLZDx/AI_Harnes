@@ -924,4 +924,10 @@ HK-D02.1 | SHORTCOMING | A tester run with six test files did not fit its 40 min
 HK-D02.1 | SHORTCOMING | A valid tester run was refused when the tester started after a log-only or tests-only commit, because the check compared the run&#x27;s HEAD with one commit only. Layer: author; earlier tests started every run on the product commit. Found by the tester by code reading and required by GPT-PM. Rule: for an evidence gate, test the accepting path in each order the workflow allows, not only the refusals.
 
 HK-D02.1 | SUCCESS | Splitting the slow test file into parts with one log each, run one at a time, gave a complete clean result on a machine at full load, and an earlier network cut-off would have lost only one part. Why it worked: the job count followed the measured CPU load.
+
+HK-D02.1 | FAILURE | Replacing a text-mode capture in `run_git` by file output dropped the conversion of a lone carriage return, a change of behavior nobody asked for. Layer: author; found by the new contract test. Rule: when an I/O primitive is replaced, list what the old one did implicitly (newline conversion, decoding, stdin) and keep it.
+
+HK-D02.1 | SHORTCOMING | &quot;Permission denied&quot; on the hook runner was treated as a transient error to retry, although it was blocking the operator&#x27;s own messages in every project. Layer: author. Rule: count a repeated environment error in the session logs at its second occurrence and report it, instead of retrying silently.
+
+HK-D02.1 | SHORTCOMING | Two lines added to the output of `delivery-scope` broke five existing tests that read the whole output. Layer: author; found by the tester run. Rule: before changing what a command prints, search the tests and tools that parse it, and prefer a documentation fix when the data is already there.
 </pre></main></body></html>

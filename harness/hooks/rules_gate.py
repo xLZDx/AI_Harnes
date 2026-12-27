@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import traceback
@@ -646,14 +647,30 @@ def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -
 # ---- R2: ledger ----------------------------------------------------------------------------------------------------
 
 MISSING_LEDGER = "harness installed but ledger missing"
+GIT_FAILED = "git could not be run or timed out"
+PUSH_BUDGET_S = 20.0  # all git calls of one push decision together; the client kills the hook after 30 s
+_push_deadline: list[float] = []  # set while decide() judges a push
+
+
+def _git(args, cwd=None):
+    """_agentio.run_git inside the time budget of the push decision; a used-up budget is a failed call (124)."""
+    import _agentio
+    if not _push_deadline:
+        return _agentio.run_git(args, cwd=cwd)
+    left = _push_deadline[0] - time.monotonic()
+    if left <= 0.1:
+        return subprocess.CompletedProcess(["git", *args], 124, "", "push decision ran out of time")
+    return _agentio.run_git(args, cwd=cwd, timeout=min(left, _agentio.GIT_TIMEOUT_S))
 
 
 def find_ledger(cwd: str):
     """(ledger_path, why) using the same discovery as the project pre-push hook; ledger_path None with why
-    'no harness tools in the repository' = no harness (allowed); None with MISSING_LEDGER = installed, ledger absent (deny)."""
-    import _agentio
-    top = _agentio.run_git(["rev-parse", "--show-toplevel"], cwd=cwd)
-    com = _agentio.run_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd)
+    'no harness tools in the repository' = no harness (allowed); None with MISSING_LEDGER = installed, ledger absent (deny);
+    None with GIT_FAILED = git gave no answer, so nothing is known about the repository (deny)."""
+    top = _git(["rev-parse", "--show-toplevel"], cwd=cwd)
+    com = _git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd)
+    if {top.returncode, com.returncode} & {124, 127}:
+        return None, GIT_FAILED
     if top.returncode != 0 or com.returncode != 0:
         return None, "not a git repository"
     top_p, common_dir = Path(top.stdout.strip()), Path(com.stdout.strip())
@@ -666,7 +683,9 @@ def find_ledger(cwd: str):
         except OSError:
             installed = False
     if not installed:
-        hp = _agentio.run_git(["config", "--get", "core.hooksPath"], cwd=cwd)
+        hp = _git(["config", "--get", "core.hooksPath"], cwd=cwd)
+        if hp.returncode in (124, 127):
+            return None, GIT_FAILED
         hooks = hp.stdout.strip().replace("\\", "/").lower() if hp.returncode == 0 else ""
         installed = ".harness-tools" in hooks
     if not installed:
@@ -680,8 +699,8 @@ def _safe_find_ledger(cwd: str):
         return None, "not a git repository"
     try:
         return find_ledger(str(cwd))
-    except Exception:  # noqa: BLE001 - a git failure is "not a repository", decided by the caller
-        return None, "not a git repository"
+    except Exception:  # noqa: BLE001 - nothing is known about the repository: the caller denies
+        return None, GIT_FAILED
 
 
 DELIVERY_FORM = ("git push --no-follow-tags --recurse-submodules=no <remote URL> "
@@ -695,7 +714,6 @@ def _resolve_outgoing_push(cwd: str, args: tuple[str, ...]):
     flags override push.followTags and push.recurseSubmodules from any config; the object id cannot move. The URL must
     be the single push URL of a configured remote, and no url.*.insteadOf / pushInsteadOf rewrite may exist.
     Returns ((remote name, destination branch, sha, destination branch, url), None) or (None, reason)."""
-    import _agentio
     bad = "push form not accepted; use `" + DELIVERY_FORM + "`"
     if "--command-scoped-env" in args or "--global-config-override" in args:
         return None, "wrapped, -c/config-overridden, environment-modified or compound push is unsupported; use " + DELIVERY_FORM
@@ -716,20 +734,20 @@ def _resolve_outgoing_push(cwd: str, args: tuple[str, ...]):
     # A literal URL only: a scheme URL or scp-like user@host:path, never something git could read as a remote name.
     if not re.fullmatch(r"(?:https|ssh|file)://[^\s]+|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^\s]+", url):
         return None, bad + " (the destination must be a literal https://, ssh://, file:// or user@host:path URL)"
-    listing = _agentio.run_git(["remote"], cwd=cwd)
+    listing = _git(["remote"], cwd=cwd)
     if listing.returncode:
         return None, "configured remotes cannot be read"
     if url in listing.stdout.split():
         return None, "the destination is also a remote name; use the literal URL"
     owners = []
     for name in listing.stdout.split():
-        pushed = _agentio.run_git(["remote", "get-url", "--push", "--all", name], cwd=cwd)
+        pushed = _git(["remote", "get-url", "--push", "--all", name], cwd=cwd)
         urls = [u.strip() for u in pushed.stdout.splitlines() if u.strip()]
         if pushed.returncode == 0 and urls == [url]:
             owners.append(name)
     if len(owners) != 1:
         return None, "the URL must be the single push URL of exactly one configured remote"
-    rewrite = _agentio.run_git(["config", "--get-regexp", r"^url\..*\.(insteadof|pushinsteadof)$"], cwd=cwd)
+    rewrite = _git(["config", "--get-regexp", r"^url\..*\.(insteadof|pushinsteadof)$"], cwd=cwd)
     if rewrite.returncode not in (0, 1) or rewrite.stdout.strip():
         return None, "url.*.insteadOf / pushInsteadOf is configured or unreadable; it can redirect the push URL"
     if ":" not in spec:
@@ -739,7 +757,7 @@ def _resolve_outgoing_push(cwd: str, args: tuple[str, ...]):
         return None, bad + " (source must be the full commit id, not a branch or HEAD)"
     if not re.fullmatch(r"refs/heads/[A-Za-z0-9._/-]+", dst):
         return None, bad + " (deletions and non-branch destinations are denied)"
-    resolved = _agentio.run_git(["rev-parse", "--verify", src + "^{commit}"], cwd=cwd)
+    resolved = _git(["rev-parse", "--verify", src + "^{commit}"], cwd=cwd)
     if resolved.returncode or resolved.stdout.strip() != src:
         return None, "outgoing source is not an existing commit"
     branch = dst[len("refs/heads/"):]
@@ -760,6 +778,8 @@ def push_problems(cwd: str, fallback: str = "", args: tuple[str, ...] | None = N
                     "or run the command from the repository)"]
         cwd = fallback
         why = why2
+    if led is None and why == GIT_FAILED:
+        return ["git could not be run or timed out, so the repository and its ledger cannot be checked; try again"]
     if led is None and why == MISSING_LEDGER:
         return ["harness installed but .harness/ledger.json missing; restore it (ledger_sync) before push"]
     if led is None:
@@ -773,7 +793,6 @@ def push_problems(cwd: str, fallback: str = "", args: tuple[str, ...] | None = N
 
 
 def _outgoing_ledger_problems(cwd: str, led: Path, args: tuple[str, ...]) -> list[str]:
-    import _agentio
     resolved, error = _resolve_outgoing_push(cwd, args)
     if error:
         return [error]
@@ -791,7 +810,7 @@ def _outgoing_ledger_problems(cwd: str, led: Path, args: tuple[str, ...]) -> lis
     if approval.get("head") != sha:
         return ["recorded GPT-PM approval head does not equal the outgoing source commit"]
     # Trusted, Harness-owned verifier: the project's own files are read as data, never executed (BLOCKER-01).
-    common = _agentio.run_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd)
+    common = _git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd)
     if common.returncode or not common.stdout.strip():
         return ["repository root cannot be resolved for PM approval verification"]
     common_path = Path(common.stdout.strip())
@@ -809,12 +828,12 @@ def _outgoing_ledger_problems(cwd: str, led: Path, args: tuple[str, ...]) -> lis
     if active is not None:
         # The sprint review must match the integration state that is live now (MAJOR-03): TARGET is the remote's
         # current main/master tip and BASE is the merge-base of the outgoing commit with it.
-        live = _agentio.run_git(["ls-remote", remote, "refs/heads/main", "refs/heads/master"], cwd=cwd)
+        live = _git(["ls-remote", remote, "refs/heads/main", "refs/heads/master"], cwd=cwd)
         rows = [line.split() for line in live.stdout.splitlines()]
         if not live.returncode and len(rows) == 2:
             # Both main and master exist (a stale one left behind): the target is the remote's default branch,
             # read from its HEAD symref; anything else than exactly main or master fails closed.
-            head = _agentio.run_git(["ls-remote", "--symref", remote, "HEAD"], cwd=cwd)
+            head = _git(["ls-remote", "--symref", remote, "HEAD"], cwd=cwd)
             ref = next((line.split()[1] for line in head.stdout.splitlines()
                         if line.startswith("ref:") and len(line.split()) >= 3 and line.split()[2] == "HEAD"), "")
             if head.returncode or ref not in ("refs/heads/main", "refs/heads/master"):
@@ -825,7 +844,7 @@ def _outgoing_ledger_problems(cwd: str, led: Path, args: tuple[str, ...]) -> lis
         tip = rows[0][0].lower()
         if tip != lines["target"]:
             return [f"approved TARGET {lines['target'][:12]} is not the live {rows[0][1]} tip {tip[:12]}: re-review the sprint"]
-        mb = _agentio.run_git(["merge-base", sha, tip], cwd=cwd)
+        mb = _git(["merge-base", sha, tip], cwd=cwd)
         if mb.returncode or not mb.stdout.strip():
             return [f"merge-base with the remote {rows[0][1]} tip cannot be computed (fetch it first)"]
         if mb.stdout.strip().lower() != lines["base"]:
@@ -834,8 +853,8 @@ def _outgoing_ledger_problems(cwd: str, led: Path, args: tuple[str, ...]) -> lis
         # A published primary tip may synchronize a main/master target once all rules are satisfied.
         if destination not in ("main", "master"):
             return [f"outgoing source branch {branch or '(detached HEAD)'} does not match an active sprint branch"]
-        primary = _agentio.run_git(["ls-remote", remote, "refs/heads/main", "refs/heads/master"], cwd=cwd)
-        target = _agentio.run_git(["ls-remote", remote, "refs/heads/" + destination], cwd=cwd)
+        primary = _git(["ls-remote", remote, "refs/heads/main", "refs/heads/master"], cwd=cwd)
+        target = _git(["ls-remote", remote, "refs/heads/" + destination], cwd=cwd)
         primary_rows = [line.split() for line in primary.stdout.splitlines()]
         target_rows = [line.split() for line in target.stdout.splitlines()]
         if (primary.returncode or target.returncode
@@ -847,7 +866,7 @@ def _outgoing_ledger_problems(cwd: str, led: Path, args: tuple[str, ...]) -> lis
                 or target_rows[0][1] != "refs/heads/" + destination
                 or not re.fullmatch(r"[0-9a-fA-F]{40,64}", target_rows[0][0])):
             return ["published-primary sync requires exactly one existing, well-formed main/master destination ref"]
-        ancestor = _agentio.run_git(["merge-base", "--is-ancestor", target_rows[0][0], sha], cwd=cwd)
+        ancestor = _git(["merge-base", "--is-ancestor", target_rows[0][0], sha], cwd=cwd)
         if ancestor.returncode:
             return ["remote destination is not a resolvable ancestor of the published main/master tip"]
         return []
@@ -885,7 +904,6 @@ def _sprint_task_problems(sprint: dict) -> list[str]:
 
 
 def _ledger_problems(cwd: str, led: Path) -> list[str]:
-    import _agentio
     try:
         data = json.loads(led.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
@@ -897,7 +915,7 @@ def _ledger_problems(cwd: str, led: Path) -> list[str]:
     if (approval is not None and not isinstance(approval, dict)) or not isinstance(sprints, list):
         return ["ledger unreadable or malformed"]
     problems: list[str] = []
-    h = _agentio.run_git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=cwd)
+    h = _git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=cwd)
     head = h.stdout.strip() if h.returncode == 0 else ""
     ap = ((approval or {}).get("head") or "")
     if not isinstance(ap, str):
@@ -917,7 +935,7 @@ def _ledger_problems(cwd: str, led: Path) -> list[str]:
     # when no sprint names that branch, or the branch cannot be told (detached HEAD), the first unclosed sprint decides
     # as before.
     unclosed = [s for s in data.get("sprints", []) if isinstance(s, dict) and s.get("state") != "closed"]
-    b = _agentio.run_git(["symbolic-ref", "-q", "HEAD"], cwd=cwd)
+    b = _git(["symbolic-ref", "-q", "HEAD"], cwd=cwd)
     if b.returncode == 0:
         ref_lines = b.stdout.splitlines()
         if (len(ref_lines) != 1 or not ref_lines[0]
@@ -931,7 +949,7 @@ def _ledger_problems(cwd: str, led: Path) -> list[str]:
             problems.append("cannot determine checked-out branch for sprint selection: "
                             "git symbolic-ref did not return a refs/heads/ branch")
             return problems
-        valid_ref = _agentio.run_git(["check-ref-format", full_ref], cwd=cwd)
+        valid_ref = _git(["check-ref-format", full_ref], cwd=cwd)
         if valid_ref.returncode != 0:
             detail = valid_ref.stderr.strip()[:160]
             suffix = f": {detail}" if detail else ""
@@ -1000,9 +1018,14 @@ def decide(data: dict) -> str | None:
             who = f"the subagent `{agent}`" if agent else "the main session"
             return (f"{RULE4}: running a test script is allowed only for functional-test-reviewer, tdd-guide or "
                     f"e2e-runner, not for {who}. " + ALTERNATIVE)
+    deadline = time.monotonic() + PUSH_BUDGET_S
     for kind, detail, fcwd in findings:
         if kind in ("push", "pr-create"):
-            probs = push_problems(fcwd, cwd, getattr(detail, "args", None) if kind == "push" else None)
+            _push_deadline[:] = [deadline]
+            try:
+                probs = push_problems(fcwd, cwd, getattr(detail, "args", None) if kind == "push" else None)
+            finally:
+                _push_deadline.clear()
             if probs is None:
                 log({"verdict": "allow-no-ledger", "kind": kind, "cwd": fcwd})
                 continue

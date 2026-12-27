@@ -53,6 +53,8 @@ def _same(a: str, b: str) -> bool:
 def registered_project(repo_main_root: Path) -> tuple[str | None, str]:
     """(projectId, '') for the single registry entry whose repoRoots contains the repository; otherwise (None, reason).
     Every entry must be well formed (projectId a non-empty string, repoRoots absent or a list of strings)."""
+    if not pm_root().is_absolute():  # a relative root (the Windows default on POSIX) could name a repository folder
+        return None, "PM Bridge root is not an absolute path; set HARNESS_PM_BRIDGE_ROOT"
     path = pm_root() / "config" / "projects.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))

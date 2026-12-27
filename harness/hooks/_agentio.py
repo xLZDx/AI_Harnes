@@ -1039,14 +1039,20 @@ GIT_TIMEOUT_S = 20  # one time budget for every git subprocess a hook starts
 def run_git(args, cwd=None, timeout=None) -> "subprocess.CompletedProcess":
     """Run `git <args>` (in cwd when given) within GIT_TIMEOUT_S. Never raises: on timeout, a missing git or any
     OSError it returns a CompletedProcess with returncode 124 (timeout) / 127 (cannot start), empty stdout and a
-    reason in stderr, so callers that check returncode treat it as a failed git call."""
+    reason in stderr, so callers that check returncode treat it as a failed git call. The output goes to files, not
+    pipes: after a timeout a network helper that git started could keep a pipe open and hold the hook past its limit."""
     import subprocess
     cmd = ["git", *[str(a) for a in args]]
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     try:
-        return subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", creationflags=flags,
-                              timeout=timeout or GIT_TIMEOUT_S)
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            r = subprocess.run(cmd, cwd=str(cwd) if cwd else None, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                               creationflags=flags, timeout=timeout or GIT_TIMEOUT_S)
+            texts = []
+            for f in (out, err):
+                f.seek(0)
+                texts.append(f.read().decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n"))
+        return subprocess.CompletedProcess(cmd, r.returncode, *texts)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(cmd, 124, "", "git timed out")
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
