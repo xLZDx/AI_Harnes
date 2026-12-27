@@ -196,8 +196,7 @@ def clean_tokens(toks: list[str]) -> list[str]:
 
 
 def split_segments(cmd: str) -> list[str]:
-    """Split on unquoted ; & | and newlines (a '&' inside a redirection such as 2>&1 and the '|' of the
-    force-overwrite redirection >| do not split)."""
+    """Split on unquoted ; & | and newlines (a '&' inside a redirection such as 2>&1 does not split)."""
     out, cur, q = [], [], ""
     for i, ch in enumerate(cmd):
         if q:
@@ -208,7 +207,7 @@ def split_segments(cmd: str) -> list[str]:
         if ch in "\"'":
             q = ch
             cur.append(ch)
-        elif ch in ";\n" or (ch == "|" and not (i > 0 and cmd[i - 1] == ">")) or (ch == "&" and not (i > 0 and cmd[i - 1] == ">") and not (i + 1 < len(cmd) and cmd[i + 1] == ">")):
+        elif ch in ";|\n" or (ch == "&" and not (i > 0 and cmd[i - 1] == ">") and not (i + 1 < len(cmd) and cmd[i + 1] == ">")):
             out.append("".join(cur))
             cur = []
         else:
@@ -217,18 +216,22 @@ def split_segments(cmd: str) -> list[str]:
     return [s.strip() for s in out if s.strip()]
 
 
-# An unquoted shell redirection: `2>&1`, `>out.log`, `2>$null`, `<in.txt`, or a bare `>` / `2>>` / `>|` before its target.
-# Only a plain target counts: one with a bracket, a brace, a glob character, a quote, a backtick or another operator
-# (process substitution, a computed or expanded name), or one that ends in a backslash (a line continuation), is not
-# removed, so the whole redirection stays in the command and is judged as an argument.
-REDIRECT_RE = re.compile(r"^(?:\d*>(?:>|\|)?|<)(.*)$")
-PLAIN_TARGET_RE = re.compile(r"^[^()<>|`\"'{}\[\]*?]*[^()<>|`\"'{}\[\]*?\\]$")
+# An unquoted shell redirection: `2>&1`, `>out.log`, `2>$null`, `<in.txt`, or a bare `>` / `2>>` before its target.
+# Only a plain target counts: a file name of letters, digits and `_ . - / \ :` that does not end in a backslash (a
+# line continuation), a descriptor (`&1`, `&-`) or PowerShell's `$null`. Anything else (a quote, a bracket, a brace,
+# a glob, a comma or `=` that cmd.exe reads as a separator, a variable or substitution, the force-overwrite form
+# `>|`) is not removed, so the redirection stays in the command and is judged as an argument.
+REDIRECT_RE = re.compile(r"^(?:\d*>>?|<)(.*)$")
+PLAIN_TARGET_RE = re.compile(r"^(?:&\d+|&-|\$null|[A-Za-z0-9_.\-/\\:]*[A-Za-z0-9_.\-/:])$", re.I)
 RAW_TOKEN_RE = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""")
 
 
 def drop_redirects(seg: str) -> str:
     """Remove unquoted redirections from one command segment: they are not arguments of the command. A quoted `>`
-    or a word that only contains `>` stays, so it cannot hide a real argument."""
+    or a word that only contains `>` stays, so it cannot hide a real argument. A segment that names git is left as
+    it is: a push with a redirection is not the accepted push form, and a redirection could empty a git file."""
+    if re.search(r"(?i)\bgit(\.exe)?\b", seg):
+        return seg
     raws = RAW_TOKEN_RE.findall(seg)
     out, i = [], 0
     while i < len(raws):

@@ -50,6 +50,7 @@ MANIFEST = ".teststand_manifest.json"
 DELETE_LIST = ".teststand_delete.txt"
 NO_MANIFEST = "TESTSTAND_NO_MANIFEST"
 MANIFEST_NEW = MANIFEST + ".new"
+PENDING = "pending"  # manifest signature of a file whose copy is not confirmed yet; never equals a real one
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".pytest_cache", ".mypy_cache"}
 STALE_LOCK_SEC = 120
 COPY_LIMIT_SEC = 900
@@ -319,15 +320,30 @@ catch {{
 
 
 def publish_manifest_script(dest: str) -> str:
-    """PowerShell for the stand: check that the new manifest parses, then rename it over the old one."""
+    """PowerShell for the stand: check that the new manifest parses to an object, then put it in the place of the
+    old one in one file-system replace (no moment without a manifest)."""
     return f"""$new = '{dest}\\{MANIFEST_NEW}'; $cur = '{dest}\\{MANIFEST}'
 try {{
   $text = [IO.File]::ReadAllText($new)
   if (-not $text.Trim()) {{ throw 'the new manifest is empty' }}
-  if ($null -eq ($text | ConvertFrom-Json -ErrorAction Stop)) {{ throw 'the new manifest holds no object' }}
-  Move-Item -LiteralPath $new -Destination $cur -Force -ErrorAction Stop
+  $parsed = $text | ConvertFrom-Json -ErrorAction Stop
+  if ($parsed -isnot [System.Management.Automation.PSCustomObject]) {{ throw 'the new manifest is not an object' }}
+  if (Test-Path -LiteralPath $cur) {{ [IO.File]::Replace($new, $cur, [NullString]::Value) }}
+  else {{ [IO.File]::Move($new, $cur) }}
   'PUBLISHED'
 }} catch {{ "REFUSED $($_.Exception.Message)"; exit 1 }}"""
+
+
+def publish_manifest(cfg: dict, addr: str, dest: str, entries: dict) -> None:
+    """Send a manifest alone under a temporary name and let the stand check it and put it in place."""
+    push_tar(cfg, addr, dest, [(MANIFEST_NEW, json.dumps(entries).encode("utf-8"))])
+    done = ps(cfg, addr, publish_manifest_script(dest))
+    said = ((done.stdout or "") + (done.stderr or "")).strip()[:300]
+    if "REFUSED" in (done.stdout or ""):
+        fail(f"the stand refused the new manifest of {dest}; the earlier one is kept: {said}", 4)
+    if done.returncode != 0 or "PUBLISHED" not in (done.stdout or ""):
+        fail(f"the stand did not confirm the new manifest of {dest}; it may or may not be in place. Run the sync "
+             f"again: {said}", 4)
 
 
 def push_tar(cfg: dict, addr: str, dest: str, members: list) -> None:
@@ -400,6 +416,8 @@ def sync(cfg: dict, addr: str, project: Path, max_mb: int, plain: bool = False) 
             continue
         if not path.is_file():
             continue
+        if rel.casefold() in (MANIFEST, MANIFEST_NEW, DELETE_LIST):
+            continue  # the stand's own bookkeeping names: a project file must never replace them
         if is_secret_name(rel):
             secret.append(rel)
             continue
@@ -428,8 +446,18 @@ def sync(cfg: dict, addr: str, project: Path, max_mb: int, plain: bool = False) 
         fail(f"the manifest of {dest} on the stand holds a path outside the slot; nothing was copied or "
              f"removed. Check {dest}\\{MANIFEST} on the stand.", 4)
     changed = [rel for rel, sig in local.items() if remote.get(rel) != sig]
-    removed = [rel for rel in remote if rel not in local]
+    # The stand's file system ignores letter case: a path renamed only in case is the same file there, so it is
+    # resent under the new name and never removed.
+    local_folded = {rel.casefold() for rel in local}
+    removed = [rel for rel in remote if rel not in local and rel.casefold() not in local_folded]
     if changed or removed or not remote:
+        if changed:
+            # Record the files about to be copied first, with a signature that never matches: if a later step
+            # fails, the next sync still knows them, resends them, and removes them when they are gone locally.
+            # An old entry that differs from a changed path only in case is the same file: the new spelling replaces it.
+            changed_folded = {rel.casefold() for rel in changed}
+            kept = {rel: sig for rel, sig in remote.items() if rel.casefold() not in changed_folded}
+            publish_manifest(cfg, addr, dest, {**kept, **{rel: PENDING for rel in changed}})
         members = [(rel, project / rel) for rel in changed]
         if removed:
             members.append((DELETE_LIST, "\n".join(removed).encode("utf-8")))
@@ -439,14 +467,9 @@ def sync(cfg: dict, addr: str, project: Path, max_mb: int, plain: bool = False) 
             done = ps(cfg, addr, remove_script(dest))
             if done.returncode != 0 or "REFUSED" in done.stdout:
                 fail(f"removing stale files on stand failed: {(done.stdout + done.stderr).strip()}", 4)
-        # The manifest is sent alone and last, after the copy and the removal both succeeded, under a temporary
-        # name; the stand checks that it parses and then renames it over the old one. A step that fails before the
-        # rename keeps the old manifest, so the next sync resends and removes again.
-        push_tar(cfg, addr, dest, [(MANIFEST_NEW, json.dumps(local).encode("utf-8"))])
-        done = ps(cfg, addr, publish_manifest_script(dest))
-        if done.returncode != 0 or "PUBLISHED" not in (done.stdout or ""):
-            fail(f"the new manifest of {dest} was not put in place on the stand; the old one is kept: "
-                 f"{((done.stdout or '') + (done.stderr or '')).strip()[:300]}", 4)
+        # The final manifest is sent alone and last, after the copy and the removal both succeeded. A step that
+        # fails before it keeps the earlier manifest, so the next sync resends and removes again.
+        publish_manifest(cfg, addr, dest, local)
     note = f", {skipped} over {max_mb} MB skipped" if skipped else ""
     if secret:
         note += f", {len(secret)} secret-named not copied"

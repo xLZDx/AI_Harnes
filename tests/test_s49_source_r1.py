@@ -6,6 +6,7 @@ The gate runs as a real PreToolUse subprocess.
 """
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -129,8 +130,9 @@ def test_builds_are_not_refused():
 
 # a shell redirection is not a test target
 NAMED_REDIRECTED = ("pytest tests/test_a.py 2>&1", "pytest tests/test_a.py > out.log", "pytest tests/test_a.py 2>$null",
-                    "pytest tests/test_a.py 2>&1 | tail -20", "npx playwright test tests/e2e_x.spec.ts 2>&1", "pytest tests/test_a.py >| out.log", "pytest tests/test_a.py 2> err.log",
-                    r"pytest tests/test_a.py > D:\out\run.log")
+                    "pytest tests/test_a.py 2>&1 | tail -20", "npx playwright test tests/e2e_x.spec.ts 2>&1", "pytest tests/test_a.py 2> err.log",
+                    r"pytest tests/test_a.py > D:\out\run.log",
+                    "pytest tests/test_a.py >&2", "pytest tests/test_a.py > /dev/null", "pytest tests/test_a.py 2>$NULL")
 FULL_REDIRECTED = ("pytest 2>&1", "pytest > out.log", "npm test 2>&1", "pytest tests/ 2>&1",
                    "pytest tests/test_a.py tests/ > out.log")
 # neither a redirect target nor a comment names a test; a target written after a redirection still counts
@@ -184,6 +186,71 @@ def test_d1_line_continuation_after_a_redirection_operator_does_not_hide_a_direc
 def test_d1_target_that_the_shell_would_expand_is_refused():
     check(("pytest tests/test_a.py > {a,tests/}", "pytest tests/test_a.py >{a,tests/}",
            "pytest tests/test_a.py > *.log tests/"), EVERYONE, "would run a whole test suite")
+
+
+def test_e1_force_overwrite_form_is_refused_fail_closed():
+    # contract change: the special handling of `>|` is removed, so `|` always splits and the run is refused
+    check(("pytest tests/test_a.py >| out.log",), EVERYONE, "would run a whole test suite")
+
+
+def test_e1_an_escaped_angle_before_a_pipe_does_not_hide_the_second_command():
+    check((r"echo \>| npm test", r"echo x \>|pytest"), EVERYONE, "would run a whole test suite")
+
+
+def test_e2_target_with_a_cmd_separator_is_refused():
+    check(("pytest tests/test_a.py >nul,tests", "pytest tests/test_a.py >a=b tests/"), EVERYONE,
+          "would run a whole test suite")
+
+
+def test_e2_target_with_a_variable_substitution_or_a_directory_after_the_ampersand_is_refused():
+    check(("pytest tests/test_a.py > f$IFS", "pytest tests/test_a.py > $X tests/", "pytest tests/test_a.py >&tests/"),
+          EVERYONE, "would run a whole test suite")
+
+
+def test_e2_substitution_in_a_redirection_target_is_judged_by_its_inner_command():
+    # `$(...)` and backtick substitutions are cut out by extract_subst before segments are judged, and the inner command
+    # is analysed on its own. In a redirection target the output is a file name, never an argument of the test runner,
+    # so the run is not widened.
+    harmless = ("pytest tests/test_a.py > a$(echo tests/)",)
+    check(harmless, TEST_AGENTS, None)
+    check(harmless, (MAIN, OTHER), "may be run only by")
+    check(("pytest tests/test_a.py > a$(npm test)", "pytest tests/test_a.py > $(pytest)"), EVERYONE,
+          "would run a whole test suite")
+
+
+def test_e3_drop_redirects_leaves_a_segment_that_names_git_unchanged():
+    spec = importlib.util.spec_from_file_location("s49_gate", GATE)
+    gate = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(GATE.parent))
+    try:
+        spec.loader.exec_module(gate)
+    finally:
+        sys.path.remove(str(GATE.parent))
+    for seg in ("git push u a:refs/heads/main > out.txt", "git push u a:refs/heads/main 2>&1",
+                "GIT.EXE log > .git/config", r'"C:\Git\cmd\git.exe" push u a:b >x'):
+        assert gate.drop_redirects(seg) == seg, (seg, gate.drop_redirects(seg))
+    assert gate.drop_redirects("pytest tests/test_a.py > out.txt 2>&1") == "pytest tests/test_a.py"
+
+
+def test_e3_an_accepted_push_with_a_redirection_is_refused():
+    spec = importlib.util.spec_from_file_location("s33", Path(__file__).resolve().parent / "test_s33_outgoing_ref.py")
+    s33 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(s33)
+    saved = {k: os.environ.get(k) for k in ("PYTHON", "HARNESS_HOOK_STATE")}
+    os.environ.update(PYTHON=h.PY, HARNESS_HOOK_STATE=str(h.fresh("s49_push_state")))
+    try:
+        fx = s33.Fixture(h.fresh("s49_push"))
+        sha = s33.git("rev-parse", "main", cwd=fx.repo).stdout.strip()
+        fx.journal(sha)
+        fx.ledger(sha)
+        good = fx.push(sha)
+        fx.expect(good, True)  # control: without a redirection this exact command is accepted
+        for tail in (" > out.txt", " 2>&1", " >out.txt", " 2> err.log"):
+            out = (fx.hook(good + tail) or {}).get("hookSpecificOutput", {})
+            assert out.get("permissionDecision") == "deny", (tail, out)
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
 
 def test_a2_redirection_does_not_allow_a_full_suite():

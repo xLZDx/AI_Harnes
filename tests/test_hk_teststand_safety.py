@@ -58,6 +58,7 @@ class Stand:
     def __init__(self, manifest=None):
         self.manifest = manifest  # None: the stand has no manifest yet; bytes are returned verbatim
         self.ssh, self.transfers, self.scripts, self.checks, self.publishes = [], [], [], [], []
+        self.log = []  # "transfer" and "publish" in the order they happened
 
     def run(self, cmd, *a, **k):
         assert cmd[0] != "ssh", f"unexpected ssh command: {cmd[-1]}"  # every short remote command goes through ps()
@@ -76,6 +77,7 @@ class Stand:
 
     def push(self, cfg, addr, dest, members):
         self.transfers.append((dest, {n: (s if isinstance(s, bytes) else s.read_bytes()) for n, s in members}))
+        self.log.append("transfer")
 
     def ps(self, cfg, addr, script, timeout=90):
         if "'PLAIN'" in script:  # the destination check of push_tar
@@ -85,19 +87,34 @@ class Stand:
             return self.read(script)
         if is_publish(script):
             self.publishes.append(script)
+            self.log.append("publish")
             return subprocess.CompletedProcess([], 0, "PUBLISHED\n", "")
         assert "Remove-Item" in script, f"unexpected script: {script}"
         self.scripts.append(script)
         return subprocess.CompletedProcess([], 0, "", "")
 
     def sent(self):
-        """Everything of one sync: at most one transfer of files and the delete list, then the new manifest alone,
-        then exactly one publish. The new manifest is returned under the final name."""
-        shape = [sorted(m) for _, m in self.transfers]
-        assert 1 <= len(shape) <= 2 and shape[-1] == [".teststand_manifest.json.new"], f"transfers: {shape}"
-        assert all(not n.startswith(".teststand_manifest") for names in shape[:-1] for n in names), f"transfers: {shape}"
-        assert len(self.publishes) == 1, f"publish calls: {len(self.publishes)}"
-        return {name.removesuffix(".new"): data for _, members in self.transfers for name, data in members.items()}
+        """Everything of one sync. With files to copy: interim manifest alone, publish, files (and delete list),
+        final manifest alone, publish. Without: the delete list if any, final manifest alone, publish.
+        Returns the files, the delete list and the final manifest under its final name."""
+        new, final_name = ".teststand_manifest.json.new", ".teststand_manifest.json"
+        members = [m for _, m in self.transfers]
+        assert members and list(members[-1]) == [new], f"transfers: {[sorted(m) for m in members]}"
+        body = [m for m in members if list(m) != [new]]
+        assert len(body) <= 1, f"transfers: {[sorted(m) for m in members]}"
+        files = set(body[0]) - {".teststand_delete.txt"} if body else set()
+        assert not any(n.startswith(".teststand_manifest") for n in files), files
+        step = ["transfer", "publish"]
+        expected = step + ["transfer"] + step if files else (["transfer"] if body else []) + step
+        assert self.log == expected, f"order: {self.log}, expected {expected}; {[sorted(m) for m in members]}"
+        final = members[-1][new]
+        if files:
+            assert list(members[0]) == [new], [sorted(m) for m in members]
+            interim, done = json.loads(members[0][new]), json.loads(final)
+            assert all(interim.get(n) == "pending" and done.get(n) not in (None, "pending") for n in files), (interim, done)
+        out = dict(body[0]) if body else {}
+        out[final_name] = final
+        return out
 
 
 @contextlib.contextmanager
@@ -214,14 +231,15 @@ def test_f01_real_tar_stream_holds_no_secret():
     stand.popen = popen
     with faked(mod, stand, fake_push=False):
         mod.sync(CFG, ADDR, repo, 50)
-    assert len(streams) == 2  # the files, then the manifest alone
+    assert len(streams) == 3  # the interim manifest, the files, then the final manifest
     sent = []
     for proc in streams:
         with tarfile.open(fileobj=io.BytesIO(proc.stdin.getvalue()), mode="r|") as tar:
             sent.append([m.name for m in tar])
-    assert set(sent[0]) == set(ORDINARY) | {"README.md", ".gitignore"}, sent[0]
-    assert sent[1] == [mod.MANIFEST_NEW], sent[1]
-    assert len(stand.publishes) == 1, stand.publishes
+    assert sent[0] == [mod.MANIFEST_NEW], sent[0]
+    assert set(sent[1]) == set(ORDINARY) | {"README.md", ".gitignore"}, sent[1]
+    assert sent[2] == [mod.MANIFEST_NEW], sent[2]
+    assert len(stand.publishes) == 2, stand.publishes
 
 
 def test_f01_secret_already_on_the_stand_is_put_on_the_delete_list():
@@ -337,8 +355,8 @@ def test_f02_refused_removal_on_the_stand_makes_sync_exit_4():
         def ps(cfg, addr, script, timeout=90):
             if "'PLAIN'" in script:  # the slot check passes, so the sync really reaches the removal
                 return subprocess.CompletedProcess([], 0, "PLAIN\n", "")
-            if is_read(script):
-                return stand.read(script)
+            if is_read(script) or is_publish(script):
+                return Stand.ps(stand, cfg, addr, script)
             removals.append(script)
             return subprocess.CompletedProcess([], rc, out, "")
 
@@ -347,8 +365,9 @@ def test_f02_refused_removal_on_the_stand_makes_sync_exit_4():
             code = exit_code(lambda: mod.sync(CFG, ADDR, project, 50, plain=True))
         assert code == 4 and len(removals) == 1, (rc, out, code, len(removals))
         assert "removing stale files" in stand.err.getvalue(), stand.err.getvalue()
-        assert all(mod.MANIFEST_NEW not in members and mod.MANIFEST not in members
-                   for _, members in stand.transfers), stand.transfers  # B2
+        shape = [sorted(members) for _, members in stand.transfers]
+        assert shape == [[mod.MANIFEST_NEW], [mod.DELETE_LIST, "keep.py"]], shape  # B2: no final manifest
+        assert stand.log == ["transfer", "publish", "transfer"], stand.log
 
 
 # ---- F02: the delete script really run by the local PowerShell, on temp folders only
@@ -748,6 +767,7 @@ class LocalStand(Stand):
         done = local_ps(cfg, addr, script)
         if is_publish(script):
             self.publishes.append(script)
+            self.log.append("publish")
         elif "Remove-Item" in script:
             self.scripts.append(script)
         return done
@@ -1159,7 +1179,8 @@ def test_d3_publish_script_replaces_the_old_manifest_with_a_valid_new_one():
 
 def test_d3_publish_script_keeps_the_old_manifest_when_the_new_one_does_not_parse():
     mod, old, bad = load(), '{"old.py": "1:1"}', []
-    for i, new in enumerate(['{"new.py": "2:', "{not json", "garbage", None, "", "   \n", "null"]):
+    for i, new in enumerate(['{"new.py": "2:', "{not json", "garbage", None, "", "   \n", "null",
+                             "42", "[1,2]", '"x"', "[]", "true", '[{"a.py": "1:1"}]']):
         slot, res = publish_case(mod, f"hk_ts_d3_bad{i}", old, new)
         kept = (slot / mod.MANIFEST).read_text(encoding="utf-8")
         if res.returncode != 1 or "PUBLISHED" in res.stdout or kept != old:
@@ -1167,40 +1188,64 @@ def test_d3_publish_script_keeps_the_old_manifest_when_the_new_one_does_not_pars
     assert not bad, f"(new manifest text, exit, output, manifest afterwards): {bad}"
 
 
-def test_d3_sync_exits_4_when_the_publish_does_not_confirm():
+def test_e7_publish_script_keeps_a_locked_old_manifest():
+    mod, old = load(), '{"old.py": "1:1"}'
+    slot = plain_folder("hk_ts_e7_locked")
+    write(slot, mod.MANIFEST, old)
+    write(slot, mod.MANIFEST_NEW, '{"new.py": "2:2"}')
+    with exclusively_open(slot / mod.MANIFEST):
+        res = local_ps(CFG, ADDR, mod.publish_manifest_script(str(slot)))
+    assert res.returncode == 1 and "REFUSED" in res.stdout and "PUBLISHED" not in res.stdout, res
+    assert (slot / mod.MANIFEST).read_text(encoding="utf-8") == old
+
+
+def test_d3_e7_sync_exits_4_and_says_what_is_known_when_a_publish_does_not_confirm():
     mod, project = load(), plain_folder("hk_ts_d3_sync")
     write(project, "app.py")
+    refused, unknown = "the earlier one is kept", "it may or may not be in place"
+    cases = [(1, "REFUSED bad json\n", refused), (0, "REFUSED x\n", refused), (1, "", unknown), (255, "", unknown),
+             (0, "", unknown), (1, "PUBLISHED\n", unknown)]
     bad = []
-    for rc, out in [(1, "REFUSED bad json\n"), (1, ""), (255, ""), (0, ""), (0, "REFUSED x\n"), (1, "PUBLISHED\n")]:
-        stand, seen = Stand(), []
+    for which in (1, 2):  # the interim publish, then the final one
+        for rc, out, said in cases:
+            stand, seen = Stand(), []
 
-        def ps(cfg, addr, script, timeout=90, stand=stand, seen=seen, answer=(rc, out)):
-            if is_publish(script):
-                seen.append(script)
-                return subprocess.CompletedProcess([], answer[0], answer[1], "")
-            return Stand.ps(stand, cfg, addr, script)
+            def ps(cfg, addr, script, timeout=90, stand=stand, seen=seen, which=which, answer=(rc, out)):
+                if is_publish(script):
+                    seen.append(script)
+                    if len(seen) == which:
+                        return subprocess.CompletedProcess([], answer[0], answer[1], "")
+                return Stand.ps(stand, cfg, addr, script)
 
-        stand.ps = ps
-        with faked(mod, stand):
-            code = exit_code(lambda: mod.sync(CFG, ADDR, project, 50, plain=True))
-        if code != 4 or len(seen) != 1 or "old one is kept" not in stand.err.getvalue():
-            bad.append((rc, out, code, len(seen)))
-    assert not bad, f"(rc, out, exit, publish calls): {bad}"
+            stand.ps = ps
+            with faked(mod, stand):
+                code = exit_code(lambda: mod.sync(CFG, ADDR, project, 50, plain=True))
+            err = stand.err.getvalue()
+            other = unknown if said == refused else refused
+            transfers = 1 if which == 1 else 3  # a failed interim publish starts no file copy
+            if code != 4 or len(seen) != which or len(stand.transfers) != transfers or said not in err or other in err:
+                bad.append((which, rc, out, code, len(seen), len(stand.transfers), err))
+    assert not bad, f"(publish, rc, out, exit, publishes, transfers, message): {bad}"
 
 
 def test_d3_failed_manifest_transfer_exits_4_without_a_publish():
-    mod, project, stand = load(), plain_folder("hk_ts_d3_transfer"), Stand()
+    mod, project = load(), plain_folder("hk_ts_d3_transfer")
     write(project, "app.py")
+    for which, transfers, publishes in [(1, 1, 0), (2, 3, 1)]:  # the interim manifest, then the final one
+        stand, manifests = Stand(), []
 
-    def push(cfg, addr, dest, members):
-        stand.transfers.append((dest, dict(members)))
-        if [n for n, _ in members] == [mod.MANIFEST_NEW]:
-            mod.fail("copy to stand failed", 4)
+        def push(cfg, addr, dest, members, stand=stand, manifests=manifests, which=which):
+            stand.push_ok(cfg, addr, dest, members)
+            if [n for n, _ in members] == [mod.MANIFEST_NEW]:
+                manifests.append(1)
+                if len(manifests) == which:
+                    mod.fail("copy to stand failed", 4)
 
-    stand.push = push
-    with faked(mod, stand):
-        code = exit_code(lambda: mod.sync(CFG, ADDR, project, 50, plain=True))
-    assert code == 4 and len(stand.transfers) == 2 and stand.publishes == [], (code, len(stand.publishes))
+        stand.push_ok, stand.push = stand.push, push
+        with faked(mod, stand):
+            code = exit_code(lambda: mod.sync(CFG, ADDR, project, 50, plain=True))
+        assert code == 4 and len(stand.transfers) == transfers and len(stand.publishes) == publishes, (
+            which, code, len(stand.transfers), len(stand.publishes))
 
 
 # ---- B2: the manifest goes alone, after the copy and the removal both succeeded
@@ -1208,7 +1253,7 @@ def test_d3_failed_manifest_transfer_exits_4_without_a_publish():
 def _ordered(mod, stand, events, push_fails=False, remove=(0, "")):
     def push(cfg, addr, dest, members):
         events.append(tuple(sorted(n for n, _ in members)))
-        if push_fails:
+        if push_fails and events[-1] != (mod.MANIFEST_NEW,):  # the file copy fails, not a manifest
             mod.fail("copy to stand failed", 4)
 
     def ps(cfg, addr, script, timeout=90):
@@ -1240,43 +1285,159 @@ def _b2(name, manifest={"gone.py": "1:1"}, **kw):
 def test_b2_d3_order_is_files_then_removal_then_new_manifest_alone_then_publish():
     mod, code, events = _b2("hk_ts_b2_order")
     assert code is None, code
-    assert events == [(mod.DELETE_LIST, "app.py"), "remove", (mod.MANIFEST_NEW,), "publish"], events
+    interim = [(mod.MANIFEST_NEW,), "publish"]
+    assert events == interim + [(mod.DELETE_LIST, "app.py"), "remove", (mod.MANIFEST_NEW,), "publish"], events
 
 
 def test_b2_failed_file_copy_sends_no_manifest_and_removes_nothing():
     mod, code, events = _b2("hk_ts_b2_copy", push_fails=True)
-    assert code == 4 and events == [(mod.DELETE_LIST, "app.py")], (code, events)
+    assert code == 4 and events == [(mod.MANIFEST_NEW,), "publish", (mod.DELETE_LIST, "app.py")], (code, events)
 
 
 def test_b2_failed_or_refused_removal_sends_no_manifest():
     for i, answer in enumerate([(1, ""), (255, ""), (0, "REFUSED gone.py (x)\n"), (1, "REFUSED gone.py (x)\n")]):
         mod, code, events = _b2(f"hk_ts_b2_rm{i}", remove=answer)
-        assert code == 4 and events == [(mod.DELETE_LIST, "app.py"), "remove"], (answer, code, events)
+        assert code == 4 and events == [(mod.MANIFEST_NEW,), "publish", (mod.DELETE_LIST, "app.py"), "remove"], (
+            answer, code, events)
 
 
-def test_b2_real_push_tar_with_a_failing_remote_copy_starts_no_manifest_copy():
-    mod, project, stand, started = load(), plain_folder("hk_ts_b2_real"), Stand(), []
+def test_b2_real_push_tar_with_a_failing_remote_copy_starts_nothing_after_it():
+    mod, project = load(), plain_folder("hk_ts_b2_real")
     write(project, "app.py")
+    for failing, publishes in [(1, 0), (2, 1)]:  # the interim manifest copy, then the file copy
+        stand, started = Stand(), []
 
-    class Pipe(io.BytesIO):
-        def close(self):
-            pass
+        class Pipe(io.BytesIO):
+            def close(self):
+                pass
 
-    class Proc:
-        def __init__(self, cmd, *a, **k):
-            started.append(self)
-            self.stdin, self.stdout = Pipe(), io.BytesIO(b"tar: disk full")
+        class Proc:
+            def __init__(self, started=started, failing=failing):
+                started.append(self)
+                self.stdin, self.stdout = Pipe(), io.BytesIO(b"")
+                self.code = 1 if len(started) == failing else 0
 
-        def wait(self):
-            return 1
+            def wait(self):
+                return self.code
 
-        def kill(self):
-            pass
+            def kill(self):
+                pass
 
-    stand.popen = lambda cmd, *a, **k: Proc(cmd) if cmd[0] == "ssh" else REAL_POPEN(cmd, *a, **k)
-    with faked(mod, stand, fake_push=False):
-        code = exit_code(lambda: mod.sync(CFG, ADDR, project, 50, plain=True))
-    assert code == 4 and len(started) == 1 and stand.publishes == [], (code, len(started), stand.publishes)
+        stand.popen = lambda cmd, *a, **k: Proc() if cmd[0] == "ssh" else REAL_POPEN(cmd, *a, **k)
+        with faked(mod, stand, fake_push=False):
+            code = exit_code(lambda: mod.sync(CFG, ADDR, project, 50, plain=True))
+        assert code == 4 and len(started) == failing and len(stand.publishes) == publishes, (
+            failing, code, len(started), len(stand.publishes))
+
+
+# ---- E4: the interim manifest remembers what a failed sync may have copied
+
+def test_e4_interim_manifest_holds_the_old_entries_and_pending_for_each_file_to_copy():
+    mod, project = load(), plain_folder("hk_ts_e4_interim")
+    for rel in ("keep.py", "changed.py", "added.py"):
+        write(project, rel)
+    st = (project / "keep.py").stat()
+    keep = f"{st.st_size}:{st.st_mtime_ns}"
+    stand = Stand({"keep.py": keep, "changed.py": "0:0", "gone.py": "1:1"})
+    with faked(mod, stand):
+        mod.sync(CFG, ADDR, project, 50, plain=True)
+    assert mod.PENDING == "pending"
+    interim = json.loads(stand.transfers[0][1][mod.MANIFEST_NEW])
+    assert interim == {"keep.py": keep, "changed.py": "pending", "gone.py": "1:1", "added.py": "pending"}, interim
+    assert set(stand.sent()) == {"changed.py", "added.py", mod.DELETE_LIST, mod.MANIFEST}
+    assert set(json.loads(stand.sent()[mod.MANIFEST])) == {"keep.py", "changed.py", "added.py"}
+
+
+def test_e4_removal_only_sync_publishes_no_interim_manifest():
+    mod, project, stand = load(), plain_folder("hk_ts_e4_removal"), None
+    write(project, "keep.py")
+    st = (project / "keep.py").stat()
+    stand = Stand({"keep.py": f"{st.st_size}:{st.st_mtime_ns}", "gone.py": "1:1"})
+    with faked(mod, stand):
+        mod.sync(CFG, ADDR, project, 50, plain=True)
+    assert set(stand.sent()) == {mod.DELETE_LIST, mod.MANIFEST} and stand.log == ["transfer", "transfer", "publish"]
+
+
+class BreakingStand(LocalStand):
+    """The first file copy writes only a.py and then fails, like a dropped connection."""
+
+    def __init__(self, mod, dest):
+        super().__init__(dest, None)
+        self.mod, self.broken = mod, True
+
+    def push(self, cfg, addr, dest, members):
+        if self.broken and any(name == "a.py" for name, _ in members):
+            self.broken = False
+            super().push(cfg, addr, dest, [m for m in members if m[0] == "a.py"])
+            self.mod.fail("copy to stand failed", 4)
+        super().push(cfg, addr, dest, members)
+
+
+def test_e4_after_a_failed_copy_the_next_sync_resends_and_removes_the_copied_then_deleted_file():
+    mod, project, top = load(), plain_folder("hk_ts_e4_proj"), plain_folder("hk_ts_e4_root")
+    write(project, "a.py", "a\n")
+    write(project, "b.py", "b\n")
+    cfg, dest = dict(CFG, root=str(top)), top / mod.slot_name(project)
+    stand = BreakingStand(mod, dest)
+    with faked(mod, stand):
+        code = exit_code(lambda: mod.sync(cfg, ADDR, project, 50, plain=True))
+    assert code == 4 and (dest / "a.py").is_file() and not (dest / "b.py").exists(), code
+    assert json.loads((dest / mod.MANIFEST).read_text(encoding="utf-8")) == {"a.py": "pending", "b.py": "pending"}
+    (project / "a.py").unlink()
+    before = len(stand.transfers)
+    with faked(mod, stand):
+        mod.sync(cfg, ADDR, project, 50, plain=True)
+    second = [m for _, m in stand.transfers[before:]]
+    assert [sorted(m) for m in second] == [[mod.MANIFEST_NEW], [mod.DELETE_LIST, "b.py"], [mod.MANIFEST_NEW]], second
+    assert second[1][mod.DELETE_LIST] == b"a.py", second[1]
+    left = sorted(p.name for p in dest.iterdir())
+    assert left == [mod.MANIFEST, "b.py"], left
+    assert set(json.loads((dest / mod.MANIFEST).read_text(encoding="utf-8"))) == {"b.py"}
+
+
+# ---- E5: a rename in letter case only is the same file on the stand
+
+def test_e5_case_only_rename_is_resent_and_never_removed():
+    mod, project = load(), plain_folder("hk_ts_e5")
+    write(project, "old_helper.py")
+    write(project, "pkg/mod.py")
+    sig = {rel: f"{(project / rel).stat().st_size}:{(project / rel).stat().st_mtime_ns}"
+           for rel in ("old_helper.py", "pkg/mod.py")}
+    stand = Stand({"Old_Helper.py": sig["old_helper.py"], "Pkg/Mod.py": sig["pkg/mod.py"], "Gone.py": "1:1"})
+    with faked(mod, stand):
+        mod.sync(CFG, ADDR, project, 50, plain=True)
+    sent = stand.sent()
+    assert set(sent) == {"old_helper.py", "pkg/mod.py", mod.DELETE_LIST, mod.MANIFEST}, set(sent)
+    assert sent[mod.DELETE_LIST] == b"Gone.py", sent[mod.DELETE_LIST]
+    interim = json.loads(stand.transfers[0][1][mod.MANIFEST_NEW])
+    assert interim == {"old_helper.py": "pending", "pkg/mod.py": "pending", "Gone.py": "1:1"}, interim
+    assert set(json.loads(sent[mod.MANIFEST])) == {"old_helper.py", "pkg/mod.py"}
+
+
+# ---- E6: the stand's bookkeeping names are never copied from the project
+
+BOOKKEEPING = [".teststand_manifest.json", ".teststand_manifest.json.new", ".teststand_delete.txt"]
+
+
+def test_e6_project_files_with_the_bookkeeping_names_are_never_copied():
+    mod = load()
+    plain = plain_folder("hk_ts_e6_plain")
+    for rel in BOOKKEEPING + ["app.py"]:
+        write(plain, rel, "not a manifest\n")
+    repo = repo_with("hk_ts_e6_git", BOOKKEEPING + ["app.py"])
+    for project, kw, expected in [(plain, {"plain": True}, {"app.py"}), (repo, {}, {"app.py", "README.md"})]:
+        stand, names = synced(mod, project, **kw)
+        assert names == expected, names
+        assert set(json.loads(stand.sent()[mod.MANIFEST])) == expected
+
+
+def test_e6_bookkeeping_names_in_another_letter_case_are_never_copied():
+    """The stand's file system ignores case, so these are the same files there."""
+    mod, project = load(), plain_folder("hk_ts_e6_case")
+    for rel in [n.upper() for n in BOOKKEEPING] + ["app.py"]:
+        write(project, rel, "not a manifest\n")
+    _, names = synced(mod, project, plain=True)
+    assert names == {"app.py"}, names
 
 
 # ---- B3: an unreadable local file closes the remote stdin before the output is read
