@@ -966,4 +966,8 @@ HK-D02.1 | SHORTCOMING | The two installed push checks excluded each other, whic
 HK-LAUNCHER.1 | SHORTCOMING | Three runs of the 57 launcher tests on a busy machine gave 3, 1 and 2 failures: with a limit of 3 to 5 s the hook had often not started when the limit came, so the test had nothing to check. Layer: tests. Rule: a test of a time limit first waits for the event it depends on and reports a missed precondition by name; only one test measures the time itself. After the correction the 58 tests passed twice; the third run missed one precondition (three process starts within 12 s), so that test got more room. Three deliberately broken launchers are each caught.
 
 HK-LAUNCHER.1 | FAILURE | The clean-up of a timed-out hook had 2 s; a slower `taskkill` left the hook&#x27;s own children running. Layer: author; found by the tester only in the second full run. After the change to 5 s the 59 tests passed twice, and the new test fails on the old version. Rule: when a wait is cut short, test the case where the awaited work needs a little longer than the wait.
+
+HK-LAUNCHER.1 | SHORTCOMING | A longer wait for `taskkill` (5 s after 2 s) only made the defect rarer, and GPT-PM returned the commit. A job object ends the whole tree at once and needs less code. Layer: author. Rule: when a review names a mechanism, replace the mechanism; do not tune its number.
+
+HK-LAUNCHER.1 | SUCCESS | The behaviour of the real Claude client was checked before the installation: its own executable, a scratch project and a small local stand-in for the model. Why it worked: only the model was replaced, so the hook handling was the real one and no login was needed. Rule: check a change of the hook commands this way before touching the live settings.
 </pre></main></body></html>

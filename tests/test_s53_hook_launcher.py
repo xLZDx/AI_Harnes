@@ -4,9 +4,8 @@ in tools/build.py hook_config and its recognition by tools/install_claude.py.
 A refused read is simulated with `icacls <file> /deny <user>:(RD)` on fake runner files in a temporary folder; the deny
 is always removed again. Windows only. S53_TMP overrides the temporary folder.
 
-Documented limit, deliberately not tested: on a timeout the launcher ends the hook process tree with `taskkill /T`,
-which follows live parent links only. A grandchild whose parent has already exited survives the timeout. Covered: a
-live child and a live grandchild.
+After a timeout the launcher ends its own Windows job object, so the hook and every descendant go, also one whose
+parent has already ended. A normal end leaves a process the hook started alone.
 
 Time bound of an answer at the time limit: the contract is that it comes before the client's own limit, and the launcher
 is given that limit minus MARGIN_S. So every such bound here is `limit + MARGIN_S` (imported from the product). A tighter
@@ -691,25 +690,15 @@ def test_l_missing_runner_and_seconds_arguments_exit_2():
 
 
 def test_l_failing_clean_up_thread_still_answers_2_by_the_deadline():
-    for target in ("end_tree", "say"):
-        runner_mark = h.fresh("s53_l_fired") / "fired"
-        prelude = ("import threading\nif PARENT:\n    real = threading.Thread.start\n    def boom(self):\n"
-                   f"        if getattr(self._target, '__name__', '') == '{target}':\n"
-                   f"            open(r'{runner_mark}', 'w').close()\n            raise RuntimeError('no thread')\n"
-                   "        real(self)\n    threading.Thread.start = boom")
-        rc, took, pid, left = hung(prelude, "l_helper_" + target)
-        assert runner_mark.exists(), (target, "the patched thread start never fired")
-        assert rc == 2 and took <= ROOM + hl.MARGIN_S, (target, rc, took)
-        assert not left, (target, "the hook process survived although the launcher answered")
-
-
-def test_l_failing_taskkill_exits_2_and_the_hook_is_dead():
-    for name, body in (("raises", "raise OSError('no taskkill')"), ("fails", "return None")):
-        prelude = ("import subprocess\nif PARENT:\n    def boom(*a, **k):\n        " + body +
-                   "\n    subprocess.run = boom")
-        rc, took, pid, left = hung(prelude, "l_kill_" + name)
-        assert rc == 2 and took <= ROOM + hl.MARGIN_S, (name, rc, took)
-        assert not left, (name, "the hook process survived")
+    fired = h.fresh("s53_l_fired") / "fired"
+    prelude = ("import threading\nif PARENT:\n    real = threading.Thread.start\n    def boom(self):\n"
+               "        if getattr(self._target, '__name__', '') == 'say':\n"
+               f"            open(r'{fired}', 'w').close()\n            raise RuntimeError('no thread')\n"
+               "        real(self)\n    threading.Thread.start = boom")
+    rc, took, pid, left = hung(prelude, "l_helper_say")
+    assert fired.exists(), "the patched thread start never fired"
+    assert rc == 2 and took <= ROOM + hl.MARGIN_S, (rc, took)
+    assert not left, "the hook process survived although the launcher answered"
 
 
 # ---------- M: the deadline ----------
@@ -787,6 +776,85 @@ def test_o_child_is_ended_on_timeout():
 def test_o_grandchild_is_ended_on_timeout():
     mid = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {WRITER!r}, sys.argv[1]]); time.sleep(60)"
     _survivors("o_grand", _spawn(mid, "mark"), limit=25)  # three process starts in a row
+
+
+def _orphaning(mark):
+    """An intermediate that starts the writer and ends at once."""
+    mid = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {WRITER!r}, sys.argv[1]])"
+    return _spawn(mid, mark) + ".wait()"
+
+
+def test_o_grandchild_whose_parent_already_ended_is_ended_on_timeout():
+    _survivors("o_orphan", _orphaning("mark"), limit=25)
+
+
+# a hook that starts a child, a grandchild and a grandchild whose parent ends at once
+_MID = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {WRITER!r}, sys.argv[1]]); time.sleep(60)"
+THREE = ("import os, subprocess, sys, time\n" + _spawn(WRITER, "__file__ + '.c'") + "\n" + _spawn(_MID, "__file__ + '.g'")
+         + "\n" + _orphaning("__file__ + '.o'") + "\n"
+         "while not all(os.path.exists(__file__ + x + '.alive') for x in ('.c', '.g', '.o')):\n    time.sleep(0.05)\n")
+
+
+def _three_survivors(runner):
+    marks = {x: str(runner) + x for x in (".c", ".g", ".o")}
+    for x, m in marks.items():
+        need(Path(m + ".alive").exists(), f"descendant {x} never started")
+        Path(m + ".go").write_text("")
+    time.sleep(5)
+    return [x for x, m in marks.items() if Path(m + ".late").exists()]
+
+
+# ---------- J2: the job object ----------
+
+def test_v_job_that_cannot_be_made_or_joined_blocks_and_the_hook_never_runs():
+    for name in ("CreateJobObjectW", "AssignProcessToJobObject"):
+        prelude = (FIRST_REFUSED + "\nif PARENT:\n    import ctypes\n    real_dll = ctypes.WinDLL\n    def dll(*a, **k):\n"
+                   f"        lib = real_dll(*a, **k)\n        lib.{name} = lambda *x: 0\n        return lib\n"
+                   "    ctypes.WinDLL = dll")
+        runner, _ = box("v_" + name)
+        cp, took = go(patched(prelude, 20, runner, "gate.py", "0"), runner.parent)
+        closed(cp, name)
+        assert b"hook launcher: failed (OSError" in cp.stderr, (name, cp.stderr)
+        assert starts(runner) == [] and took < 20, (name, starts(runner), took)
+
+
+def test_v_normal_end_passes_the_code_on_and_leaves_the_process_it_started():
+    for code in (0, 2):
+        runner, cwd = box(f"v_keep{code}", "import subprocess, sys\n" + _spawn(WRITER, "__file__ + '.w'")
+                                            + f"\nsys.exit({code})\n")
+        cp, _ = go_refused(25, runner, cwd, ["gate.py"], lift_after=1)
+        assert cp.returncode == code, (code, cp.returncode, cp.stderr)
+        for _i in range(600):
+            if Path(str(runner) + ".w.alive").exists():
+                break
+            time.sleep(0.05)
+        assert _survived(runner), (code, "the process the hook left behind was ended by a normal end")  # and it ends now
+
+
+OUTER_JOB = ("import ctypes, subprocess, sys\n"
+             "k = ctypes.WinDLL('kernel32', use_last_error=True)\n"
+             "k.CreateJobObjectW.restype = k.GetCurrentProcess.restype = ctypes.c_void_p\n"
+             "job = ctypes.c_void_p(k.CreateJobObjectW(None, None))\n"
+             "assert k.AssignProcessToJobObject(job, ctypes.c_void_p(k.GetCurrentProcess()))\n"
+             "rc = subprocess.run(sys.argv[1:]).returncode\n"
+             "sys.stdout.write('|outer alive')\n"
+             "sys.exit(rc)\n")
+
+
+def test_v_launcher_inside_another_job_still_serves_and_still_ends_its_tree():
+    def inside(limit, runner):
+        with Deny(runner) as d, lifting(d, runner, 1):
+            return go([h.PY, "-s", "-X", "utf8", "-c", OUTER_JOB, *patched(NOTE_REFUSED, limit, runner, "gate.py")],
+                      runner.parent)[0]
+
+    runner, _ = box("v_nest_ok", "import sys\nsys.stdout.write('served')\nsys.stdout.flush()\nsys.exit(3)\n")
+    cp = inside(25, runner)
+    assert (cp.returncode, cp.stdout, cp.stderr) == (3, b"served|outer alive", b""), (cp.returncode, cp.stdout, cp.stderr)
+    runner, _ = box("v_nest_hang", THREE + "time.sleep(60)\n")
+    cp = inside(25, runner)
+    assert cp.returncode == 2 and cp.stdout == b"|outer alive" and b"hook launcher: no answer" in cp.stderr, \
+        (cp.returncode, cp.stdout, cp.stderr)
+    assert _three_survivors(runner) == []
 
 
 # ---------- P: like a direct start ----------
@@ -935,22 +1003,23 @@ def test_t_blocked_stderr_exits_2_and_the_hook_is_dead():
     assert not left, "the hook process is still alive after the timeout (its stderr is still not drained)"
 
 
-def test_t_full_stderr_pipe_exits_2_and_the_hook_is_dead():
-    runner, _ = box("t_full", "import os, time\nopen(__file__ + '.pid', 'w').write(str(os.getpid()))\ntime.sleep(40)\n")
+def test_t_full_stderr_pipe_exits_2_and_the_whole_tree_is_gone():
+    runner, _ = box("t_full", THREE + "open(__file__ + '.pid', 'w').write(str(os.getpid()))\ntime.sleep(60)\n")
     r, w = os.pipe()
+    limit = 25
     try:
         assert os.write(w, b"x" * 4096) == 4096  # the capacity of the pipe: no write is left pending
         with Deny(runner) as d, lifting(d, runner, 1):
             t0 = time.monotonic()
-            p = subprocess.Popen(patched(NOTE_REFUSED, ROOM, runner, "gate.py"), cwd=str(runner.parent), env=h.base_env(),
+            p = subprocess.Popen(patched(NOTE_REFUSED, limit, runner, "gate.py"), cwd=str(runner.parent), env=h.base_env(),
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=w)
             try:
                 try:
-                    p.wait(timeout=ROOM + 15)
+                    p.wait(timeout=limit + hl.MARGIN_S + 5)
                 except subprocess.TimeoutExpired:
-                    raise AssertionError(f"no answer {ROOM + 15} s after the start with a limit of {ROOM} s")
+                    raise AssertionError("no answer long after the limit")
                 took = time.monotonic() - t0
-                ANSWERS.append((took - ROOM, ROOM))
+                ANSWERS.append((took - limit, limit))
                 time.sleep(1)
                 pid_file = Path(str(runner) + ".pid")
                 need(pid_file.exists(), "the hook never started")
@@ -960,45 +1029,8 @@ def test_t_full_stderr_pipe_exits_2_and_the_hook_is_dead():
     finally:
         os.close(r)
         os.close(w)
-    assert p.returncode == 2 and took <= ROOM + hl.MARGIN_S and not left, (p.returncode, took, left)
-
-
-def test_t_slow_clean_up_keeps_the_message_and_the_hook_is_dead():
-    prelude = ("import subprocess, time\nif PARENT:\n    def slow(*a, **k):\n        time.sleep(30)\n"
-               "    subprocess.run = slow")
-    runner, _ = box("t_slowkill", "import os, time\nopen(__file__ + '.pid', 'w').write(str(os.getpid()))\ntime.sleep(40)\n")
-    with Deny(runner) as d, lifting(d, runner, 1):
-        cp, took = go(patched(NOTE_REFUSED + "\n" + prelude, ROOM, runner, "gate.py"), runner.parent)
-    time.sleep(0.5)
-    assert cp.returncode == 2 and b"hook launcher: no answer" in cp.stderr, (cp.returncode, cp.stderr)
-    need(Path(str(runner) + ".pid").exists(), "the hook never started")
-    assert took <= ROOM + hl.MARGIN_S and not alive(Path(str(runner) + ".pid").read_text()), took
-
-
-def test_t_taskkill_slowed_to_about_3s_still_ends_hook_and_grandchild():
-    # The tree can only be found while the hook process lives: a launcher that gives up on taskkill too early and kills
-    # the hook itself leaves the grandchild running. A clean-up over 5 s is a documented limit (B138), not tested here.
-    prelude = ("import subprocess, time\nif PARENT:\n    real_run = subprocess.run\n    def slow(*a, **k):\n"
-               "        began = time.monotonic()\n        time.sleep(2.5)\n        done = real_run(*a, **k)\n"
-               "        with open(sys.argv[2] + '.cleanup', 'w') as f: f.write('%.2f' % (time.monotonic() - began))\n"
-               "        return done\n    subprocess.run = slow")
-    mid = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {WRITER!r}, sys.argv[1]]); time.sleep(60)"
-    runner, _ = box("t_tk3", "import os, subprocess, sys, time\nmark = __file__ + '.w'\n"
-                             "open(__file__ + '.pid', 'w').write(str(os.getpid()))\n" + _spawn(mid, "mark") + "\ntime.sleep(60)\n")
-    limit = 25  # three process starts in a row
-    with Deny(runner) as d, lifting(d, runner, 1):
-        cp, took = go(patched(NOTE_REFUSED + "\n" + prelude, limit, runner, "gate.py"), runner.parent)
-    time.sleep(0.5)
-    need(Path(str(runner) + ".pid").exists(), "the hook never started")
-    hook_left = alive(Path(str(runner) + ".pid").read_text())
-    grandchild_left = _survived(runner)
-    spent = Path(str(runner) + ".cleanup")
-    spent = spent.read_text() + " s" if spent.exists() else "not finished when the launcher left"
-    print(f"INFO slowed taskkill: clean-up {spent}, answered {took - limit:.2f} s past the limit")
-    assert not hook_left and not grandchild_left, ("hook alive", hook_left, "grandchild alive", grandchild_left,
-                                                   "clean-up", spent)
-    assert cp.returncode == 2 and b"hook launcher: no answer" in cp.stderr, (cp.returncode, cp.stderr)
-    assert took <= limit + hl.MARGIN_S, (took, spent)
+    gone = _three_survivors(runner)
+    assert p.returncode == 2 and took <= limit + hl.MARGIN_S and not left and gone == [], (p.returncode, took, left, gone)
 
 
 def test_t_slow_readability_check_exits_2_by_the_deadline():
