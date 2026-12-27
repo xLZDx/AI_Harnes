@@ -968,3 +968,5 @@ HK-LAUNCHER.1 | FAILURE | The clean-up of a timed-out hook had 2 s; a slower `ta
 HK-LAUNCHER.1 | SHORTCOMING | A longer wait for `taskkill` (5 s after 2 s) only made the defect rarer, and GPT-PM returned the commit. A job object ends the whole tree at once and needs less code. Layer: author. Rule: when a review names a mechanism, replace the mechanism; do not tune its number.
 
 HK-LAUNCHER.1 | SUCCESS | The behaviour of the real Claude client was checked before the installation: its own executable, a scratch project and a small local stand-in for the model. Why it worked: only the model was replaced, so the hook handling was the real one and no login was needed. Rule: check a change of the hook commands this way before touching the live settings.
+
+HK-LAUNCHER.1 | SUCCESS | After the installation the process list was read to see which command the running client starts; the two behaviour checks alone would have looked the same with the old settings. Rule: after changing live settings, prove that the running program uses them.

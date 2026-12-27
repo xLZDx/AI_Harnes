@@ -29,7 +29,7 @@ Behaviour
 From the moment the runner starts in this process it is a direct start again: the hook keeps the client's own time limit
 and no watchdog.
 Not covered: a machine so stalled that no Python code runs for the whole margin; a refused helper module that a hook
-imports.
+imports; Windows refusing to end the job (the call stays blocked, but the hook could go on).
 """
 from __future__ import annotations
 
