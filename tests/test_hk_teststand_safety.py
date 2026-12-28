@@ -1467,16 +1467,21 @@ def test_b3_oserror_while_adding_a_file_closes_stdin_and_exits_4():
     assert "saw end of input" in err and "vanished.py" in err, err
 
 
-# ---- venv: the environment folder it creates or changes is one plain name directly under <root>\_venvs
+# ---- venv: it creates and changes only the project's own environment <root>\_venvs\<slot>
 
-def venv_cli(extra, answer=None, cfg=CFG, known=False):
-    """`venv <project> --plain <extra>`; returns (exit code, stand, link-check scripts, install calls)."""
+def venv_cli(extra=None, answer=None, cfg=CFG, known=False, setup=None):
+    """`venv <project> --plain [--venv extra(own, slot)]`; returns (exit code, stand, link-check scripts, installs).
+    `own` is <root>\\_venvs\\<slot> with backslashes; setup(own) runs before the command."""
     mod, project = load(), plain_folder("hk_ts_venv")
     write(project, "app.py")
     cfg = dict(cfg, known_venvs={project.name: "C:\\ai-worker\\venv"}) if known else cfg
     cfg_file = plain_folder("hk_ts_cfg") / "teststand.json"
     cfg_file.write_text(json.dumps(cfg), encoding="utf-8")
     mod.CONFIG_PATH, mod.resolve = cfg_file, lambda c: ADDR
+    slot = mod.slot_name(project.resolve())
+    own = cfg["root"].replace("/", "\\").rstrip("\\") + "\\_venvs\\" + slot
+    if setup:
+        setup(own)
     stand, checks, installs = Stand(), [], []
     plain = stand.ps
 
@@ -1488,67 +1493,98 @@ def venv_cli(extra, answer=None, cfg=CFG, known=False):
 
     stand.ps = ps
     mod.run_remote = lambda *a, **k: installs.append(a) or 0
-    saved, sys.argv = sys.argv, ["teststand.py", "venv", str(project), "--plain", *extra]
+    option = ["--venv", extra(own, slot)] if extra else []
+    saved, sys.argv = sys.argv, ["teststand.py", "venv", str(project), "--plain", *option]
     try:
         with faked(mod, stand):
             code = exit_code(lambda: sys.exit(mod.main()))
     finally:
         sys.argv = saved
-    stand.slot = mod.slot_name(project)
+    stand.slot, stand.own = slot, own
     return code, stand, checks, installs
 
 
-BAD_VENVS = ["C:\\ai-worker\\venv", "D:\\teststand", "D:\\teststand\\_venvs", "D:\\teststand\\_venvs\\",
-             "D:\\teststand\\_venvs\\a\\b", "D:\\teststand\\_venvs\\..\\x", "D:\\teststand\\_venvs\\..",
-             "D:\\teststand\\_venvs\\a b", "D:\\teststand\\_venvs\\a'b", "D:\\teststand\\_venvs\\a\"b",
-             "D:\\teststand\\_venvs2\\a"]
+# every value that is not the project's own environment; another name under _venvs is another project's environment
+BAD_VENVS = [lambda own, slot, v=v: v for v in (
+    "C:\\ai-worker\\venv", "D:\\teststand", "D:\\teststand\\_venvs", "D:\\teststand\\_venvs\\",
+    "D:\\teststand\\_venvs\\env", "D:\\teststand\\_venvs\\other-0123abcd", "D:\\teststand\\_venvs\\a\\b",
+    "D:\\teststand\\_venvs\\..\\x", "D:\\teststand\\_venvs\\..", "D:\\teststand\\_venvs\\a b",
+    "D:\\teststand\\_venvs\\a'b", "D:\\teststand\\_venvs2\\a")] + [
+    lambda own, slot: own + "x", lambda own, slot: own[:-1], lambda own, slot: own + "\\Lib",
+    lambda own, slot: own + "\\..\\other", lambda own, slot: "D:\\teststand\\" + slot,
+    lambda own, slot: "E:" + own[2:]]
 
 
-def test_g2_venv_outside_the_venvs_folder_exits_2_and_installs_nothing():
+def test_g2_venv_outside_the_own_environment_exits_2_and_sends_nothing():
     for bad in BAD_VENVS:
-        code, stand, checks, installs = venv_cli(["--venv", bad])
-        assert code == 2 and checks == [] and installs == [], (bad, code, len(checks), len(installs))
+        code, stand, checks, installs = venv_cli(bad)
+        sent = (stand.ssh, stand.checks, stand.transfers, stand.publishes, checks, installs)
+        assert code == 2 and not any(sent), (bad(stand.own, stand.slot), code, stand.log, len(checks), len(installs))
 
 
-def test_g2_venv_outside_the_venvs_folder_is_refused_before_anything_is_sent():
-    code, stand, checks, installs = venv_cli(["--venv", "C:\\ai-worker\\venv"])
-    assert code == 2, code
-    assert (stand.ssh, stand.checks, stand.transfers, stand.publishes) == ([], [], [], []), \
-        f"sent before the refusal: {len(stand.checks)} checks, {stand.log}"
-
-
-def test_g2_venv_directly_under_venvs_is_checked_and_installed_there():
-    for good in ("D:\\teststand\\_venvs\\env-1.x_y", "d:\\TESTSTAND\\_VENVS\\env", "D:/teststand/_venvs/env"):
-        code, stand, checks, installs = venv_cli(["--venv", good])
-        assert code == 0 and len(checks) == 1 and len(installs) == 1, (good, code, len(checks), len(installs))
-        name = good.replace("/", "\\").rsplit("\\", 1)[1]
-        assert f"Assert-Plain 'D:\\teststand\\_venvs\\{name}'" in checks[0], (good, checks[0][-300:])
-        assert f'-m venv "D:\\teststand\\_venvs\\{name}"' in "\n".join(installs[0][3]), installs[0][3]
+def test_g2_venv_naming_the_own_environment_is_checked_and_installed_there():
+    for good in (lambda own, slot: own, lambda own, slot: own.upper(), lambda own, slot: own.replace("\\", "/"),
+                 lambda own, slot: own + "\\", lambda own, slot: own.replace("\\", "/") + "/"):
+        code, stand, checks, installs = venv_cli(good)
+        given = good(stand.own, stand.slot)
+        assert code == 0 and len(checks) == 1 and len(installs) == 1, (given, code, len(checks), len(installs))
+        assert f"Assert-Plain '{stand.own}'" in checks[0], (given, checks[0][-300:])
+        assert f"Assert-NoLinks '{stand.own}'" in checks[0], (given, checks[0][-300:])
+        assert f'-m venv "{stand.own}"' in "\n".join(installs[0][3]), installs[0][3]
 
 
 def test_g2_venv_without_the_option_uses_the_own_slot_folder_not_a_known_environment():
-    code, stand, checks, installs = venv_cli([], known=True)
+    code, stand, checks, installs = venv_cli(known=True)
     assert code == 0 and len(installs) == 1, (code, len(installs))
     body = "\n".join(installs[0][3])
     assert f'-m venv "D:\\teststand\\_venvs\\{stand.slot}"' in body and "ai-worker" not in body, body
 
 
+def test_h1_root_written_with_forward_slashes_works_for_the_default_call():
+    code, stand, checks, installs = venv_cli(cfg=dict(CFG, root="D:/teststand"))
+    assert code == 0 and len(checks) == 1 and len(installs) == 1, (code, stand.err.getvalue())
+    assert f'-m venv "D:\\teststand\\_venvs\\{stand.slot}"' in "\n".join(installs[0][3]), installs[0][3]
+
+
 def test_g2_venv_refused_link_check_exits_4_and_sends_no_install():
     for rc, out in ((1, "REFUSED x is a link or junction\n"), (1, "PLAIN\n"), (0, "REFUSED x\n"), (255, "")):
         answer = lambda *a, rc=rc, out=out: subprocess.CompletedProcess([], rc, out, "")
-        code, stand, checks, installs = venv_cli(["--venv", "D:\\teststand\\_venvs\\env"], answer=answer)
+        code, stand, checks, installs = venv_cli(answer=answer)
         assert code == 4 and len(checks) == 1 and installs == [], (rc, out, code, len(installs))
 
 
-def test_g2_venv_link_check_under_real_powershell_refuses_a_junction():
-    root = plain_folder("hk_ts_venv_root")
-    outside = plain_folder("hk_ts_venv_outside")
-    (root / "_venvs" / "plain").mkdir(parents=True)
-    cfg = dict(CFG, root=str(root))
-    with junction(root / "_venvs" / "linked", outside):
-        for name, want, count in (("linked", 4, 0), ("plain", 0, 1), ("absent", 0, 1)):
-            code, stand, checks, installs = venv_cli(["--venv", f"{root}\\_venvs\\{name}"], answer=local_ps, cfg=cfg)
-            assert code == want and len(installs) == count, (name, code, len(installs), stand.err.getvalue())
+def test_h2_venv_link_check_under_real_powershell_refuses_links_at_and_inside_the_environment():
+    """exists: plain tree; absent: not created yet; linked: the folder is a junction; inside: a junction deep in it."""
+    for case, want_code, want_rc in (("exists", 0, 0), ("absent", 0, 0), ("linked", 4, 1), ("inside", 4, 1)):
+        root, outside = plain_folder("hk_ts_venv_root"), plain_folder("hk_ts_venv_outside")
+        write(outside, "victim.txt")
+        (root / "_venvs").mkdir()
+        made, results = [], []
+
+        def setup(own, case=case):
+            env = Path(own)
+            if case == "exists":
+                write(env, "Lib/site-packages/pkg/__init__.py")
+            elif case in ("linked", "inside"):
+                link = env if case == "linked" else env / "Lib" / "site-packages"
+                link.parent.mkdir(parents=True, exist_ok=True)
+                made.append(junction(link, outside))
+                made[-1].__enter__()
+
+        def answer(c, addr, script):
+            results.append(local_ps(c, addr, script))
+            return results[-1]
+
+        try:
+            code, stand, checks, installs = venv_cli(answer=answer, cfg=dict(CFG, root=str(root)), setup=setup)
+        finally:
+            for ctx in made:
+                ctx.__exit__(None, None, None)
+        done = results[0]
+        assert done.returncode == want_rc, (case, done.returncode, done.stdout, done.stderr)
+        assert ("PLAIN" in done.stdout) == (want_rc == 0) and ("REFUSED" in done.stdout) == (want_rc == 1), (case, done.stdout)
+        assert code == want_code and len(installs) == (0 if want_code else 1), (case, code, stand.err.getvalue())
+        assert (outside / "victim.txt").is_file()
 
 
 def test_g2_run_command_venv_option_is_not_restricted():

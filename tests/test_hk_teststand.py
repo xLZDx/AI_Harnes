@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -247,11 +248,17 @@ def test_g3_stack_selects_own_processes_and_not_those_that_only_mention_it():
         "$c = Start-Process powershell -ArgumentList '-NoProfile','-Command','Start-Sleep 90' -PassThru "
         f"-WindowStyle Hidden\nSet-Content -LiteralPath '{pidfile}' $c.Id\nStart-Sleep 90\n", encoding="utf-8-sig")
     (other / "view.ps1").write_text("param($File)\nStart-Sleep 90\n", encoding="utf-8-sig")
+    (root / "view.ps1").write_text("Start-Sleep 90\n", encoding="utf-8-sig")
     driver = other / "driver.ps1"
     driver.write_text(f"$Root = '{root}'\n$Apache = '{apache}'\n{stack_function()}"
                       "Get-StackProcesses | ForEach-Object { \"PID $($_.ProcessId) $($_.ParentProcessId) $($_.Name)\" }\n", encoding="utf-8-sig")
     shell = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass"]
     sleep = "import time; time.sleep(90)"
+    fwd = str(root).replace("\\", "/")
+    (root / "bin").mkdir()
+    shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "PING.EXE", root / "bin" / "tool.exe")
+    (root / "wait.cmd").write_text("@ping -n 90 127.0.0.1 > nul\n", encoding="ascii")
+    quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     procs, child = {}, None
     try:
         procs["mention"] = subprocess.Popen(shell + ["-Command", f"Start-Sleep 90 # {root}\\x"])
@@ -262,6 +269,17 @@ def test_g3_stack_selects_own_processes_and_not_those_that_only_mention_it():
         # like a virtual environment: the program token is under the stack, the running image is the base python
         procs["program-token"] = subprocess.Popen([f"{root}\\venv\\python.exe", "-I", "-c", sleep],
                                                   executable=getattr(sys, "_base_executable", sys.executable))
+        # -File only inside the text of a command is not the -File option
+        procs["command-text"] = subprocess.Popen(shell + ["-Command", f"Start-Sleep 90 # powershell -File {root}\\x.ps1 -a"])
+        procs["options"] = subprocess.Popen(["powershell", "-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle",
+                                             "Hidden", "-ExecutionPolicy", "Bypass", "-File",
+                                             str(root / "view.ps1")])
+        # cmd.exe command lines are given as raw strings: the quoting is what is under test
+        procs["cmd-script"] = subprocess.Popen(f'cmd /c "{root}\\wait.cmd"', **quiet)
+        # the way the real stack starts its database: options first, doubled quotes, forward slashes
+        procs["cmd-database"] = subprocess.Popen(f'cmd /D /C ""{fwd}/bin/tool.exe" -n 90 127.0.0.1"', **quiet)
+        procs["cmd-mention"] = subprocess.Popen(
+            f'cmd /c "ping -n 90 127.0.0.1 > {other}\\out.txt & rem {root}\\x"', **quiet)
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and not (pidfile.is_file() and pidfile.read_text().strip()):
             time.sleep(0.2)
@@ -271,7 +289,7 @@ def test_g3_stack_selects_own_processes_and_not_those_that_only_mention_it():
         assert all(p.poll() is None for p in procs.values()), {n: p.poll() for n, p in procs.items()}
         rows = [ln.split() for ln in done.stdout.split("\n") if ln.startswith("PID ")]
         found = {int(r[1]): (int(r[2]), r[3]) for r in rows}
-        want = {"script", "program-token", "child"}
+        want = {"script", "program-token", "child", "options", "cmd-script", "cmd-database"}
         names = {p.pid: n for n, p in procs.items()}
         names[child] = "child"
         # a child of a selected process (its console host) belongs as well
@@ -283,6 +301,8 @@ def test_g3_stack_selects_own_processes_and_not_those_that_only_mention_it():
             with contextlib.suppress(OSError):
                 os.kill(child, signal.SIGTERM)
         for p in procs.values():
+            # /T: the waiting programs a cmd.exe of this test started end with it
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
             p.kill()
             p.wait()
 

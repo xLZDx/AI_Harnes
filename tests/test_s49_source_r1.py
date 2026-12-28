@@ -132,9 +132,12 @@ def test_builds_are_not_refused():
 NAMED_REDIRECTED = ("pytest tests/test_a.py 2>&1", "pytest tests/test_a.py > out.log", "pytest tests/test_a.py 2>$null",
                     "pytest tests/test_a.py 2>&1 | tail -20", "npx playwright test tests/e2e_x.spec.ts 2>&1", "pytest tests/test_a.py 2> err.log",
                     r"pytest tests/test_a.py > D:\out\run.log",
-                    "pytest tests/test_a.py >&2", "pytest tests/test_a.py > /dev/null", "pytest tests/test_a.py 2>$NULL")
+                    "pytest tests/test_a.py >&2", "pytest tests/test_a.py > /dev/null", "pytest tests/test_a.py 2>$NULL",
+                    "pytest tests/test_a.py>out.log")
 FULL_REDIRECTED = ("pytest 2>&1", "pytest > out.log", "npm test 2>&1", "pytest tests/ 2>&1",
-                   "pytest tests/test_a.py tests/ > out.log")
+                   "pytest tests/test_a.py tests/ > out.log",
+                   "pytest>out.log", "npm test>out.log", "pytest>>out.log", "pytest<in.txt", "pytest>out.log 2>&1",
+                   "pytest tests/>x.py")
 # neither a redirect target nor a comment names a test; a target written after a redirection still counts
 FULL_DISGUISED = ("pytest > tests/test_a.py", "pytest 2> tests/test_a.py", "pytest # tests/test_a.py",
                   "pytest tests/test_a.py > out.log tests/", "pytest tests/test_a.py 2>&1 tests/")
@@ -315,6 +318,21 @@ def test_g1_other_spellings_of_the_runner_call_do_not_hide_a_whole_suite():
           EVERYONE, "would run a whole test suite")
     check(("python -m tools.teststand run D:/p -- npm test", "python -m teststand run D:/p -- npm test"),
           EVERYONE, "would run a whole test suite")
+
+
+def test_h4_runner_payload_with_a_shell_operator_is_judged_as_a_command_line():
+    head = "python tools/teststand.py run D:/p -- "
+    check((head + "nvidia-smi",), EVERYONE, None)
+    check((head + "pytest tests/test_a.py",), TEST_AGENTS, None)
+    check(tuple(head + tail for tail in ('"echo.&pytest"', '"pytest>out.log"', 'echo x "&&" pytest',
+                                         'echo x "|" npm test')), EVERYONE, "would run a whole test suite")
+
+
+def test_h4_one_word_payload_with_escaped_quotes_is_judged_as_a_command_line():
+    # bash hands the runner the line `"npm" test`, which typed directly is refused
+    check(('"npm" test', r'python tools/teststand.py run D:/p -- "\"npm\" test"',
+           r'python tools/teststand.py run D:/p -- "cmd /c \"npm test\""',
+           r'python tools/teststand.py run D:/p -- "bash -c \"pytest\""'), EVERYONE, "would run a whole test suite")
 
 
 if __name__ == "__main__":

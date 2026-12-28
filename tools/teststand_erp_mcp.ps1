@@ -17,19 +17,26 @@ $Ports = [ordered]@{ postgres = 18432; redis = 19379; apache = 8088; proxy8191 =
 
 # A process belongs to the stack only when that is positively known: its program file is under the stack or its
 # Apache folder; or it is an interpreter whose own program token is under the stack (a virtual environment's
-# python.exe starts the base interpreter with the same command line) or a PowerShell started with -File on a stack
-# script; or it was started, later than its parent, by a process that belongs. A process that only mentions the
-# stack folder in an argument (an editor, a log viewer, a copy) does not belong and is never stopped.
+# python.exe starts the base interpreter with the same command line); or a PowerShell whose -File option, reached
+# through known options only, names a stack script; or a cmd.exe whose /c or /k target is a stack program (the
+# stack starts PostgreSQL and Redis that way); or it was started, not earlier than its parent, by a process that
+# belongs. A process that only mentions the stack folder in an argument or inside a -Command text (an editor, a
+# log viewer, a copy) does not belong and is never stopped. Paths may be written with either slash.
 function Get-StackProcesses {
     $all = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -ne '1cv8.exe' -and $_.ProcessId -ne $PID })
-    $program = '^\s*"?' + [regex]::Escape($Root) + '\\'
-    # the first -File of the command line names the script PowerShell runs; a later one is an argument of that script
-    $script = '^(?:(?!\s-File\s).)*\s-File\s+"?' + [regex]::Escape($Root) + '\\'
+    $under = [regex]::Escape($Root).Replace('\\', '[\\/]') + '[\\/]'
+    $exe = '^\s*(?:"[^"]*"|\S+)'
+    $program = '^\s*"?' + $under
+    # -File counts only as a real option: after the program come known PowerShell options and nothing else
+    $psOpts = '(?:\s+-(?:NoProfile|NoP|NoLogo|NoL|NonInteractive|NonI|NoExit|Sta|Mta)|\s+-(?:ExecutionPolicy|Ex|ep|WindowStyle|W|InputFormat|OutputFormat|Version)\s+\w+)*'
+    $script = $exe + $psOpts + '\s+-File\s+"?' + $under
+    $shell = $exe + '(?:\s+/[A-Za-z])*?\s+/[ck]\s+"*' + $under
     $owned = @{}
     foreach ($p in $all) {
         if (($p.ExecutablePath -like "$Root\*") -or ($p.ExecutablePath -like "$Apache\*") -or
             (($p.Name -in 'python.exe', 'node.exe', 'powershell.exe', 'cmd.exe') -and $p.CommandLine -match $program) -or
-            (($p.Name -eq 'powershell.exe') -and $p.CommandLine -match $script)) { $owned[[int]$p.ProcessId] = $p }
+            (($p.Name -eq 'powershell.exe') -and $p.CommandLine -match $script) -or
+            (($p.Name -eq 'cmd.exe') -and $p.CommandLine -match $shell)) { $owned[[int]$p.ProcessId] = $p }
     }
     do {
         $added = $false

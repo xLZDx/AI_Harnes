@@ -236,6 +236,13 @@ def drop_redirects(seg: str) -> str:
     out, i = [], 0
     while i < len(raws):
         raw = raws[i]
+        if not ('"' in raw or "'" in raw) and re.match(r"[^<>]+[<>]", raw):
+            # a redirection written without a space after a word (`pytest>out.log`): the shell reads the word and
+            # the redirection apart, so they are judged apart
+            cut = re.search(r"\d*[<>]", raw).start() if re.fullmatch(r"\d+[<>].*", raw) else re.search(r"[<>]", raw).start()
+            if cut:
+                out.append(raw[:cut])
+                raws[i] = raw = raw[cut:]
         m = None if ('"' in raw or "'" in raw) else REDIRECT_RE.match(raw)
         if m and m.group(1):
             if PLAIN_TARGET_RE.match(m.group(1)):
@@ -414,9 +421,16 @@ def runner_payload(args: list[str], cwd: str, depth: int) -> list[tuple]:
     """The test-stand runner starts the command after `--` on the stand or on this machine: that command is judged
     like one typed here, so a check that is prohibited stays prohibited through the runner."""
     payload = args[args.index("--") + 1:]
-    if len(payload) == 1 and re.search(r"\s", payload[0]):
-        return analyze(payload[0], cwd, depth + 1, True)  # one quoted command line
-    return classify(payload, cwd, depth + 1, True) if payload else []
+    if not payload:
+        return []
+    # The runner joins the words into one command line for a shell without quoting operators, and a quoted word may
+    # itself be a whole command line with escaped quotes. So the payload is judged both ways, as the words given and
+    # as the joined line, and every finding counts.
+    # (the tokenizer leaves the backslash of an escaped quote at the end of a word: it is dropped with the quote)
+    words = [a.replace('\\"', '"').replace("\\'", "'").strip("\"'").rstrip("\\") for a in payload]
+    words = [w for w in words if w]
+    found = classify(words, cwd, depth + 1, True) if len(words) > 1 else []
+    return found + [f for f in analyze(" ".join(words), cwd, depth + 1, True) if f not in found]
 
 
 def classify(tokens: list[str], cwd: str, depth: int = 0, command_env: bool = False) -> list[tuple]:

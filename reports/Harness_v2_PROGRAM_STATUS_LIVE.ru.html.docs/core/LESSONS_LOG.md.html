@@ -1022,4 +1022,8 @@ HK-TESTSTAND.1 | FAILURE | The sprint review found two blocking gaps that every 
 HK-TESTSTAND.1 | SHORTCOMING | The gate fix for the runner was first written for one spelling and the tester found six more ways to start the same script. Layer: author; found by the tester&#x27;s probes. Rule: recognise a tool by the token that names it wherever it stands and add its findings to the ordinary ones, instead of matching the interpreter in front of it.
 
 HK-TESTSTAND.1 | SHORTCOMING | The gate file was edited while the tester&#x27;s run of its test file was in progress, so that run had to be thrown away and one unexplained failure appeared in it. Layer: author. Rule: no edit in the tested folder between the tester&#x27;s start and its report, also for a one-line fix.
+
+HK-TESTSTAND.1 | FAILURE | A stricter rule for which processes a pause may stop was written from the launcher script&#x27;s text and missed two real stack processes; a reviewer suspected it and a listing on the running stack showed them. Layer: author. Rule: before narrowing a rule that selects processes, list the real processes with program path, parent and the head of the command line, and compare the old and the new selection on that list.
+
+HK-TESTSTAND.1 | SHORTCOMING | &quot;Only under the tool&#x27;s folder&quot; was taken for ownership: the first fix let one project change another project&#x27;s environment in the same folder. Layer: author; found by GPT-PM. Rule: containment answers &quot;where&quot;, ownership answers &quot;whose&quot;; a write path needs both, and the test must include a neighbour inside the allowed folder.
 </pre></main></body></html>
