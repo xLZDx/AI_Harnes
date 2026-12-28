@@ -50,5 +50,18 @@ def test_intermediate_tasks_finish_commit_reviews_without_push():
     assert re.search(r"intermediate tasks?.{0,100}/next.{0,30}without a push", flow, re.I | re.S)
 
 
+def test_both_rule_files_hold_the_same_rule_about_editing_existing_tests():
+    rules = []
+    for rel in ("harness/rules/CORE.md", ".agents/rules/harness.md"):
+        found = re.search(r"^\d+\. Existing tests under `tests/`.*?(?=^\d+\. |^## )", _text(rel), re.M | re.S)
+        assert found, rel
+        rules.append(" ".join(found.group(0).split()))
+    assert rules[0] == rules[1], rules
+    ban = re.search(r"Never ([^.:]*?) a test only to (?:make a build pass|get green)", rules[0])
+    assert ban, rules[0]
+    for verb in ("weaken", "delete", "skip", "disable"):
+        assert verb in ban.group(1), (verb, rules[0])
+
+
 if __name__ == "__main__":
     sys.exit(h.run_all(globals()))

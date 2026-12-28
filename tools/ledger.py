@@ -4,19 +4,9 @@ Two planning levels only: sprint -> tasks. Stdlib only. Run `python .harness-too
 The ledger lives next to the main checkout (git common dir), so every worktree sees the same one.
 Kill switch for the push check: HARNESS_SKIP_APPROVAL=1 (recorded as an event, shown in the report).
 
-Git answers that can never change (a commit's parents and time, the diff between two trees, a commit's file list) are
-read in bulk and remembered for the length of one command. Some commands also keep them between runs in a small SQLite
-file (`harness-ledger-cache.sqlite` in the git common dir, so no work tree becomes dirty; beside HARNESS_LEDGER when
-that is set; HARNESS_LEDGER_CACHE=<path>|off overrides). Refs, HEAD, the work tree, config and remotes are always asked.
-
-The file is a cache, not evidence, and it is weaker than ledger.json: editing it can change what git appears to say
-about ancestry or changed files, which no edit of the ledger can do. So the commands that open or prove delivery
-(check-approval, approve, record-supersession, sprint-close, delivery-scope) neither read nor write it: ancestry,
-changed files and evidence freshness come from git in the same process. For the other commands a forged file could at
-most make the ledger record what it should have refused (a verify, review or regression bound to the wrong or an
-outdated agent run, a task state, a commit link, a moved sprint baseline). Approval and the push check then decide
-ancestry and freshness again without the file; they do not re-check which agent run a recorded pass came from, and
-sprint-close reads the stored task states. Deleting the file is safe.
+Git answers that cannot change (a commit's parents and time, the diff between two trees, a commit's file list) are
+read in bulk and kept only while one command runs; nothing of them is written to disk. Refs, HEAD, the work tree,
+config and remotes are always asked. HARNESS_LEDGER_BULK=off asks git one question per process instead.
 """
 from __future__ import annotations
 
@@ -27,7 +17,6 @@ import json
 import math
 import os
 import re
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -63,18 +52,18 @@ def git(*args, cwd=None, check=True) -> str:
 
 
 # ---- immutable git answers (B109) -----------------------------------------
-# Only questions whose arguments are full object ids are remembered, and only successful answers. Everything else, and
-# every doubt (missing object, shallow/grafted/replaced history, git error), goes to the plain git call as before.
+# Only questions whose arguments are full object ids are answered from here, for the life of one command. Every doubt
+# (missing object, shallow/grafted/replaced history, git error, output that is not exactly as expected) goes to the
+# original single git call.
 
 FULL_ID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-_CACHE_SCHEMA = 1
-_CACHE_MAX_BYTES = 96 * 1024 * 1024
-_CACHE_MAX_COMMITS = 300_000
-_CACHE_NAMES = ("harness-ledger-cache.sqlite", "ledger-git-cache.sqlite")  # the only files ever set aside as damaged
-_DAMAGED = ("file is not a database", "database disk image is malformed")  # SQLite's own words
-# commands that open or prove delivery: git answers only, never the disk store
-_NO_STORE_COMMANDS = {"check-approval", "approve", "record-supersession", "sprint-close", "delivery-scope"}
-_STORE_ON = [False]  # main() turns it on for the other commands; a direct function call never uses the store
+RAW_META_RE = re.compile(rb":[0-7]{6} [0-7]{6} ([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) [ADMT]")
+
+
+# The end mark of a `diff-tree --stdin` request: git copies a stdin line that does not start with an object id to stdout,
+# so it comes back only after every item before it was answered. Output cut anywhere, even between two complete sections
+# with exit code 0, lacks it, and the whole batch is dropped.
+BATCH_END = "\x02harness-end-of-batch\n"
 
 
 def _full(*ids) -> bool:
@@ -104,13 +93,7 @@ class _Repo:
         self.commits: dict[str, tuple[int, str, tuple[str, ...]]] = {}  # id -> (commit time, tree, parents)
         self.present: dict[str, bool] = {}  # id -> it is a commit in this repository now
         self.answers: dict[str, bytes] = {}
-        self.new_commits: list[str] = []
-        self.new_answers: list[str] = []
         self.generation: dict[str, int] = {}
-        self.db_path = self._db_path()
-        self.loaded = False
-        self.broken = False
-        self.warned = False
 
     def _plain_history(self) -> bool:
         if any(os.environ.get(k) for k in ("GIT_REPLACE_REF_BASE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE")):
@@ -120,115 +103,19 @@ class _Repo:
         replaced = _git_bytes(["for-each-ref", "--count=1", "--format=%(objectname)", "refs/replace"])
         return replaced is not None and not replaced.strip()
 
-    def _db_path(self) -> Path | None:
-        if not _STORE_ON[0]:
-            return None
-        v = os.environ.get("HARNESS_LEDGER_CACHE")
-        if v:
-            return None if v.lower() == "off" else Path(v)
-        lp = os.environ.get("HARNESS_LEDGER")
-        return Path(lp).parent / "ledger-git-cache.sqlite" if lp else self.common / "harness-ledger-cache.sqlite"
-
-    # -- disk store ----------------------------------------------------------
-
-    def _broke(self, exc: Exception) -> None:
-        aside = None
-        if (isinstance(exc, sqlite3.DatabaseError) and any(w in str(exc) for w in _DAMAGED)
-                and self.db_path.name in _CACHE_NAMES):
-            target = self.db_path.with_name(self.db_path.name + ".damaged")
-            try:
-                os.replace(self.db_path, target)
-                aside = target
-            except OSError:
-                pass
-        if not self.warned:
-            print(f"ledger: WARNING git cache {self.db_path} is not usable ({type(exc).__name__}); "
-                  + (f"moved to {aside.name}, asking git" if aside else "asking git"), file=sys.stderr)
-            self.warned = True
-        self.broken = self.broken or aside is None
-
-    @contextmanager
-    def _db(self):
-        con = sqlite3.connect(self.db_path, timeout=1.0)
-        try:
-            with con:  # one transaction
-                if con.execute("PRAGMA user_version").fetchone()[0] != _CACHE_SCHEMA:
-                    con.execute("BEGIN IMMEDIATE")  # one process creates the tables; look again under its write lock
-                    if con.execute("PRAGMA user_version").fetchone()[0] != _CACHE_SCHEMA:
-                        con.execute("DROP TABLE IF EXISTS commits")
-                        con.execute("DROP TABLE IF EXISTS answers")
-                        con.execute("CREATE TABLE commits (id TEXT PRIMARY KEY, ts INTEGER, tree TEXT, parents TEXT)")
-                        con.execute("CREATE TABLE answers (key TEXT PRIMARY KEY, value BLOB)")
-                        con.execute(f"PRAGMA user_version = {_CACHE_SCHEMA}")
-                yield con
-        finally:
-            con.close()
-
-    def load_store(self) -> None:
-        if self.loaded:
-            return
-        self.loaded = True
-        if not self.db_path or not self.db_path.exists():
-            return
-        try:
-            with self._db() as con:
-                commits = {i: (int(ts), str(tree), tuple(str(ps).split()))
-                           for i, ts, tree, ps in con.execute("SELECT id, ts, tree, parents FROM commits")}
-                answers = {str(k): bytes(v) for k, v in con.execute("SELECT key, value FROM answers")}
-        except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
-            self._broke(exc)
-            return
-        if all(p in commits for row in commits.values() for p in row[2]):  # ancestry needs a closed graph
-            self.commits = {**commits, **self.commits}
-        self.answers = {**answers, **self.answers}
-
-    def flush(self) -> None:
-        if self.broken or not self.db_path or not (self.new_commits or self.new_answers):
-            return
-        full = False
-        try:
-            with self._db() as con:
-                size = con.execute("SELECT COALESCE(SUM(LENGTH(value)), 0) FROM answers").fetchone()[0]
-                count = con.execute("SELECT COUNT(*) FROM commits").fetchone()[0]
-                commits, answers = self.new_commits, self.new_answers
-                full = size > _CACHE_MAX_BYTES or count > _CACHE_MAX_COMMITS
-                if full:  # start over: empty it and write nothing in this run
-                    con.execute("DELETE FROM commits")
-                    con.execute("DELETE FROM answers")
-                    commits, answers = [], []
-                con.executemany("INSERT OR REPLACE INTO commits VALUES (?, ?, ?, ?)",
-                                [(i, self.commits[i][0], self.commits[i][1], " ".join(self.commits[i][2])) for i in commits])
-                con.executemany("INSERT OR REPLACE INTO answers VALUES (?, ?)", [(k, self.answers[k]) for k in answers])
-            if full:
-                self._vacuum()
-        except (sqlite3.Error, OSError) as exc:
-            self._broke(exc)
-        self.new_commits, self.new_answers = [], []
-
-    def _vacuum(self) -> None:
-        """Give the emptied pages back to the file system. A reader in the way only leaves them for reuse."""
-        con = sqlite3.connect(self.db_path, timeout=1.0, isolation_level=None)
-        try:
-            con.execute("VACUUM")
-        except sqlite3.OperationalError:
-            pass
-        finally:
-            con.close()
-
     # -- commit graph ----------------------------------------------------------
 
     def know(self, ids) -> None:
         """Find out which ids are commits here now, and read the history of those not yet in the graph."""
-        self.load_store()
         ask = [i for i in dict.fromkeys(ids) if _full(i) and i not in self.present]
         if not ask:
             return
         out = _git_bytes(["cat-file", "--batch-check"], "".join(i + "\n" for i in ask))
-        if out is None:
+        rows = [] if out is None or not out.endswith(b"\n") else [line.split() for line in _text(out).splitlines()]
+        if len(rows) != len(ask) or any(row[:1] != [i] for row, i in zip(rows, ask)):  # one answer per id, in order
             return
-        self.present.update(dict.fromkeys(ask, False))  # no command creates commits, so "not here" holds for this one
-        for line in _text(out).splitlines():
-            parts = line.split()
+        self.present.update(dict.fromkeys(ask, False))  # forgotten when the lock is taken (_under_lock)
+        for parts in rows:
             if len(parts) == 3 and parts[1] == "commit":
                 self.present[parts[0]] = True
         missing = [i for i in ask if self.present.get(i) and i not in self.commits]
@@ -241,7 +128,10 @@ class _Repo:
     def _read_history(self, wanted: list[str], known: list[str]) -> bool:
         out = _git_bytes(["rev-list", "--no-commit-header", "--format=%H %ct %T %P", "--ignore-missing", "--stdin"],
                          "".join(i + "\n" for i in wanted) + "".join("^" + i + "\n" for i in known))
-        if out is None:
+        # A cut answer cannot pass the closure check below: every listed commit is wanted or an ancestor of a wanted one,
+        # so a missing line leaves a wanted id or a listed parent unknown. The final line end rules out a cut inside a
+        # line, which could drop a second parent.
+        if out is None or not out.endswith(b"\n"):
             return False
         rows = {}
         try:
@@ -253,7 +143,6 @@ class _Repo:
         merged = {**self.commits, **rows}
         if any(i not in merged for i in wanted) or any(p not in merged for row in rows.values() for p in row[2]):
             return False
-        self.new_commits += [i for i in rows if i not in self.commits]
         self.commits = merged
         return True
 
@@ -297,10 +186,6 @@ class _Repo:
 
     # -- diffs ------------------------------------------------------------------
 
-    def _keep(self, key: str, value: bytes) -> None:
-        self.answers[key] = value
-        self.new_answers.append(key)
-
     def tree_diffs(self, pairs) -> None:
         """Read the raw diff of every (base commit, target commit) pair not yet known, in one git call."""
         want = {}
@@ -313,30 +198,10 @@ class _Repo:
         if not want:
             return
         out = _git_bytes(["diff-tree", "--stdin", "-r", "--raw", "--no-abbrev", "--no-renames", "-z"],
-                         "".join(line + "\n" for line in want))
-        if out is None:
-            return
-        found, pos, current, start = {}, 0, None, 0
-        while pos < len(out):
-            if out[pos:pos + 1] == b":":
-                meta_end = out.find(b"\0", pos)
-                path_end = out.find(b"\0", meta_end + 1)
-                if meta_end < 0 or path_end < 0:
-                    return
-                pos = path_end + 1
-                continue
-            end = out.find(b"\n", pos)
-            if end < 0:
-                return
-            if current is not None:
-                found[current] = out[start:pos]
-            current, pos = out[pos:end].decode("ascii", "replace"), end + 1
-            start = pos
-        if current is not None:
-            found[current] = out[start:]
-        for line, value in found.items():
-            if line in want:
-                self._keep("raw " + line, value)
+                         "".join(line + "\n" for line in want) + BATCH_END)
+        found = None if out is None else _raw_sections(out, list(want))
+        for line, value in (found or {}).items():
+            self.answers["raw " + line] = value
 
     def raw_diff(self, base: str, target: str) -> bytes | None:
         """`git diff-tree -r --raw -z base target` for two existing commits, else None."""
@@ -359,20 +224,11 @@ class _Repo:
         if not want:
             return
         out = _git_bytes(["-c", "core.quotepath=off", "diff-tree", "--stdin", "--format=%x01%H", "--name-only", "-r",
-                          "-m", "--root"], "".join(i + "\n" for i in want))
-        if out is None:
-            return
-        found: dict[str, list[str]] = {}
-        current = None
-        for line in _text(out).split("\n"):
-            if line.startswith("\x01"):
-                current = line[1:]
-                found.setdefault(current, [])
-            elif current is not None and line:
-                found[current].append(line)
-        for i, lines in found.items():
-            if i in want and lines:  # a commit git printed nothing for is asked on its own
-                self._keep("names " + i, "\n".join(lines).encode("utf-8"))
+                          "-m", "--root"], "".join(i + "\n" for i in want) + BATCH_END)
+        found = None if out is None else _list_sections(_text(out), want)
+        for i, lines in (found or {}).items():
+            if lines:  # a commit git printed nothing for is asked on its own
+                self.answers["names " + i] = "\n".join(lines).encode("utf-8")
 
     def file_list(self, sha: str) -> str | None:
         """The text git() would return for that file list, else None (ask git)."""
@@ -381,11 +237,59 @@ class _Repo:
         key = "names " + sha
         if key not in self.answers:
             try:
-                self._keep(key, git("-c", "core.quotepath=off", "diff-tree", "--no-commit-id", "--name-only", "-r", "-m",
-                                    "--root", sha).encode("utf-8"))
+                self.answers[key] = git("-c", "core.quotepath=off", "diff-tree", "--no-commit-id", "--name-only", "-r",
+                                        "-m", "--root", sha).encode("utf-8")
             except GitError:
                 return None
         return self.answers[key].decode("utf-8", errors="replace").strip()
+
+
+def _raw_sections(out: bytes, lines: list[str]) -> dict[str, bytes] | None:
+    """`diff-tree --stdin -z` output of the tree pairs `lines`, cut per pair. None unless every requested pair is there,
+    in order, every entry is complete (modes, both ids, status, path, terminators) and the end mark closes it."""
+    end = BATCH_END.encode("ascii")
+    if not out.endswith(end):
+        return None
+    out = out[:-len(end)]
+    found, pos = {}, 0
+    for line in lines:
+        header = line.encode("ascii") + b"\n"
+        if not out.startswith(header, pos):
+            return None
+        pos = start = pos + len(header)
+        while out.startswith(b":", pos):
+            meta_end = out.find(b"\0", pos)
+            path_end = out.find(b"\0", meta_end + 1)
+            if meta_end < 0 or path_end <= meta_end + 1 or not RAW_META_RE.fullmatch(out, pos, meta_end):
+                return None
+            pos = path_end + 1
+        found[line] = out[start:pos]
+    return found if pos == len(out) else None
+
+
+def _list_sections(out: str, shas: list[str]) -> dict[str, list[str]] | None:
+    """`diff-tree --stdin --format=%x01%H --name-only` output, cut per commit. None unless the end mark closes it, it
+    starts with a header and every header is a requested commit, in the order asked (a merge repeats its own)."""
+    if not out.endswith(BATCH_END):
+        return None
+    out = out[:-len(BATCH_END)]
+    if out and not out.endswith("\n"):
+        return None
+    found: dict[str, list[str]] = {}
+    current, at = None, -1
+    order = {sha: n for n, sha in enumerate(shas)}
+    for line in out.split("\n"):
+        if line.startswith("\x01"):
+            current = line[1:]
+            if current not in order or order[current] < at:
+                return None
+            at = order[current]
+            found.setdefault(current, [])
+        elif line:
+            if current is None:
+                return None
+            found[current].append(line)
+    return found
 
 
 _REPOS: dict[tuple, _Repo] = {}
@@ -396,8 +300,12 @@ _SEED: list = []  # the ledger last loaded: its commit ids are read in bulk
 
 def _context() -> tuple:
     """What decides which repository a git call without cwd answers for."""
-    return (os.getcwd(), os.environ.get("GIT_DIR"), os.environ.get("GIT_COMMON_DIR"),
-            os.environ.get("HARNESS_LEDGER"), os.environ.get("HARNESS_LEDGER_CACHE"))
+    return (os.getcwd(), os.environ.get("GIT_DIR"), os.environ.get("GIT_COMMON_DIR"))
+
+
+def _bulk() -> bool:
+    """HARNESS_LEDGER_BULK=off: the original single git calls, for comparison and as a way back."""
+    return os.environ.get("HARNESS_LEDGER_BULK", "").lower() != "off"
 
 
 def _common_dir() -> Path:
@@ -408,6 +316,8 @@ def _common_dir() -> Path:
 
 
 def _repo() -> _Repo | None:
+    if not _bulk():
+        return None
     key = (_context(), git)
     if key not in _REPOS:
         try:
@@ -424,9 +334,14 @@ def _reset_memo() -> None:
         store.clear()
 
 
-def _flush() -> None:
+def _under_lock() -> None:
+    """What was read before the lock must not decide where it was negative: forget every "not a commit here" so git is
+    asked again, and drop everything when the history is no longer plain (shallow, grafts, replace refs)."""
+    if any(repo.usable and not repo._plain_history() for repo in _REPOS.values()):
+        _reset_memo()
+        return
     for repo in _REPOS.values():
-        repo.flush()
+        repo.present = {i: True for i, here in repo.present.items() if here}
 
 
 def _ledger_commits(data) -> tuple[list[str], list[str]]:
@@ -461,7 +376,7 @@ def _commit_time(sha: str) -> int:
 def main_root() -> Path:
     """Top of the main checkout, also when called from a linked worktree."""
     try:
-        common = _common_dir()
+        common = _common_dir() if _bulk() else Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
     except GitError:
         return Path.cwd()
     return common.parent if common.name == ".git" else common
@@ -615,11 +530,6 @@ LEDGER_FILE = ".harness/ledger.json"
 # the report and its browsable document copies (report.py): generated, never product code for delivery
 GENERATED_REPORT_RE = re.compile(r"^reports/[^/]+\.html(\.docs/.+\.html)?$", re.I)
 FINGERPRINT_VERSION = 5  # must equal agent_visibility.FINGERPRINT_VERSION
-# Rollout only: installed hooks write version 4 until they are replaced. A version 4 run counts only when it recorded no
-# product change at all and stopped on the tested commit or a docs/tests-only follower of it; it never binds an
-# uncommitted diff to a later commit. REMOVE this and its branch in require_agent_run once all installed hooks write 5.
-LEGACY_FINGERPRINT_VERSION = 4
-CLEAN_PRODUCT_HASH = hashlib.sha256(b"").hexdigest()
 AGENT_CONFIG_RE = re.compile(r"(^|/)\.(claude|codex|agents)/|(^|/)harness/(agents|skills|commands|rules)/"
                              r"|(^|/)(agents|skills|commands|rules|prompts)/"  # B31 + S18 review: plugin layouts at any depth
                              r"|(^|/)(AGENTS|CLAUDE|SKILL)\.md$", re.I)  # agent instruction files change agent behaviour
@@ -659,8 +569,6 @@ def _docs_or_tests_only(sha: str) -> bool:
         listing = None
         repo = _repo() if _full(sha) else None
         if repo:
-            if "names " + sha not in repo.answers:
-                repo.load_store()
             if "names " + sha not in repo.answers and _SEED:
                 repo.file_lists(_ledger_commits(_SEED[0])[1] + [sha])
             listing = repo.file_list(sha)
@@ -1180,7 +1088,7 @@ def _prefetch_run_diffs(cur: str, roles: list[str], entries: list) -> None:
         repo.know(heads)
         repo.tree_diffs([(h, cur) for h in heads if repo.commit(h) and repo.reaches(h, cur)])
     except (Exception, SystemExit):
-        return
+        _reset_memo()
 
 
 def require_agent_run(role: str, task_commit: str, what: str, min_start: float | None = None,
@@ -1202,7 +1110,6 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
         sys.exit(f"ledger: cannot read agent evidence: {exc}")
     _prefetch_run_diffs(cur, [role], agent_entries)
     runs = []
-    legacy_dirty = False
     for e in agent_entries:
         try:
             if not isinstance(e, dict):
@@ -1224,21 +1131,13 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
                 continue
             head_at_stop = str(e.get("head_at_stop") or "")
             prod_hash = str(e.get("product_diff_hash") or "")
-            version = e.get("snapshot_version")
-            legacy = version == LEGACY_FINGERPRINT_VERSION
-            if (e.get("snapshot_ok") is not True or not (version == FINGERPRINT_VERSION or legacy)
-                    or not head_at_stop or not prod_hash):
-                continue
-            if legacy and prod_hash != CLEAN_PRODUCT_HASH:
-                legacy_dirty = True
+            if e.get("snapshot_ok") is not True or e.get("snapshot_version") != FINGERPRINT_VERSION or not head_at_stop or not prod_hash:
                 continue
             if start >= since - 5:
                 # a run on a later docs-only or tests-only commit of the walk tested the product code of cur (B117)
                 if head_at_stop in same_product and prod_hash == _commit_product_diff_hash(cur, cur):
                     runs.append(e)
                     continue
-            if legacy:
-                continue
             # Pre-commit test run bound to the exact product-code diff committed in `cur`. An empty diff from an older
             # commit binds nothing: any earlier clean run would match after a change and its revert (B114).
             if is_ancestor(head_at_stop, cur):
@@ -1250,9 +1149,7 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
     if not runs:
         sys.exit(f"ledger: no confirmed finished {role} agent run bound to {task_commit[:12]} is recorded; {what} needs one "
                  "(Claude Code or Codex lifecycle hooks record confirmed START/STOP; Antigravity/Cline runs are unconfirmed). "
-                 "Run that agent in a supported client, then record the result."
-                 + (" A run recorded by an older hook (snapshot version 4) counts only on a clean product tree."
-                    if legacy_dirty else ""))
+                 "Run that agent in a supported client, then record the result.")
     return max(float(r[field]) for r in runs)
 
 
@@ -1556,7 +1453,7 @@ def _prefetch_parent_diffs(shas) -> None:
         rows = [(sha, repo.commit(sha)) for sha in shas]
         repo.tree_diffs([(row[2][0], sha) for sha, row in rows if row and len(row[2]) == 1])
     except (Exception, SystemExit):
-        return
+        _reset_memo()
 
 
 def unrecorded_code_commits(delta: set[str], candidates: list[dict]) -> list[str]:
@@ -1872,7 +1769,6 @@ def c_reopen(a, d):
 def is_ancestor(a: str, b: str) -> bool:
     repo = _repo() if _full(a, b) else None
     if repo:
-        repo.load_store()
         # read the whole ledger's history with the first question
         repo.know([a, b] + (_ledger_commits(_SEED[0])[0] if _SEED and a not in repo.present else []))
         if repo.commit(a) and repo.commit(b):
@@ -2170,13 +2066,10 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     fn = globals()["c_" + a.cmd.replace("-", "_")]
     _reset_memo()
-    _STORE_ON[0] = a.cmd not in _NO_STORE_COMMANDS
     try:
         return _run(a, fn)
     finally:
-        _flush()
-        _STORE_ON[0] = False
-        _reset_memo()  # what was read from the store must not reach a later caller in this process
+        _reset_memo()
 
 
 def _warm(a) -> None:
@@ -2184,7 +2077,7 @@ def _warm(a) -> None:
     wait for it. Nothing is decided or changed here; the command loads the ledger again under the lock. Never fails."""
     try:
         if a.cmd not in ("verify", "review", "sprint-regression", "approve", "review-commit", "link-commit",
-                         "record-supersession", "sprint-set", "reopen"):
+                         "record-supersession", "sprint-set", "reopen") or not _bulk():
             return
         if a.cmd in ("approve", "review-commit", "record-supersession") and not REQ_ID_RE.fullmatch(a.request_id or ""):
             return  # the command will refuse; read nothing for it
@@ -2194,7 +2087,7 @@ def _warm(a) -> None:
             return
         every, task_commits = _ledger_commits(data)
         repo.know(every)
-        if a.cmd != "approve":  # approve has no store and may refuse early; the checks read in bulk when they need to
+        if a.cmd != "approve":  # approve may refuse early; its checks read in bulk when they need to
             repo.file_lists(task_commits)
         roles = [r.strip() for r in (getattr(a, "by", None) or "").split(",") if r.strip()]
         if a.cmd in ("verify", "review", "sprint-regression") and roles and getattr(a, "result", "pass") in ("pass", "accepted"):
@@ -2203,9 +2096,8 @@ def _warm(a) -> None:
             else:
                 tip = find_task(data, a.id)[1]["commits"][-1]
             _prefetch_run_diffs(_product_commit(tip)[0], roles, _agents_state())
-        _flush()
     except (Exception, SystemExit):
-        return
+        _reset_memo()  # nothing half-read is kept
 
 
 def _run(a, fn) -> int:
@@ -2214,6 +2106,7 @@ def _run(a, fn) -> int:
             return fn(a, load()) or 0
         _warm(a)
         with locked() as d:
+            _under_lock()
             return fn(a, d) or 0
     except GitError as e:
         if a.cmd == "commit-hook":

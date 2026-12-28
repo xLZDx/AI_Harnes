@@ -74,7 +74,8 @@ def _verify_and_regress(repo):
     folder.mkdir(parents=True, exist_ok=True)
     tester = "functional-test-reviewer"
     for args in (("verify", "S1-T1", "--result", "pass"), ("sprint-regression", "S1", "--covered-tasks", "S1-T1")):
-        start = time.time()  # the second run starts after the first, as a regression must
+        # the regression starts after the verify run stopped (start + 1); a fixed offset, not the command's own duration
+        start = time.time() + (2 if args[0] == "sprint-regression" else 0)
         run = {"type": tester, "start": start, "stop": start + 1, "project": str(repo.resolve()), "session": "s",
                "head_at_stop": h.head(repo), "product_diff_hash": hashlib.sha256(b"").hexdigest(),
                "snapshot_ok": True, "snapshot_version": 5}

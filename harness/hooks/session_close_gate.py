@@ -34,6 +34,8 @@ from __future__ import annotations
 
 import calendar
 import importlib.util
+import contextlib
+import io
 import json
 import os
 import re
@@ -55,7 +57,9 @@ TOOL = Path(os.environ.get("SESSION_CLOSE_PLAN_TOOL") or (Path(__file__).resolve
 _CODEX = False  # set in main() from the hook payload
 MAX_NO_PROGRESS = 5
 GIT_TIMEOUT = 5
-TIME_LIMIT_S = 20.0  # the hook is killed at 30 s, which would end the turn unchecked and unsaid
+# The hook is killed at 30 s, which would end the turn unchecked and unsaid. The limit covers the named steps (reading
+# the tool-call index, the git calls, the branch list), not every step of the hook.
+TIME_LIMIT_S = 20.0
 DEADLINE = None  # time.monotonic() by which the Stop check has to be complete
 BRANCHES_CUT = False  # the last work_branches() ran out of time
 NOTES: list = []  # to be shown at the end of the Stop check
@@ -868,7 +872,38 @@ def warn_config_once() -> None:
         pass
 
 
+def emit(printed: str) -> None:
+    """Print everything the handlers said as at most one JSON object: the block, with all messages in it."""
+    objects = []
+    for line in printed.splitlines():
+        try:
+            value = json.loads(line)
+        except ValueError:
+            value = None
+        if isinstance(value, dict):
+            objects.append(value)
+        elif line.strip():
+            sys.stderr.write(line + "\n")
+    if not objects:
+        return
+    out = dict(next((o for o in objects if "decision" in o), {}))
+    messages = [o["systemMessage"] for o in objects if o.get("systemMessage")]
+    if messages:
+        out["systemMessage"] = "; ".join(messages)
+    print(json.dumps(out or objects[0], ensure_ascii=False))
+
+
 def main() -> int:
+    """Run the hook and print its one answer, also when the check fails half way."""
+    printed = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(printed):
+            return _main()
+    finally:
+        emit(printed.getvalue())
+
+
+def _main() -> int:
     global _CODEX, DEADLINE
     if mode() == "off":
         return 0

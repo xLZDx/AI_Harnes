@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -81,7 +82,7 @@ def git(args, cwd=None, timeout=20):
         r = subprocess.run(["git"] + args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
         return r.returncode, r.stdout.strip()
     except Exception:
-        return 1, ""
+        return 127, ""  # never 1: for merge-base and rev-parse that would read as an answer
 
 
 SKIPPED_LINES = 0  # corrupt ledger lines seen by the last ledger_rows() call
@@ -124,7 +125,8 @@ def ledger_add(row):
 # ---- which worktrees are merged ----------------------------------------------------------------------------------
 # HEAD, the refs and the creation commit are read from the git files; anything unusual is asked from git. Whether one
 # full commit sha is an ancestor of another never changes, so that answer is cached.
-TIME_BUDGET_S = 12.0  # well under the hook's 30 s limit, so the reminder is not lost
+# Limit of the git steps of the check (state, merge, status), not of the whole hook; the hook is killed at 30 s.
+TIME_BUDGET_S = 12.0
 ANCESTOR_CACHE = STATE / "ancestor.json"
 ANCESTOR_CACHE_KEPT = 1000
 SHA_RE = agentio.SHA_RE
@@ -141,6 +143,7 @@ class GitFailed(Exception):
 
 
 NO_TIME, NO_GIT, NO_REFLOG = "time limit reached", "git failed", "its creation commit cannot be read"
+NO_ACCESS = "the folder cannot be inspected"
 
 
 def bounded_git(args, cwd, deadline):
@@ -165,8 +168,14 @@ def created_at(gitdir):
     return parts[1]
 
 
+# full names: a short name such as origin/main could also be a tag
+DEFAULT_REFS = ("refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master")
+
+
 def read_state(path):
     """(HEAD, creation commit or None, default branch commit, common git dir) from the files; None = nothing to merge."""
+    if any(k in os.environ for k in agentio.GIT_OVERRIDES):
+        raise Unusual
     dirs = git_dirs(path)
     if not dirs:
         return None
@@ -178,17 +187,11 @@ def read_state(path):
         raise Unusual
     if not head:
         return None
-    name = None
     origin = read_text(common / "refs" / "remotes" / "origin" / "HEAD") or ""
-    if origin.startswith("ref: "):
-        name = origin[5:].replace("refs/remotes/", "")
-    for short in ([name] if name else ["origin/main", "origin/master", "main", "master"]):
-        if (gitdir / short).is_file() or (common / short).is_file():
-            raise Unusual
-        for prefix in ("refs/", "refs/tags/", "refs/heads/", "refs/remotes/"):
-            sha = ref_sha(common, prefix + short)
-            if sha:
-                return head, created_at(gitdir), sha, str(common)
+    for full in ([origin[5:]] if origin.startswith("ref: ") else DEFAULT_REFS):
+        sha = ref_sha(common, full)
+        if sha:
+            return head, created_at(gitdir), sha, str(common)
     return None
 
 
@@ -198,16 +201,21 @@ def git_state(path, deadline):
     if rc != 0 or not head:
         raise GitFailed
     rc, ref = bounded_git(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], path, deadline)
-    names = [ref.replace("refs/remotes/", "")] if rc == 0 and ref else ["origin/main", "origin/master", "main", "master"]
+    if rc not in (0, 1):
+        raise GitFailed
     sha = ""
-    for name in names:
-        rc, sha = bounded_git(["rev-parse", "--verify", "-q", name + "^{commit}"], path, deadline)
+    for full in ([ref] if rc == 0 and ref else DEFAULT_REFS):
+        rc, sha = bounded_git(["rev-parse", "--verify", "-q", full + "^{commit}"], path, deadline)
+        if rc not in (0, 1):
+            raise GitFailed
         if rc == 0 and sha:
             break
         sha = ""
     rc, dirs = bounded_git(["rev-parse", "--absolute-git-dir", "--git-common-dir"], path, deadline)
     lines = dirs.splitlines()
-    if not sha or rc != 0 or len(lines) != 2:
+    if rc != 0 or len(lines) != 2:
+        raise GitFailed
+    if not sha:
         return None
     common = os.path.normpath(os.path.join(path, lines[1]))
     return head, created_at(Path(lines[0])), sha, common
@@ -221,12 +229,37 @@ def load_ancestors():
         return {}
 
 
+def cacheable(common):
+    """False when an ancestor answer can change for the same pair of commits: shallow clone, grafts, replace refs."""
+    if any(k in os.environ for k in ("GIT_REPLACE_REF_BASE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE")):
+        return False
+    common = Path(common)
+    try:
+        for name in ("shallow", "info/grafts"):
+            try:
+                os.stat(common / name)
+                return False
+            except FileNotFoundError:
+                pass
+        try:
+            if any(files for _, _, files in os.walk(common / "refs" / "replace")):
+                return False
+        except OSError:
+            return False
+        return " refs/replace/" not in (read_text(common / "packed-refs") or "")
+    except (OSError, Unusual):
+        return False
+
+
 def ancestors(queries, deadline):
     """{(common, head, base): bool} for the queries answered in time; at most one git process per (common, base)."""
     cache = load_ancestors()
     result, missing, new = {}, {}, {}
+    usable = {}
     for common, head, base in queries:
-        hit = cache.get(f"{os.path.normcase(common)}|{head}|{base}")
+        if common not in usable:
+            usable[common] = cacheable(common)
+        hit = cache.get(f"{os.path.normcase(common)}|{head}|{base}") if usable[common] else None
         if hit is None:
             missing.setdefault((common, base), set()).add(head)
         else:
@@ -248,7 +281,7 @@ def ancestors(queries, deadline):
             pass
         for h, merged in answers.items():
             result[(common, h, base)] = merged
-            if not os.path.exists(os.path.join(common, "shallow")):  # deepening a shallow clone changes answers
+            if usable[common]:
                 new[f"{os.path.normcase(common)}|{h}|{base}"] = merged
     if new:
         try:
@@ -259,6 +292,19 @@ def ancestors(queries, deadline):
     return result
 
 
+def folder_state(path):
+    """"present", "absent" or "denied": os.path.isdir() answers False also when access is refused."""
+    try:
+        if not stat.S_ISDIR(os.stat(path).st_mode):
+            return "absent"
+        os.stat(os.path.join(path, ".git"))
+    except (FileNotFoundError, NotADirectoryError):
+        return "present" if os.path.isdir(path) else "absent"
+    except (OSError, ValueError):
+        return "denied"
+    return "present"
+
+
 def merged_rows(rows, on_stop, deadline):
     """(rows whose worktree still exists, has own commits and is already in the default branch;
     {path: why} for those that could not be judged).
@@ -267,7 +313,10 @@ def merged_rows(rows, on_stop, deadline):
     states, unchecked, candidates, no_reflog = {}, {}, [], []
     for row in rows:
         path = row.get("path")
-        if not path or not os.path.isdir(path):
+        found = folder_state(path) if path else "absent"
+        if found == "denied":
+            unchecked[path] = NO_ACCESS
+        if found != "present":
             continue
         if path not in states:
             try:
@@ -344,9 +393,11 @@ def pre(data):
 
 STOP_MSG = """Scratch worktree already merged but still present (operator rule 2026-10-21: a temporary worktree MUST be
 removed after its merge): %s
-Remove it now without asking (operator 2026-11-15): `git worktree remove --force <path>` then `git branch -d <branch>`.
-Checks first: branch merged (verified), no tracked or unignored change left (ignored build output may stay), no running
-process with that folder as cwd, no junctions pointing outside it. Ask the operator only if a check fails. The main
+Remove it now without asking (operator 2026-11-15). This message is a snapshot: right before the removal check again
+that the branch is merged and that no tracked or unignored change is left (ignored build output may stay), no running
+process has that folder as cwd, no junctions point outside it. Prefer `python ~/.claude/hooks/scratch_cleanup.py <path>`
+for each path: it checks again and moves the folder to the _quarantine subfolder, deleting nothing; run
+`git branch -d <branch>` only when it answers branch_released true. Ask the operator only if a check fails. The main
 branch (main/master) is never deleted."""
 
 
@@ -422,8 +473,10 @@ def prompt(data):
     if notes or unchecked:
         ctx = "[Worktree policy]"
         if notes:
-            ctx += (" Scratch worktrees that must be removed after their merge: " + "; ".join(notes[:10]) +
-                    ". Remove them after the CLAUDE.md section 9 checks.")
+            ctx += (" Scratch worktrees still present: " + "; ".join(notes[:10]) +
+                    ". Before removing one, check that it is merged and has no tracked or unignored change (this reminder "
+                    "does not check for changes); `python ~/.claude/hooks/scratch_cleanup.py <path>` checks both and moves "
+                    "it to quarantine.")
         if unchecked:
             if set(unchecked.values()) == {NO_TIME}:
                 ctx += (f" Note: the merge check stopped at its {TIME_BUDGET_S:.0f} s time limit; "

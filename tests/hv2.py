@@ -136,13 +136,15 @@ GROUPED_CLAUDE_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 
 def claude_matches(matcher, tool):
     """Claude Code matching: letters, digits, _ | , space - are exact alternatives, anything else is an unanchored
-    regular expression; Task is the old name of Agent."""
+    regular expression, tried on the tool name and its old names. Task is the old name of Agent, KillShell and KillBash
+    of TaskStop."""
     if matcher in (None, "", "*"):
         return True
-    old = {"Task": "Agent"}
+    old = {"Task": "Agent", "KillShell": "TaskStop", "KillBash": "TaskStop"}
     if re.fullmatch(r"[A-Za-z0-9_|, -]+", matcher):
         return old.get(tool, tool) in {old.get(x.strip(), x.strip()) for x in re.split(r"[|,]", matcher)}
-    return any(re.search(matcher, n) for n in [tool] + {"Agent": ["Task"], "Task": ["Agent"]}.get(tool, []))
+    new = old.get(tool, tool)
+    return any(re.search(matcher, n) for n in {tool, new, *(o for o, c in old.items() if c == new)})
 
 
 def check_grouped_claude_wiring(hooks_cfg, registry_hooks, runner_dir, python):
@@ -150,7 +152,7 @@ def check_grouped_claude_wiring(hooks_cfg, registry_hooks, runner_dir, python):
     for event in GROUPED_CLAUDE_EVENTS:
         reg = [h for h in registry_hooks if h["event"] == event and "claude" in h]
         tools = {a for h in reg for a in h["claude"].split("|") if re.fullmatch(r"[A-Za-z0-9_]+", a)}
-        tools |= {"Task", "Agent", "Glob", "TodoWrite", "TaskCreate", "mcp__pm-bridge__gpt_send_x", "mcp__other__lookup"}
+        tools |= {"Task", "Agent", "TaskStop", "KillShell", "KillBash", "Glob", "TodoWrite", "TaskCreate", "mcp__pm-bridge__gpt_send_x", "mcp__other__lookup"}
         wired = set()
         for tool in sorted(tools):
             ran = []
@@ -170,7 +172,7 @@ def check_grouped_claude_wiring(hooks_cfg, registry_hooks, runner_dir, python):
                         assert (e["timeout"], e["statusMessage"]) in [(h["timeout"], h["status"]) for h in one], e
                     else:
                         assert Path(a[3]) == Path(runner_dir) / "run_hook_group.py", e
-                        assert flags == ["--harness-client=claude", "--budget=50"] and e["timeout"] == 60, e
+                        assert flags == ["--harness-client=claude", "--budget=240"] and e["timeout"] == 300, e
                         assert e["statusMessage"], e
                     ran += scripts
             want = [h["script"] for h in reg if claude_matches(h["claude"], tool)]

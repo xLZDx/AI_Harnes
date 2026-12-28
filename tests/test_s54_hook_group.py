@@ -2,6 +2,7 @@
 temp state, metrics and home folders. Payload commands are only stdin text and are never executed.
 Run: python -u tests/test_s54_hook_group.py [name filter]"""
 import ctypes
+import importlib.util
 import io
 import json
 import os
@@ -84,7 +85,8 @@ def specific(event=PRE, **kw):
     return {"hookSpecificOutput": {"hookEventName": event, **kw}}
 
 
-LOG = "import os\nopen(os.environ['HK_LOG'],'a').write(os.path.basename(__file__)+'\\n')\n"
+# one log per process: appends of parallel processes to one file lose lines on Windows
+LOG = "import os\nopen(os.environ['HK_LOG']+'.'+str(os.getpid()),'a').write(os.path.basename(__file__)+'\\n')\n"
 DENY_A = emit(specific(permissionDecision="deny", permissionDecisionReason="REASON-A"))
 DENY_B = emit(specific(permissionDecision="deny", permissionDecisionReason="REASON-B"))
 EXIT2 = "import sys\nsys.stderr.write('REASON-EXIT2\\n')\nsys.exit(2)\n"
@@ -127,9 +129,8 @@ class Group:
                   payload() if stdin is None else stdin, {"HK_LOG": str(self.log), **(extra or {})}, timeout)
 
     def ran(self):
-        if not self.log.exists():
-            return []
-        return [x[len(f"zz_{self.prefix}_"):-3] for x in self.log.read_text().split()]
+        logs = sorted(self.root.glob(self.log.name + ".*"), key=lambda f: f.stat().st_mtime_ns)
+        return [x[len(f"zz_{self.prefix}_"):-3] for f in logs for x in f.read_text().split()]
 
 
 def spec_of(p):
@@ -348,11 +349,17 @@ def test_c4_budget_also_ends_a_check_blocked_in_a_child_process():
 
 def test_c4_budget_ends_a_check_that_never_releases_the_interpreter():
     g = Group("gil", a=DENY_A, spin="import re\nre.match(r'(a+)+$', 'a' * 64 + 'b')\n")
+    args = ("--harness-client=claude", "--budget=2")
     try:
-        p = g.run(["a", "spin"], args=("--harness-client=claude", "--budget=2"), timeout=25)
+        pre, post = parallel([lambda: g.run(["a", "spin"], args=args, timeout=35),
+                              lambda: g.run(["spin"], payload(POST, tool_response={}), args=args, timeout=35)])
     except subprocess.TimeoutExpired:
-        raise AssertionError("budget 2 s: the process was still running after 25 s (runaway regular expression)")
-    assert p.rc == 2 and g.names["spin"] in p.err, p
+        raise AssertionError("budget 2 s: the process was still running after 35 s (runaway regular expression)")
+    # the native fallback cannot write anything: only the exit code and the time are observable
+    assert pre.rc == 2 and pre.out == "", pre
+    assert post.rc == 1 and post.out == "", post
+    for p in (pre, post):
+        assert 2 + 8 <= p.secs <= 2 + 25, ("fallback about 10 s after the budget", p.secs)
 
 
 # ================================================================================================ criterion 6 (rows)
@@ -407,7 +414,7 @@ def read_json(p):
     return json.loads(Path(p).read_text(encoding="utf-8"))
 
 
-ALIAS = {"Task": "Agent"}
+ALIAS = {"Task": "Agent", "KillShell": "TaskStop", "KillBash": "TaskStop"}
 
 
 def matches(matcher, tool):
@@ -415,7 +422,8 @@ def matches(matcher, tool):
         return True
     if re.fullmatch(r"[A-Za-z0-9_|, -]+", matcher):
         return ALIAS.get(tool, tool) in {ALIAS.get(x.strip(), x.strip()) for x in re.split(r"[|,]", matcher)}
-    names = [tool] + (["Task"] if tool == "Agent" else []) + (["Agent"] if tool == "Task" else [])
+    new = ALIAS.get(tool, tool)
+    names = {tool, new, *(o for o, c in ALIAS.items() if c == new)}
     return any(re.search(matcher, n) for n in names)
 
 
@@ -436,12 +444,20 @@ def entries_for(cfg, event, tool):
 TOOLS_UNDER_TEST = ["Bash", "PowerShell", "Read", "Grep", "Glob", "Edit", "Write", "MultiEdit", "NotebookEdit", "Agent",
                     "Task", "ExitPlanMode", "AskUserQuestion", "TodoWrite", "TaskCreate", "BashOutput", "WebFetch",
                     "mcp__pm-bridge__gpt_send", "mcp__pm-bridge__gpt_send_review", "mcp__pm-bridge__pm_bridge_health",
-                    "mcp__other__lookup", "mcp__other__Edit", "NotebookRead", "AgentX", "Skill", "KillShell"]
+                    "mcp__other__lookup", "mcp__other__Edit", "NotebookRead", "AgentX", "Skill", "KillShell", "KillBash", "TaskStop"]
 
 
 # ================================================================================================ criterion 1
 def test_c1_every_tool_runs_its_registry_checks_once():
     cfg = read_json(builds()[1] / "claude" / "settings.hooks.json")
+    before = read_json(builds()[2] / "claude" / "settings.hooks.json")  # one process per check, built from BASE_REF
+    for event in (PRE, POST, FAIL):
+        for tool in TOOLS_UNDER_TEST:
+            old = [s for e in entries_for(before, event, tool) for s in scripts_of(e)]
+            new = [scripts_of(e) for e in entries_for(cfg, event, tool)]
+            assert sorted(s for e in new for s in e) == sorted(old), (event, tool, "new", new, "old", old)
+            for e in new:
+                assert e == [s for s in old if s in e], (event, tool, "order", e, "old", old)
     for event in (PRE, POST, FAIL):
         for tool in TOOLS_UNDER_TEST:
             got = entries_for(cfg, event, tool)
@@ -456,7 +472,7 @@ def test_c1_every_tool_runs_its_registry_checks_once():
                 assert s == order, (event, tool, "not in registry order", s, order)
                 if len(s) > 1:
                     budget = [a for a in e["args"] if a.startswith("--budget=")]
-                    assert e["timeout"] == 60 and budget == ["--budget=50"], e
+                    assert e["timeout"] == 300 and budget == ["--budget=240"], e
                     assert "--harness-client=claude" in e["args"], e
     for event in (PRE, POST, FAIL):
         assert len(entries_for(cfg, event, "Bash")) == 1, (event, entries_for(cfg, event, "Bash"))
@@ -660,6 +676,325 @@ def test_c7_real_checks_group_equals_separate_processes():
                 bad.append(n)
                 print(f"  case {n} FAILED: {type(e).__name__}: {str(e)[:3000]}")
     assert not bad, bad
+
+
+# ================================================================================================ contract changes
+def test_c4_expired_budget_writes_one_timeout_row_for_the_running_check():
+    g = Group("trow", a=DENY_A, slow="import time\ntime.sleep(40)\n", late=SILENT)
+    p = g.run(["a", "slow", "late"], payload(session_id="sess-to", cwd="D:/hkproj/demo"),
+              args=("--harness-client=claude", "--budget=2"))
+    assert p.rc == 2, p
+    rows = rows_of(g.root)
+    assert len(rows) == 1, rows
+    r = rows[0]
+    assert (r["hook"], r["event"], r["decision"], r["reason"], r["session"], r["client"], r["project"]) == \
+           (g.names["slow"], PRE, "error", "timeout", "sess-to", "claude", "demo"), r
+    assert 1000 <= r["ms"] < 20000, r
+
+
+# fault injection at interpreter start: the runner's set-up calls fail as they would on a broken machine
+FAULTS = {
+    "tmpfile": "import tempfile\ndef f(*a, **k): raise OSError('HK-NO-TMPFILE')\ntempfile.TemporaryFile = f\n",
+    "dup": "import os\ndef f(*a, **k): raise OSError('HK-NO-DUP')\nos.dup = f\n",
+    "dup2": "import os\ndef f(*a, **k): raise OSError('HK-NO-DUP2')\nos.dup2 = f\n",
+    "thread": ("import threading\n_s = threading.Thread.start\ndef f(self):\n"
+               "    if getattr(self, '_target', None) and self._target.__name__ == '_watchdog':\n"
+               "        raise RuntimeError('HK-NO-THREAD')\n    _s(self)\nthreading.Thread.start = f\n"),
+    "native": "import ctypes\ndef f(*a, **k): raise OSError('HK-NO-DLL')\nctypes.WinDLL = f\n",
+}
+
+
+def _fault_env(root, fault):
+    d = root / f"fault_{fault}"
+    d.mkdir(exist_ok=True)
+    (d / "sitecustomize.py").write_text(FAULTS[fault], encoding="utf-8")
+    return {"PYTHONPATH": str(d)}
+
+
+def test_c4_without_a_capture_file_the_checks_still_run_and_decide():
+    direct = "import os\nos.write(1, b'DIRECT-OUT')\n"
+    g = Group("notmp", d=direct, a=DENY_A, e=EXIT2, al=ALLOW)
+    env = _fault_env(g.root, "tmpfile")
+    deny, ex2, allow = parallel([lambda: g.run(["d", "a"], extra=env), lambda: g.run(["d", "e"], extra=env),
+                                 lambda: g.run(["d", "al"], extra=env)])
+    assert deny.rc == 0 and spec_of(deny)["permissionDecision"] == "deny" and "REASON-A" in deny.out, deny
+    assert ex2.rc == 2 and "REASON-EXIT2" in ex2.err, ex2
+    assert allow.rc == 0 and spec_of(allow)["permissionDecision"] == "allow", allow
+    for p in (deny, ex2, allow):
+        assert "HK-NO-TMPFILE" in p.err and "DIRECT-OUT" not in p.out + p.err, p
+    assert sorted(g.ran()) == sorted(["d", "a", "d", "e", "d", "al"]), g.ran()
+
+
+def test_c4_set_up_failure_keeps_the_decision_and_never_exits_2_after_a_tool():
+    g = Group("setup", a=DENY_A, c=emit(specific(POST, additionalContext="POST-CTX")))
+    post_in = payload(POST, tool_response={"stdout": "x"})
+    envs = {k: _fault_env(g.root, k) for k in FAULTS}
+    pres = parallel([lambda k=k: g.run(["a"], extra=envs[k]) for k in FAULTS])
+    posts = parallel([lambda k=k: g.run(["c"], post_in, extra=envs[k]) for k in FAULTS])
+    for key, pre, post in zip(FAULTS, pres, posts):
+        word = {"tmpfile": "HK-NO-TMPFILE", "dup": "HK-NO-DUP", "dup2": "HK-NO-DUP2", "thread": "HK-NO-THREAD",
+                "native": "HK-NO-DLL"}[key]
+        assert word in pre.err + post.err, ("the fault was not injected", key, pre, post)
+        assert pre.rc == 0 and spec_of(pre).get("permissionDecision") == "deny", (key, pre)
+        assert post.rc != 2, (key, post)
+        assert post.rc == 0 and spec_of(post).get("additionalContext") == "POST-CTX", (key, post)
+
+
+def test_c4_failed_check_is_named_in_a_system_message_next_to_other_output():
+    g = Group("named", x=CRASH, one="import sys\nsys.exit(1)\n", a=DENY_A, c=emit(specific(POST, additionalContext="CTX")),
+              al=ALLOW, m=emit({"systemMessage": "SYS-ONE"}), s=SILENT)
+    gone = f"zz_{g.prefix}_gone.py"
+    post_in = payload(POST, tool_response={"stdout": "x"})
+    deny, allow, post, clean, alone = parallel([
+        lambda: g.run(["x", "a"]), lambda: g.run(["one", "al", "m"]),
+        lambda: g.run(None, post_in, raw_names=[gone, g.names["c"]]), lambda: g.run(["a", "s"]),
+        lambda: g.run(["x", "s"])])
+    assert deny.rc == 0 and g.names["x"] in deny.json()["systemMessage"], deny
+    assert spec_of(deny)["permissionDecision"] == "deny", deny
+    msg = allow.json()["systemMessage"]
+    assert allow.rc == 0 and g.names["one"] in msg and "SYS-ONE" in msg and g.names["al"] not in msg, allow
+    assert post.rc == 0 and gone in post.json()["systemMessage"] and spec_of(post)["additionalContext"] == "CTX", post
+    assert clean.rc == 0 and "systemMessage" not in clean.json(), clean
+    assert alone.rc == 1 and alone.out == "", alone
+
+
+def test_c1_group_entries_are_built_only_on_windows():
+    spec = importlib.util.spec_from_file_location("hk_build_mod", hv2.TOOLS / "build.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["hk_build_mod"] = mod
+    spec.loader.exec_module(mod)
+
+    class Os:
+        def __init__(self, name):
+            self.name = name
+
+        def __getattr__(self, attr):
+            return getattr(os, attr)
+
+    built = {}
+    for name in ("nt", "posix"):
+        mod.os = Os(name)
+        built[name] = mod.hook_config("claude", Path("C:/hk/hooks"), "python")
+    mod.os = os
+    assert "run_hook_group.py" in json.dumps(built["nt"])
+    assert "run_hook_group.py" not in json.dumps(built["posix"])
+    for event in (PRE, POST, FAIL):
+        for tool in ("Bash", "Read", "Edit", "Agent", "mcp__pm-bridge__gpt_send"):
+            ran = [s for e in entries_for({"hooks": built["posix"]}, event, tool) for s in scripts_of(e)]
+            assert sorted(ran) == sorted(expected_checks(event, tool)), (event, tool, ran)
+
+
+def test_c1_old_tool_names_select_the_same_checks():
+    spec = importlib.util.spec_from_file_location("hk_build_alias", hv2.TOOLS / "build.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["hk_build_alias"] = mod
+    spec.loader.exec_module(mod)
+    # no registered matcher names TaskStop today, so the alias rule is shown on a registry of its own
+    hooks = [{"script": "stop.py", "claude": "TaskStop"}, {"script": "agent.py", "claude": "Agent"},
+             {"script": "old.py", "claude": "KillBash"}]
+    entries = mod.claude_tool_groups(hooks)
+    want = {"TaskStop": ["stop.py", "old.py"], "KillShell": ["stop.py", "old.py"], "KillBash": ["stop.py", "old.py"],
+            "Agent": ["agent.py"], "Task": ["agent.py"], "Bash": []}
+    for tool, scripts in want.items():
+        got = [h["script"] for m, checks in entries if matches(m, tool) for h in checks]
+        assert got == scripts, (tool, got, entries)
+        # old and new name share one entry, so one process
+        assert sum(matches(m, tool) for m, _ in entries) == bool(scripts), (tool, entries)
+
+
+# ------------------------------------------------------------------------------------------------ time limits
+BIG = 4_000_000  # far more than a pipe buffer holds
+BIG_DENY = ("import json,sys\nsys.stdout.write(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse',"
+            f" 'permissionDecision': 'deny', 'permissionDecisionReason': 'R' * {BIG}}}}}))\n")
+BIG_EXIT2 = f"import sys\nsys.stderr.write('E' * {BIG})\nsys.exit(2)\n"
+BIG_BLOCK = f"import json,sys\nsys.stdout.write(json.dumps({{'decision': 'block', 'reason': 'B' * {BIG}}}))\n"
+
+
+def unread(g, key, stdin):
+    """(exit code or None, seconds) of a group whose client never reads the output."""
+    t = time.monotonic()
+    proc = subprocess.Popen([PY, "-s", "-X", "utf8", str(g.hooks / "run_hook_group.py"), g.names[key],
+                             "--harness-client=claude", "--budget=2"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, env=env_for(g.root, {"HK_LOG": str(g.log)}), cwd=str(g.root))
+    try:
+        proc.stdin.write(stdin)
+        proc.stdin.close()
+        try:
+            return proc.wait(35), time.monotonic() - t
+        except subprocess.TimeoutExpired:
+            return None, time.monotonic() - t
+    finally:
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+        proc.stderr.close()
+
+
+def test_c4_time_limit_holds_while_the_client_does_not_read_the_result():
+    g = Group("full", out=BIG_DENY, err=BIG_EXIT2, post=BIG_BLOCK)
+    cases = {"out": (payload(), 2), "err": (payload(), 2), "post": (payload(POST, tool_response={}), 1)}
+    res = parallel([lambda k=k: unread(g, k, cases[k][0]) for k in cases])
+    for key, (rc, secs) in zip(cases, res):
+        assert rc == cases[key][1] and 2 + 8 <= secs <= 2 + 25, (key, rc, secs)
+
+
+def test_c4_without_any_time_limit_pre_tool_use_refuses_before_a_check_runs():
+    g = Group("nolimit", a=ALLOW, c=emit(specific(POST, additionalContext="POST-CTX")))
+    env = _fault_env(g.root, "thread")
+    with open(Path(env["PYTHONPATH"]) / "sitecustomize.py", "a", encoding="utf-8") as f:
+        f.write(FAULTS["native"])
+    pre = g.run(["a"], extra=env)
+    assert pre.rc == 2 and pre.out == "" and "no time limit" in pre.err, pre
+    assert "HK-NO-THREAD" in pre.err and "HK-NO-DLL" in pre.err, pre
+    assert g.ran() == [], g.ran()
+    post = g.run(["c"], payload(POST, tool_response={}), extra=env)
+    assert post.rc == 0 and spec_of(post)["additionalContext"] == "POST-CTX", post
+    for fault in ("thread", "native"):  # one of the two limits is enough
+        one = g.run(["a"], extra=_fault_env(g.root, fault))
+        assert one.rc == 0 and spec_of(one)["permissionDecision"] == "allow", (fault, one)
+
+
+def test_c4_new_runner_beside_the_older_files_an_undo_leaves():
+    root, hooks = hooks_copy("undo")
+    for name in ("run_hook.py", "hook_metrics.py"):
+        old = subprocess.run(["git", "-C", str(hv2.SRC), "show", f"{BASE_REF}:harness/hooks/{name}"],
+                             capture_output=True, check=True).stdout
+        (hooks / name).write_bytes(old)
+    for name, body in (("zz_deny.py", DENY_A), ("zz_crash.py", CRASH), ("zz_exit2.py", EXIT2), ("zz_ok.py", SILENT)):
+        (hooks / name).write_text(body, encoding="utf-8")
+
+    def group(tag, *names):
+        state = root / tag
+        state.mkdir()
+        p = sh([PY, "-s", "-X", "utf8", str(hooks / "run_hook_group.py"), *names, "--harness-client=claude",
+                "--budget=30"], state, payload(session_id="sess-undo"))
+        return p, [(r["hook"], r["decision"], r["reason"], r["event"], r["session"], r["client"]) for r in rows_of(state)]
+
+    def row(hook, decision, reason):
+        return (hook, decision, reason, PRE, "sess-undo", "claude")
+
+    p, rows = group("deny", "zz_crash.py", "zz_deny.py", "zz_ok.py")
+    assert p.rc == 0 and spec_of(p)["permissionDecision"] == "deny" and "REASON-A" in p.out, p
+    assert rows == [row("zz_crash.py", "error", "exit1"), row("zz_deny.py", "deny", "exit0"),
+                    row("zz_ok.py", "allow", "exit0")], rows
+    p, rows = group("crash", "zz_crash.py")
+    assert p.rc == 1 and p.out == "" and "BOOM-CRASH" in p.err and "internal error" not in p.err, p
+    assert rows == [row("zz_crash.py", "error", "exit1")], rows
+    p, rows = group("exit2", "zz_exit2.py", "zz_crash.py")
+    assert p.rc == 2 and "REASON-EXIT2" in p.err, p
+    assert rows == [row("zz_exit2.py", "deny", "exit2"), row("zz_crash.py", "error", "exit1")], rows
+
+
+# ------------------------------------------------------------------------------------------------ B154
+def hooks_copy(tag):
+    """A private copy of the hooks folder without a bytecode cache, so a damaged helper is really read."""
+    root = hv2.fresh("hk-b154-" + tag)
+    shutil.copytree(hv2.SRC / "harness" / "hooks", root / "hooks", ignore=shutil.ignore_patterns("__pycache__"))
+    return root, root / "hooks"
+
+
+# (gate, helper, a command for which the gate needs that helper)
+GATES = (("rules_gate.py", "_agentio", "ls"), ("repeat_work_gate.py", "_commit_detect", "git commit -m x"))
+
+
+def gate_payload(command, event=PRE, **more):
+    return payload(event, ti={"command": command}, **more)
+
+
+def damage(path, how):
+    """Returns a function that releases what was taken."""
+    if how == "missing":
+        path.unlink()
+    elif how == "syntax":
+        path.write_text("def (:\n", encoding="utf-8")
+    elif how == "nul":
+        path.write_bytes(b"x = 1\0\n")
+    elif how == "unreadable":
+        return _exclusive(path)
+    return lambda: None
+
+
+def runner_call(root, hooks, runner, script, client, stdin):
+    return sh([PY, "-B", "-s", "-X", "utf8", str(hooks / runner), script, f"--harness-client={client}"], root, stdin)
+
+
+def test_b154_a_helper_that_cannot_be_loaded_refuses_the_call():
+    hows = ["missing", "syntax", "nul"] + (["unreadable"] if os.name == "nt" else [])
+    bad = []
+    for script, module, command in GATES:
+        for how in hows:
+            root, hooks = hooks_copy(how)
+            release = damage(hooks / f"{module}.py", how)
+            try:
+                calls = [(r, c, e) for r in ("run_hook.py", "run_hook_group.py") for c in ("claude", "codex")
+                         for e in (PRE,)] + [("run_hook.py", c, "PermissionRequest") for c in ("claude", "codex")]
+                res = parallel([lambda x=x: runner_call(root, hooks, x[0], script, x[1], gate_payload(command, x[2])) for x in calls])
+            finally:
+                release()
+            for call, p in zip(calls, res):
+                if not (p.rc == 2 and script in p.err and module in p.err and p.out == ""):
+                    bad.append((script, how, call, p))
+    assert not bad, bad[:4]
+
+
+def test_b154_intact_gates_pass_the_same_call():
+    root, hooks = hooks_copy("intact")
+    for script, _, command in GATES:
+        for runner in ("run_hook.py", "run_hook_group.py"):
+            p = runner_call(root, hooks, runner, script, "claude", gate_payload(command))
+            assert p.rc == 0 and p.out == "", (script, runner, p)
+
+
+def test_b154_repeat_work_gate_needs_its_helper_only_for_commit_like_commands():
+    hows = ["missing", "syntax", "nul"] + (["unreadable"] if os.name == "nt" else [])
+    for how in hows:
+        root, hooks = hooks_copy("ls-" + how)
+        release = damage(hooks / "_commit_detect.py", how)
+        try:
+            calls = [(r, c) for r in ("run_hook.py", "run_hook_group.py") for c in ("claude", "codex")]
+            res = parallel([lambda x=x: runner_call(root, hooks, x[0], "repeat_work_gate.py", x[1], gate_payload("ls"))
+                            for x in calls])
+        finally:
+            release()
+        for call, p in zip(calls, res):
+            assert p.rc == 0 and p.out == "" and p.err == "", (how, call, p)
+
+
+def test_b154_stop_and_post_tool_use_keep_exit_1():
+    for script, module, command in GATES:
+        root, hooks = hooks_copy("late")
+        (hooks / f"{module}.py").unlink()
+        stop = gate_payload(command, "Stop")
+        for client in ("claude", "codex"):
+            post = gate_payload(command, POST, tool_response={})
+            calls = [("run_hook.py", post), ("run_hook.py", stop), ("run_hook_group.py", post)]
+            for (runner, stdin), p in zip(calls, parallel(
+                    [lambda x=x: runner_call(root, hooks, x[0], script, client, x[1]) for x in calls])):
+                assert p.rc == 1 and module in p.err, (script, runner, client, stdin, p)
+
+
+ORDINARY = {
+    "oserror": "open('Z:/hk-no-such-folder/x')\n",
+    "runtime": "raise RuntimeError('HK-ORDINARY')\n",
+    "guarded": ("try:\n    import hk_optional_package_absent\nexcept ImportError as e:\n"
+                "    raise ImportError('optional package is needed', name=e.name)\n"),
+    "stdlib_name": "from json import hk_no_such_name\n",
+    "third_party": ("import sys, os\nsys.path.insert(0, os.environ['HK_SITE'])\nimport hk_outside_pkg\n"),
+}
+
+
+def test_b154_an_ordinary_exception_of_a_check_keeps_exit_1():
+    root, hooks = hooks_copy("ordinary")
+    (root / "site").mkdir()
+    (root / "site" / "hk_outside_pkg.py").write_text("import hk_its_own_missing_dependency\n", encoding="utf-8")
+    for key, body in ORDINARY.items():
+        (hooks / f"zz_{key}.py").write_text(body, encoding="utf-8")
+    calls = [(r, c, k) for r in ("run_hook.py", "run_hook_group.py") for c in ("claude", "codex") for k in ORDINARY]
+    res = parallel([lambda x=x: sh([PY, "-s", "-X", "utf8", str(hooks / x[0]), f"zz_{x[2]}.py",
+                                    f"--harness-client={x[1]}"], root, payload(), {"HK_SITE": str(root / "site")})
+                    for x in calls])
+    bad = [(x, p) for x, p in zip(calls, res) if not (p.rc == 1 and p.out == "" and "Traceback" in p.err)]
+    assert not bad, bad[:4]
 
 
 if __name__ == "__main__":

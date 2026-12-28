@@ -1092,4 +1092,12 @@ HK-HOOK-GROUP | SUCCESS | Three reviewers read the combined diff before the long
 HK-HOOK-GROUP | SHORTCOMING | A shared limit of 50 s for ten checks was taken from the old limit of one check (30 to 45 s), without adding up recorded times. Layer: author of the design. Rule: a limit shared by several steps is set from the measured sum, its maximum included, with a clear margin.
 
 HK-HOOK-GROUP.1 | FAILURE | The restore script would have removed the group runner and replaced hook files while the settings still named them, and an unusable temporary folder would have refused every call. Layer: author; found in review. Rule: for a hook change, walk through undo and failed set-up as carefully as the install, and switch the settings before touching what they name.
+
+HK-HOOK-GROUP.3 | SHORTCOMING | A disk cache was added although the bulk read inside one process already gave nearly all of the measured gain; it brought a forgery risk, damage handling and size limits, and was removed after review. Layer: author; found by GPT-PM. Rule: measure each layer of an optimisation separately, and add persisted state only when the measurement shows that it is needed.
+
+HK-HOOK-GROUP.1 | SHORTCOMING | Making a rarely needed helper a top-level import turned its loss from a silent pass into a refusal of every shell command in every session. Layer: author; found by GPT-PM. Rule: when a failure must refuse, refuse only the calls that the missing part would have judged.
+
+HK-HOOK-GROUP | SHORTCOMING | Product files changed while testers ran in the same folder, so two complete green runs do not count as evidence. Layer: coordinator. Rule: a run that must count as evidence starts after the last product edit; runs before it are for finding defects only.
+
+HK-HOOK-GROUP.3 | SHORTCOMING | A parser checked that each part of a bulk answer was well formed, but not that the answer was complete, so an output cut exactly on a border passed. Layer: author; found by the functional-test-reviewer with a git that shortens its output. Rule: a batch answer carries a certain end mark or an exact count, and the test cuts it on the borders, not only in the middle.
 </pre></main></body></html>

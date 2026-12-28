@@ -114,7 +114,7 @@ def t_snapshot():
     assert "o'brien" not in text.replace("o''brien", "")
 
 
-def t_restore_restores_non_settings_files_before_settings_last():
+def t_restore_restores_settings_before_the_other_files():
     powershell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
     if os.name != "nt" or not powershell:
         raise unittest.SkipTest("Windows PowerShell unavailable")
@@ -137,7 +137,7 @@ def t_restore_restores_non_settings_files_before_settings_last():
     restore_script = (snap / "restore.ps1").read_text(encoding="utf-8-sig")
     non_settings_restore = "foreach ($x in $plan | Where-Object { $_.Rel -ne 'settings.json' })"
     settings_restore = "$x = $plan | Where-Object { $_.Rel -eq 'settings.json' }"
-    assert restore_script.index(non_settings_restore) < restore_script.index(settings_restore), restore_script
+    assert restore_script.index(settings_restore) < restore_script.index(non_settings_restore), restore_script
 
     restored = subprocess.run(
         [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(snap / "restore.ps1")],
@@ -148,6 +148,46 @@ def t_restore_restores_non_settings_files_before_settings_last():
     assert (home / "hooks" / "keep.py").read_bytes() == before["hook"]
     assert (home / "agents" / "reviewer.md").read_bytes() == before["agent"]
     assert (home / "skills" / "sample" / "SKILL.md").read_bytes() == before["skill"]
+
+
+def t_restore_that_fails_on_a_hook_file_has_already_restored_settings():
+    powershell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
+    if os.name != "nt" or not powershell:
+        raise unittest.SkipTest("Windows PowerShell unavailable")
+    import ctypes
+    _, src, home, snap = env()
+    before = (home / "settings.json").read_bytes()
+    rc, output = run(home, snap, src)
+    assert rc == 0, output
+    assert (home / "settings.json").read_bytes() != before
+    kernel = ctypes.windll.kernel32
+    kernel.CreateFileW.restype = ctypes.c_void_p
+    handle = kernel.CreateFileW(str(home / "hooks" / "keep.py"), 0x80000000, 0, None, 3, 0x80, None)  # no sharing
+    assert handle not in (None, ctypes.c_void_p(-1).value)
+    try:
+        restored = subprocess.run(
+            [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(snap / "restore.ps1")],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    finally:
+        kernel.CloseHandle(ctypes.c_void_p(handle))
+    assert restored.returncode != 0, restored.stdout + restored.stderr
+    assert (home / "settings.json").read_bytes() == before, restored.stdout + restored.stderr
+
+
+def t_restore_never_removes_the_group_runner_the_install_added():
+    powershell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
+    if os.name != "nt" or not powershell:
+        raise unittest.SkipTest("Windows PowerShell unavailable")
+    _, src, home, snap = env()
+    (src / "hooks" / "run_hook_group.py").write_text("NEW group runner", encoding="utf-8")
+    rc, output = run(home, snap, src)
+    assert rc == 0, output
+    restored = subprocess.run(
+        [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(snap / "restore.ps1")],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert (home / "hooks" / "run_hook_group.py").read_text(encoding="utf-8") == "NEW group runner"
+    assert not (home / "hooks" / "fresh.py").exists()  # every other added file is still taken away
 
 
 def t_copy():

@@ -482,7 +482,12 @@ def _forward_lines(fh, end: int):
     yield from b"".join(held).splitlines()
 
 
-def _count_lines(fh, end: int) -> int:
+def _check_time(deadline, left: int) -> None:
+    if deadline is not None and left > 0 and time.monotonic() >= deadline:
+        raise OutOfTime
+
+
+def _count_lines(fh, end: int, deadline=None) -> int:
     fh.seek(0)
     left, count, last = end, 0, b""
     while left > 0:
@@ -490,6 +495,8 @@ def _count_lines(fh, end: int) -> int:
         if not chunk:
             break
         left -= len(chunk)
+        if left > 3 << 20:  # like indexed_log: a log of one 4 MB block is always finished
+            _check_time(deadline, left)
         count += chunk.count(b"\n")
         if b"\r" in chunk:
             count += chunk.count(b"\r") - chunk.count(b"\r\n")
@@ -499,11 +506,13 @@ def _count_lines(fh, end: int) -> int:
     return count + (1 if last not in (b"", b"\n", b"\r") else 0)
 
 
-def _turn_from(fh, end: int) -> list[dict]:
+def _turn_from(fh, end: int, deadline=None) -> list[dict]:
     """_current_turn_records(records(...)) read backwards from the end of the file."""
-    total = _count_lines(fh, end)
+    total = _count_lines(fh, end, deadline)
     later: list[list[dict]] = []
     for back, raw in enumerate(_reverse_lines(fh, end)):
+        if back and not back % 1000:
+            _check_time(deadline, 1)
         recs = _line_records(raw.decode("utf-8", errors="replace"), total - back)
         boundary = next((i for i in range(len(recs) - 1, -1, -1) if recs[i]["kind"] == "user_boundary"), None)
         if boundary is not None:
@@ -525,11 +534,29 @@ def _has_escaped_ascii(raw: bytes) -> bool:
 
 
 def _may_hold_user_message(raw: bytes) -> bool:
-    """False only when the line cannot give a `user` record with whole_user."""
-    if b'"user"' not in raw and b"queued_command" not in raw and not _has_escaped_ascii(raw):
+    """False only when the line cannot give a `user` record that a whole-log scan uses.
+
+    Used only for rows OUTSIDE the current turn (known source ids, earlier user rows) and for the pause/resume commands.
+    The current turn, which holds the authorizing message and any "authorization invalid" record, is read without a
+    filter (_turn_from), so skipping a line here can never grant or keep an authorization.
+
+    Skipped: (1) a line that looks like one JSON object, names no user row and no escaped letters; (2) a Claude row
+    whose message starts with a tool result and has no text part, second message, user marker or attachment after it.
+    Anything else is parsed, including every line that does not start with "{" and end with "}". A line in braces that
+    is not valid JSON gives only an invalid record without text or id, which these scans never use."""
+    line = raw.strip()
+    if not (line.startswith(b"{") and line.endswith(b"}")):
+        return True
+    if _has_escaped_ascii(raw):
+        return True
+    if b'"user"' not in raw and b"queued_command" not in raw:
         return False
     at = raw.find(b'"message":')
-    return at < 0 or b'"attachment"' in raw or not _TOOL_RESULT_ROW_RE.match(raw, at)
+    start = _TOOL_RESULT_ROW_RE.match(raw, at) if at >= 0 else None
+    if not start or b'"attachment"' in raw or b"queued_command" in raw:
+        return True
+    end = start.end()
+    return any(raw.find(mark, end) >= 0 for mark in (b'"text"', b'"message"', b'"user"'))
 
 
 def _may_hold_tool_use(raw: bytes) -> bool:
@@ -574,8 +601,9 @@ def indexed_log(kind: str, transcript_path, fh, end: int, initial, feed, deadlin
     """(state over the whole lines of the first `end` bytes, the unfinished last line).
 
     `feed(state, chunk)` adds whole lines to a JSON state. The cache keeps the state with the length and sha256 of the
-    bytes it covers, so a later run reads only the new bytes; a shorter or rewritten log or a damaged cache means a
-    full read. The unfinished last line is returned, never cached. At the `deadline` (time.monotonic) the progress is
+    bytes it covers, so a later run parses only the new bytes. The covered bytes are still read and hashed every run to
+    prove them unchanged: cheap, but linear in the log. A state holds flags, texts and lists of texts. A shorter or
+    rewritten log or a damaged cache means a full read. The unfinished last line is returned, never cached. At the `deadline` (time.monotonic) the progress is
     saved, so the next run continues, and OutOfTime is raised."""
     index = state_dir("transcript_index")
     name = hashlib.sha256(str(Path(transcript_path).absolute()).encode("utf-8", "replace")).hexdigest()[:32]
@@ -585,7 +613,11 @@ def indexed_log(kind: str, transcript_path, fh, end: int, initial, feed, deadlin
         saved = json.loads(path.read_text(encoding="utf-8"))
         kept = saved["state"]
         if (type(saved["size"]) is int and 0 < saved["size"] <= end and set(kept) == set(state)
-                and all(type(kept[k]) is type(state[k]) for k in state)):
+                and all(type(kept[k]) is type(state[k]) for k in state)
+                and all(type(x) is str for v in kept.values() if isinstance(v, list) for x in v)):
+            fh.seek(saved["size"] - 1)
+            if fh.read(1) != b"\n":
+                raise ValueError("the saved offset is not a line end")
             done, digest, state = saved["size"], str(saved["sha256"]), kept
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -692,11 +724,14 @@ def git_ref_sha(common, name, depth=0):
     return text
 
 
+# environment overrides under which the files of a folder are not what git would use
+GIT_OVERRIDES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_NAMESPACE")
+
+
 def current_branch(folder: Path) -> str | None:
     """`git -C folder symbolic-ref --short -q HEAD` from the files; None when there is no repository or HEAD is
     detached."""
-    if any(k in os.environ for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES",
-                                     "GIT_NAMESPACE")) or ".git" in folder.parts:
+    if any(k in os.environ for k in (*GIT_OVERRIDES, "GIT_CEILING_DIRECTORIES")) or ".git" in folder.parts:
         raise GitUnusual
     for root in (folder, *folder.parents):
         if (root / ".git").exists():
@@ -772,10 +807,11 @@ def _current_turn_records(recs: list[dict]) -> list[dict]:
     return recs
 
 
-def current_turn(transcript_path) -> list[dict]:
+def current_turn(transcript_path, deadline=None) -> list[dict]:
+    """Raises OutOfTime when a `deadline` (time.monotonic) is given and reached."""
     try:
         with Path(transcript_path).open("rb") as fh:
-            return _turn_from(fh, _file_end(fh))
+            return _turn_from(fh, _file_end(fh), deadline)
     except (OSError, TypeError, ValueError):
         return []
 

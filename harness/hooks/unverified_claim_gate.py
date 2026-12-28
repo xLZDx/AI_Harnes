@@ -104,13 +104,15 @@ def _codex_turn_evidence(transcript: Path) -> tuple[int, str] | None:
     """Codex variant of turn_evidence, built on the shared adapter."""
     if not transcript.is_file():
         return None
-    turn = _agentio.current_turn(transcript)
+    turn = _agentio.current_turn(transcript, time.monotonic() + TIME_LIMIT_S)
     calls = sum(1 for r in turn if r["kind"] == "tool_use")
     results = [r.get("text", "") for r in turn if r["kind"] == "tool_result"]
     return max(calls, len(results)), norm("\n".join(results))
 
 
-TIME_LIMIT_S = 20.0  # the hook is killed at 30 s, which would pass the answer unchecked and unsaid
+# The hook is killed at 30 s, which would pass the answer unchecked and unsaid. The limit covers reading the log
+# (the check of new lines on Claude, the backward read on Codex), not the rest of the hook.
+TIME_LIMIT_S = 20.0
 
 
 def _new_check() -> dict:
@@ -229,7 +231,7 @@ def main() -> int:
         turn = turn_evidence(Path(transcript), kind) if transcript else None
     except _agentio.OutOfTime:
         note = (f"unverified_claim_gate: the log could not be read within {TIME_LIMIT_S:.0f} s, so this answer was "
-                "NOT checked; the next stop continues")
+                "NOT checked" + ("" if kind == "codex" else "; the next stop continues"))
         log({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "verdict": "check-timeout", "limit_s": TIME_LIMIT_S})
         if kind == "codex":
             sys.stderr.write(note + "\n")

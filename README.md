@@ -23,9 +23,11 @@ Antigravity and Cline builds, still start one process per check. `run_hook.py` i
 older build keep working.
 
 Undo and off switch: run the `restore.ps1` of the install's snapshot folder. It puts `settings.json` back first, then
-the other files, and leaves `run_hook_group.py` in place for sessions that still name it. When hooks refuse the tool
+the other files, and leaves `run_hook_group.py` in place for sessions that still name it. After any undo, close or
+restart the running sessions. The undo overwrites every change made to `settings.json` after the snapshot, so look at the
+snapshot's date first. When hooks refuse the tool
 calls that would run it, type this one command in a PowerShell window of your own (not through a client tool call; no
-hook is involved), then restart the open sessions:
+hook is involved):
 
 ```
 Copy-Item -LiteralPath "<snapshot-folder>\settings.json" -Destination "$HOME\.claude\settings.json" -Force

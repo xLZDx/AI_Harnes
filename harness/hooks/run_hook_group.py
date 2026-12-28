@@ -12,7 +12,9 @@ filters, signal handlers and the recursion limit are put back after each check.
 Result: every check runs even when an earlier one denied. A check that cannot load a module of this folder counts as a
 check that cannot be loaded (see load_failure in run_hook.py). PreToolUse: one JSON deny with all reasons, or exit code 2
 with all reasons on stderr when any check denied that way; otherwise ask > allow > nothing. A check that crashes does
-not deny by itself. A check whose file is missing or cannot be compiled DENIES in PreToolUse, and so does an internal
+not deny by itself, also when it printed a deny before it crashed: the client ignores the JSON of exit code 1 too. The
+other fields of the decisions are merged, the last check winning; no registered check writes `continue` or
+`stopReason`, and only question_policy.py writes `updatedInput`, so these cannot conflict today. A check whose file is missing or cannot be compiled DENIES in PreToolUse, and so does an internal
 error of this runner or bad arguments. When a crashed or unloadable check does not decide the exit code and other output
 is delivered, a systemMessage names it, because the client shows nothing else of a crash at exit code 0.
 
@@ -21,20 +23,33 @@ Time limits: `--budget` is the number of seconds after which a watchdog ends the
 for the budget and 250 s for the fallback below. The limits are wide on purpose: the checks used to run side by side,
 now their times add up. Over 4,670 real Bash calls the sum of the ten checks had a median of 2.2 s, a 99th percentile of
 6.9 s and a maximum of 44.9 s, and machine load multiplies it; a limit near the real sums would refuse ordinary calls.
-An expired budget writes one metrics row (the running check, decision "error", reason "timeout").
+On an expired budget the watchdog tries to write one metrics row (the running check, decision "error", reason
+"timeout"); it waits for that at most TIMEOUT_ROW_WAIT_S, so the row can be missing.
 
 The watchdog is a thread and writes the reasons collected so far. It needs the interpreter lock, which one long C call
 (a runaway regular expression) never releases, so a native fallback fires NATIVE_MARGIN_S later. The fallback CANNOT
 write the reasons, a metrics row or anything else: the process just ends. On Windows it is a timer-queue timer whose callback is
 ExitProcess (exit code 2 for PreToolUse, 1 otherwise). Elsewhere it is faulthandler.dump_traceback_later, which can only
 end with exit code 1: there, such a runaway check is reported as an error and does NOT refuse the call. For that reason
-tools/build.py writes group entries only when it builds on Windows.
+tools/build.py writes group entries only when it builds on Windows. The fallback stays armed until the result is written
+to stdout and stderr. If neither the watchdog thread nor the fallback can be started, only the client limit is left,
+which is a silent allow, so PreToolUse refuses before any check runs.
 
 While checks run, neither fd 1 nor fd 2 is the client's pipe: both point to a temporary file, and the result goes to
 private non-inheritable duplicates. So a child process left behind cannot keep the client waiting. What was written to
 fd 1 or 2 directly (children included) is added to the notes on stderr. A set-up step that no decision needs (that
-file, the watchdog, the fallback) never stops the checks: without a temporary file fd 1 and 2 point to os.devnull, the
+file, one of the two time limits) never stops the checks: without a temporary file fd 1 and 2 point to os.devnull, the
 notes say so, and direct output is lost.
+
+Limits of what this file does:
+- ExitProcess, which the fallback calls, can in theory wait for a lock that another thread holds; then the process stays
+  until the client limit.
+- The checks share one process. A background thread a check started, or a file descriptor it changed, is not undone.
+- The capture file has no size limit; only the report of it is cut to CAPTURE_LIMIT bytes.
+
+After an undo a session can still hold group settings while older files are on disk. With a run_hook.py that has no
+load_failure and refusal a crash is just a crash; with a hook_metrics.py that has no record_many the rows go through
+record().
 
 After the result is delivered one metrics row per check is written, as run_hook.py does.
 """
@@ -79,6 +94,7 @@ class State:
         self.spill = None  # temporary file that fd 1 and 2 point to while checks run
         self.native_deadline = 0.0
         self.native_cancel = None
+        self.watchdog_started = False
         self.notes: list[str] = []  # set-up steps that failed
         self.raw: bytes | None = None  # stdin, once read
         self.data: dict = {}
@@ -253,6 +269,7 @@ def _start_watchdog(state: State, argv: list[str]) -> None:
     state.native_deadline = time.monotonic() + budget + NATIVE_MARGIN_S
     try:
         threading.Thread(target=_watchdog, args=(state, budget), daemon=True).start()
+        state.watchdog_started = True
     except Exception as exc:
         _note(state, "watchdog thread not started", exc)
     _arm_native(state)
@@ -361,8 +378,12 @@ def _run_check(name: str, raw: bytes, client: str) -> Result:
         except BaseException as exc:
             res.crashed, res.code = True, 1
             sys.path.insert(0, str(HERE))  # sys.path is put back below
-            from run_hook import load_failure, refusal  # if this fails too, main() refuses
-            missing = load_failure(exc)
+            try:
+                from run_hook import load_failure, refusal
+            except ImportError:  # an older run_hook.py after an undo: a crash is just a crash
+                missing = ""
+            else:
+                missing = load_failure(exc)
             if missing:
                 res.broken, res.crashed = True, False
                 err.write(_encode(refusal(name, missing, exc) + "\n"))
@@ -530,7 +551,11 @@ def _bookkeeping(results: list[Result], data: dict, event: str, client: str) -> 
             rows.append({"hook": r.name, "event": event, "decision": classify(code, r.out, r.crashed),
                          "reason": "exit" + str(code), "ms": r.ms, "session": str(data.get("session_id") or ""),
                          "client": client, "project": str(data.get("cwd") or ""), "agent": agent})
-        hook_metrics.record_many(rows)
+        if hasattr(hook_metrics, "record_many"):
+            hook_metrics.record_many(rows)
+        else:  # an older hook_metrics.py after an undo
+            for row in rows:
+                hook_metrics.record(**row)
     except Exception:
         pass
 
@@ -541,6 +566,9 @@ def _run(state: State, argv: list[str]) -> int:
     state.event = _event_of(data)
     if state.event != PRE:
         _arm_native(state)  # another exit code
+    if state.event == PRE and not state.watchdog_started and state.native_cancel is None:
+        _say(state, _captured(state) + "run_hook_group: no time limit could be started; call refused\n")
+        return 2
     names, client = _parse(argv)
     state.client = client
     results = []
@@ -557,12 +585,15 @@ def _run(state: State, argv: list[str]) -> int:
     code, out, err = _combine(results, state.event)
     direct = _captured(state)
     with state.lock:
-        state.claimed = True
-        _cancel_native(state)  # it must never cut the delivery or the bookkeeping
+        state.claimed = True  # from here on only this thread writes
     state.done.set()
     _write_fd(state.out_fd, _encode(out))  # a failure here is an internal error: the decision did not arrive
     try:
         _say(state, err + direct)
+    except Exception:
+        pass  # the decision is delivered; nothing after it may change the exit code
+    _cancel_native(state)  # only now: the deadline holds until the result is written, and must not cut the bookkeeping
+    try:
         os.close(state.out_fd)  # the client sees the end of the result before the bookkeeping
         thread = threading.Thread(target=_bookkeeping, args=(results, data, state.event, client), daemon=True)
         thread.start()
