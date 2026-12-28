@@ -206,13 +206,10 @@ def main() -> int:
     command = agentio.shell_command(data)
     if not COMMIT_RE.search(command) or "--dry-run" in command:
         return 0
-    try:
-        sys.path.insert(0, str(Path(__file__).parent))
-        from _commit_detect import is_commit_command
-        if not is_commit_command(command):
-            return 0  # `git commit` only mentioned inside a string or heredoc
-    except ImportError:
-        return 0
+    # no try: a helper that cannot be loaded must refuse this commit-like command, and no other command
+    from _commit_detect import is_commit_command
+    if not is_commit_command(command):
+        return 0  # `git commit` only mentioned inside a string or heredoc
     cwd = data.get("cwd") or os.getcwd()
     if not git(cwd, "rev-parse", "--git-dir").strip():
         return 0
@@ -254,6 +251,9 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except Exception:
+    except Exception as exc:
+        # a helper that cannot be loaded goes on to the runner, which refuses; other errors still let the call pass
+        if isinstance(exc, (ImportError, SyntaxError)) or str(getattr(exc, "filename", "")).endswith("_commit_detect.py"):
+            raise
         sys.stderr.write(traceback.format_exc())
         raise SystemExit(0)

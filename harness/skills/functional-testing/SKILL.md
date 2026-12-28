@@ -14,6 +14,7 @@ Writing or reviewing behavior tests for a changed contract.
 3. Every assertion must fail if the behavior breaks - mutate or revert the code (mentally or for real) to check.
 4. Keep tests isolated: no order dependence, no shared mutable fixtures, deterministic clocks and ids.
 5. Use the real boundary where a mock would hide the defect.
+6. Tests with a database: measure first, copy a ready schema instead of running all migrations, prove that the copy equals the real schema, run independent files at the same time, and never drop or weaken a check for speed (`references/fast-database-tests.md`).
 
 ## Required output
 Coverage map contract -> tests; ranked gaps; for each weak assertion the mutation that survives it.

@@ -1,0 +1,1036 @@
+"""HK-HOOK-GROUP.3: the fast ledger (bulk history reads kept for one command) decides exactly as main did before the sprint.
+
+Plain Python, no pytest: `python -u tests/test_s54_ledger_speed.py [name-filter]`. Independent tests run at the same
+time in their own processes (WEIGHTS, at most 4 slots). Every repository, ledger, hook state,
+PM Bridge log lives under the hv2 temp folder. The baseline tool is `git archive f2ec681` in a temp folder.
+"""
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+_s = importlib.util.spec_from_file_location("hv2", Path(__file__).resolve().parent / "hv2.py")
+h = importlib.util.module_from_spec(_s)
+sys.modules["hv2"] = h
+_s.loader.exec_module(h)
+
+NEW = Path(os.environ.get("S54_LEDGER") or h.TOOLS / "ledger.py")  # S54_LEDGER: a mutated temp copy
+BASELINE = "f2ec681"
+TESTER, REVIEWER = "functional-test-reviewer", "code-reviewer"
+EMPTY = hashlib.sha256(b"").hexdigest()
+T0 = int(time.time()) - 3600
+DATES = {"GIT_AUTHOR_DATE": f"@{T0} +0000", "GIT_COMMITTER_DATE": f"@{T0} +0000"}
+_once, _once_lock = {}, threading.Lock()
+
+
+def once(key, make):
+    with _once_lock:
+        if key not in _once:
+            _once[key] = make()
+        return _once[key]
+
+
+def baseline():
+    def make():
+        dst = h.fresh("s54_base")
+        raw = subprocess.run(["git", "archive", BASELINE, "tools", "harness"], cwd=str(h.SRC), capture_output=True,
+                             check=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
+            tar.extractall(dst)
+        return dst / "tools" / "ledger.py"
+    return once("base", make)
+
+
+def git(repo, *args):
+    r = h.git(repo, *args, env=DATES)
+    assert r.rc == 0, (args, r.all)
+    return r.out.strip()
+
+
+def commit(repo, rel, content, msg, *paras):
+    return h.commit(repo, rel, content, msg, *paras, env=DATES)
+
+
+class Box:
+    """One repository `<parent>/proj` with its own ledger, hook state, PM log and cache location."""
+
+    def __init__(self, name, tool=NEW, own_ledger=True, parent=None):
+        self.parent = parent or h.fresh(name)
+        self.repo = self.parent / "proj"
+        self.tool = tool
+        self.state = self.parent / "state"
+        (self.state / "agents").mkdir(parents=True, exist_ok=True)
+        self.pm = self.parent / "pm.jsonl"
+        self.pm.write_text("", encoding="utf-8")
+        if not self.repo.exists():
+            self.repo.mkdir()
+            git(self.repo, "init", "-q", "-b", "main")
+            for k, v in (("user.name", "t"), ("user.email", "t@t"), ("core.autocrlf", "false")):
+                git(self.repo, "config", k, v)
+            commit(self.repo, "README.md", "hello\n", "init")
+        if own_ledger:
+            self.ledger_file = self.parent / "ledger.json"
+        else:
+            self.ledger_file = self.repo / ".harness" / "ledger.json"
+        self.own_ledger = own_ledger
+
+    def env(self, extra=None):
+        env = {"HARNESS_HOOK_STATE": str(self.state), "HARNESS_PM_BRIDGE_MESSAGES": str(self.pm), **DATES}
+        if self.own_ledger:
+            env["HARNESS_LEDGER"] = str(self.ledger_file)
+        env.update(extra or {})
+        return env
+
+    def run(self, *args, env=None, inp=None, tool=None):
+        return h.run([h.PY, "-I", str(tool or self.tool), *args], self.repo, self.env(env), inp)
+
+    def ok(self, *args, **kw):
+        r = self.run(*args, **kw)
+        assert r.rc == 0, (args, r.rc, r.all)
+        return r
+
+    def data(self):
+        return json.loads(self.ledger_file.read_text(encoding="utf-8"))
+
+    def write(self, data):
+        self.ledger_file.parent.mkdir(parents=True, exist_ok=True)
+        self.ledger_file.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8", newline="\n")
+
+    def task(self, tid):
+        return next(t for s in self.data()["sprints"] for t in s["tasks"] if t["id"] == tid)
+
+    def agents(self, runs):
+        (self.state / "agents" / "active.json").write_text(json.dumps({"agents": runs}), encoding="utf-8")
+
+    def entry(self, head, role=TESTER, start=None, digest=EMPTY, version=5, ok=True):
+        start = time.time() if start is None else start
+        return {"type": role, "start": start, "stop": start + 1, "project": str(self.repo.resolve()), "session": "s",
+                "head_at_stop": head, "product_diff_hash": digest, "snapshot_ok": ok, "snapshot_version": version}
+
+    def pm_rows(self, rid, sha, scope=None, marker="", verdict="APPROVE"):
+        text = (f"HARNESS_REVIEW_SCOPE: {scope}\n" if scope else "Review this HEAD for delivery.\n") + marker + "\n"
+        rows = [{"direction": "outbound", "reviewRequestId": rid, "project": "proj", "text": text},
+                {"direction": "inbound", "reviewRequestId": rid, "project": "proj", "correlated": True,
+                 "replyId": "reply-" + rid[-4:], "text": f"VERDICT: {verdict}\nHEAD: {sha}\n"}]
+        with open(self.pm, "a", encoding="utf-8", newline="\n") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in rows))
+
+    def origin(self):
+        bare = self.parent / "origin.git"
+        git(self.repo, "init", "-q", "--bare", str(bare))
+        git(self.repo, "remote", "add", "origin", "../origin.git")
+        git(self.repo, "push", "-q", "origin", "main")
+        git(self.repo, "fetch", "-q", "origin")
+
+
+def rid(n):
+    return str(uuid.UUID(int=n))
+
+
+def files(box):
+    """Every file under the box except git objects: the common dir, .harness, beside the ledger."""
+    found = []
+    for root, dirs, names in os.walk(box.parent):
+        if Path(root).name == ".git":
+            dirs[:] = [d for d in dirs if d != "objects"]
+        found += [Path(root, n).relative_to(box.parent).as_posix() for n in names]
+    return sorted(found)
+
+
+# ---- 1. same behaviour as main before the sprint ----------------------------------------------------------------
+
+def scenario(box, mode):
+    """Run one delivery life cycle; return [(label, rc, stdout, stderr, stored state, files)]. mode: base|bulk|off."""
+    repo, seen = box.repo, []
+    base = time.time()
+    box.origin()
+    git(repo, "checkout", "-q", "-b", "feat")
+
+    def step(label, *args, inp=None):
+        r = box.run(*args, inp=inp, env={"HARNESS_LEDGER_BULK": "off"} if mode == "off" else None)
+        state = None
+        if box.ledger_file.exists():
+            state = box.data()
+            for e in state.get("events", []):
+                e.pop("at", None)
+            for s in state["sprints"]:
+                s.pop("opened", None)
+                s.pop("closed", None)
+                for part in [s.get("regression")] + [t.get(k) for t in s["tasks"] for k in ("verify", "review")]:
+                    if part:
+                        for k in ("at", "run_start", "run_stop", "run_starts", "oldest_run_start"):
+                            part.pop(k, None)
+                for t in s["tasks"]:
+                    for rec in (t.get("commit_reviews") or {}).values():
+                        rec.pop("at", None)
+            (state.get("approval") or {}).pop("at", None)
+        seen.append((label, r.rc, r.out.replace(str(box.parent), "<P>"), r.err.replace(str(box.parent), "<P>"),
+                     json.dumps(state, sort_keys=True).replace(str(box.parent).replace("\\", "\\\\"), "<P>"),
+                     files(box)))
+        return r
+
+    def runs(head, role, start):
+        box.agents([box.entry(head, role, start)])
+
+    step("sprint-add", "sprint-add", "--id", "S1", "--title", "One", "--branch", "feat")
+    step("task-add1", "task-add", "--title", "one")
+    step("task-add2", "task-add", "--title", "two")
+    c1 = commit(repo, "a.py", "a = 1\n", "one", "Task: S1-T1")
+    step("commit-hook", "commit-hook")
+    c2 = commit(repo, "b.py", "b = 1\n", "two")
+    step("link-commit", "link-commit", "S1-T2", "--head", c2)
+    step("link-bad", "link-commit", "S1-T2", "--head", "deadbeef")
+    step("status", "status")
+    step("verify-refused", "verify", "S1-T2", "--result", "pass", "--evidence", "e", "--by", TESTER)
+    step("verify-notrun", "verify", "S1-T2", "--result", "NOT_RUN", "--evidence", "e")
+    step("verify-fail", "verify", "S1-T2", "--result", "fail", "--evidence", "e")
+    runs(c1, TESTER, base + 1)
+    step("verify-pass1", "verify", "S1-T1", "--result", "pass", "--evidence", "e", "--by", TESTER)
+    runs(c2, TESTER, base + 1)
+    step("verify-pass2", "verify", "S1-T2", "--result", "pass", "--evidence", "e", "--by", TESTER)
+    for tid, c in (("S1-T1", c1), ("S1-T2", c2)):
+        runs(c, REVIEWER, base + 1)
+        step("review-" + tid, "review", tid, "--result", "accepted", "--by", REVIEWER)
+    runs(c2, TESTER, base + 5)
+    step("regression-refused", "sprint-regression", "S1", "--by", TESTER, "--evidence", "e")
+    step("regression", "sprint-regression", "S1", "--by", TESTER, "--covered-tasks", "S1-T1,S1-T2", "--evidence", "e")
+    step("approve-no-receipts", "approve", "--sprint", "S1", "--target", "main", "--request-id", rid(3))
+    box.pm_rows(rid(1), c1, "COMMIT S1-T1")
+    box.pm_rows(rid(2), c2, "COMMIT S1-T2")
+    step("review-commit1", "review-commit", "S1-T1", "--head", c1, "--request-id", rid(1))
+    step("review-commit2", "review-commit", "S1-T2", "--head", c2, "--request-id", rid(2))
+    scope = step("delivery-scope", "delivery-scope", "--target", "main")
+    box.pm_rows(rid(3), c2, "SPRINT S1", scope.out.strip())
+    step("approve", "approve", "--sprint", "S1", "--target", "main", "--request-id", rid(3))
+    push = lambda sha: f"refs/heads/feat {sha} refs/heads/feat {'0' * 40}\n"
+    where = ("check-approval", "--remote", "origin", "--url", "../origin.git")
+    step("check-ok", *where, inp=push(c2))
+    c3 = commit(repo, "c.py", "c = 1\n", "three")
+    step("check-refused", *where, inp=push(c3))
+    step("approve-stray", "approve", "--sprint", "S1", "--target", "main", "--request-id", rid(3))
+    step("link-third", "link-commit", "S1-T1", "--head", c3)
+    step("close-refused", "sprint-close", "S1")
+    step("close-forced", "sprint-close", "S1", "--force")
+    step("status-end", "status")
+    return seen, (c1, c2, c3)
+
+
+def test_every_command_matches_the_baseline_and_writes_no_new_file():
+    modes = ["base", "bulk", "off"]
+    boxes = {m: Box("s54_eq_" + m, tool=baseline() if m == "base" else NEW, own_ledger=False) for m in modes}
+    with ThreadPoolExecutor(3) as pool:
+        got = dict(zip(modes, pool.map(lambda m: scenario(boxes[m], m), modes)))
+    commits = {m: got[m][1] for m in modes}
+    assert len(set(commits.values())) == 1, commits
+    rows = {m: got[m][0] for m in modes}
+
+    # absolute expectations (from the contract), checked on the baseline and on every new run
+    zero = ["sprint-add", "task-add1", "task-add2", "commit-hook", "link-commit", "status", "verify-notrun",
+            "verify-fail", "verify-pass1", "verify-pass2", "review-S1-T1", "review-S1-T2", "regression",
+            "review-commit1", "review-commit2", "delivery-scope", "approve", "check-ok", "link-third", "close-forced",
+            "status-end"]
+    refusals = {"link-bad": "invalid commit", "verify-refused": "no confirmed finished",
+                "regression-refused": "--covered-tasks", "approve-no-receipts": "missing commit review receipt",
+                "check-refused": "push blocked", "approve-stray": "recorded by no task", "close-refused": "not done"}
+    for m in modes:
+        for label, rc, out, err, state, _ in rows[m]:
+            if label in zero:
+                assert rc == 0, (m, label, out, err)
+            else:
+                assert rc != 0 and refusals[label] in out + err, (m, label, rc, out, err)
+    final = json.loads(rows["bulk"][-1][4])
+    assert [t["state"] for t in final["sprints"][0]["tasks"]] == ["implemented", "done"], final["sprints"][0]["tasks"]
+    assert final["sprints"][0]["state"] == "closed" and final["approval"]["head"] == commits["bulk"][1]
+
+    for m in modes[1:]:
+        for want, have in zip(rows["base"], rows[m]):
+            assert want[:5] == have[:5], f"{m} differs from {BASELINE} at {want[0]}:\nbase {want[1:5]}\nnew  {have[1:5]}"
+            assert want[5] == have[5], (m, want[0], "files differ", sorted(set(have[5]) ^ set(want[5])))
+        assert len(rows[m]) == len(rows["base"])
+
+
+# ---- 3. answers live for one command -----------------------------------------------------------------------------
+
+def _linear(name, **kw):
+    b = Box(name, **kw)
+    b.ok("sprint-add", "--id", "S1", "--title", "t")
+    b.ok("task-add", "--title", "t")
+    c = commit(b.repo, "a.py", "a = 1\n", "one")
+    return b, c
+
+
+def _link(b, sha, tool=None):
+    return b.run("link-commit", "S1-T1", "--head", sha, tool=tool)
+
+
+def fake_git():
+    """A git.exe that logs every call, fails a chosen subcommand, and otherwise forwards to the real git."""
+    def make():
+        d = h.fresh("s54_fakegit")
+        (d / "git.cs").write_text(r'''
+using System; using System.Diagnostics; using System.IO;
+class P { static int Main(string[] args) {
+  File.AppendAllText(Environment.GetEnvironmentVariable("FAKE_GIT_LOG"), string.Join(" ", args) + "\n");
+  var fail = Environment.GetEnvironmentVariable("FAKE_GIT_FAIL");
+  if (!string.IsNullOrEmpty(fail) && Array.IndexOf(args, fail) >= 0) return 128;
+  var line = Environment.CommandLine;
+  int i = line.StartsWith("\"") ? line.IndexOf('"', 1) + 1 : (line.IndexOf(' ') < 0 ? line.Length : line.IndexOf(' '));
+  var s = new ProcessStartInfo(Environment.GetEnvironmentVariable("REAL_GIT"), line.Substring(i).TrimStart());
+  s.UseShellExecute = false;
+  var mode = Environment.GetEnvironmentVariable("FAKE_GIT_MANGLE");
+  bool bulk = Array.IndexOf(args, "--stdin") >= 0 || Array.IndexOf(args, "--batch-check") >= 0;
+  if (mode != null && mode.Contains("@")) {  // "cut@subcommand": only that bulk call
+    var at = mode.Split('@'); mode = at[0]; bulk = bulk && Array.IndexOf(args, at[1]) >= 0; }
+  if (string.IsNullOrEmpty(mode) || !bulk) { var q = Process.Start(s); q.WaitForExit(); return q.ExitCode; }
+  s.RedirectStandardOutput = true;
+  var p = Process.Start(s); var ms = new MemoryStream(); p.StandardOutput.BaseStream.CopyTo(ms); p.WaitForExit();
+  var latin = System.Text.Encoding.GetEncoding(28591); var t = latin.GetString(ms.ToArray()); var o = t;
+  if (mode == "empty") o = "";
+  else if (mode == "half") o = t.Substring(0, t.Length / 2);
+  else if (mode == "nofirst") o = t.Substring(t.IndexOf('\n') + 1);
+  else if (mode == "garbage") o = t + "garbage\n";
+  else if (mode == "lastitem") o = Cut(t, 1);       // truncations at a clean boundary: what is left is well formed
+  else if (mode == "lasttwo") o = Cut(Cut(t, 1), 1);
+  else if (mode == "lastsection") {
+    var m = System.Text.RegularExpressions.Regex.Matches(t, "\u0001|(?<![^\\0\\n])[0-9a-f]{40} [0-9a-f]{40}\\n");
+    if (m.Count > 0) o = t.Substring(0, m[m.Count - 1].Index); }
+  if (o != t) File.AppendAllText(Environment.GetEnvironmentVariable("FAKE_GIT_LOG"), "MANGLED " + string.Join(" ", args) + "\n");
+  var b = latin.GetBytes(o); var so = Console.OpenStandardOutput(); so.Write(b, 0, b.Length); so.Flush();
+  return p.ExitCode; }
+  static string Cut(string t, int n) {  // drop the last path (raw -z) or the last line
+    if (t.Contains("\0")) {
+      var m = System.Text.RegularExpressions.Regex.Matches(t, "(?<![^\\0\\n]):[0-7]{6} ");
+      return m.Count > 0 ? t.Substring(0, m[m.Count - 1].Index) : t; }
+    return t.EndsWith("\n") && t.Length > 1 ? t.Substring(0, t.LastIndexOf('\n', t.Length - 2) + 1) : t; } }
+''', encoding="utf-8")
+        csc = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+        subprocess.run([str(csc), "/nologo", f"/out:{d / 'git.exe'}", str(d / "git.cs")], check=True,
+                       capture_output=True)
+        return d
+    return once("fakegit", make)
+
+
+def fake_env(log, fail="", mangle=""):
+    return {"PATH": str(fake_git()) + os.pathsep + os.environ["PATH"], "REAL_GIT": shutil.which("git"),
+            "FAKE_GIT_LOG": str(log), "FAKE_GIT_FAIL": fail,
+            "FAKE_GIT_MANGLE": mangle}
+
+
+HOLDER = """
+import importlib.util, json, sys, time
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('holder_ledger', sys.argv[1]); m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+with m.locked() as d:
+    Path(sys.argv[2], 'held').write_text('x')
+    while not Path(sys.argv[2], 'release').exists():
+        time.sleep(0.05)
+    change = Path(sys.argv[2], 'change.json')
+    if change.exists():
+        d.clear(); d.update(json.loads(change.read_text()))
+"""
+
+
+def in_the_gap(box, args, during, ledger_change=None):
+    """Start `args` while a second process holds the ledger lock, wait until the read-ahead is over, run `during()`,
+    optionally let the holder write another ledger, release. Returns the finished command."""
+    sync = h.fresh("s54_gap")
+    env = h.base_env(box.env())
+    holder = subprocess.Popen([h.PY, "-c", HOLDER, str(NEW), str(sync)], cwd=str(box.repo), env=env)
+    proc = None
+    try:
+        end = time.time() + 20
+        while not (sync / "held").exists():
+            assert time.time() < end and holder.poll() is None, "the holder never got the lock"
+            time.sleep(0.05)
+        log = sync / "git.log"
+        log.write_text("")
+        proc = subprocess.Popen([h.PY, "-I", str(NEW), *args], cwd=str(box.repo), env=h.base_env(box.env(fake_env(log))),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        size, since, end = -1, time.time(), time.time() + 25
+        # the read-ahead must have started, then stay quiet: a slow gap between two git starts is not the lock
+        while not ("--batch-check" in log.read_text() and time.time() - since > 2.0):
+            assert proc.poll() is None, "the command did not wait for the lock"
+            assert time.time() < end, "no read-ahead happened before the lock"
+            if log.stat().st_size != size:
+                size, since = log.stat().st_size, time.time()
+            time.sleep(0.1)
+        assert "--batch-check" in log.read_text(), "no read-ahead happened before the lock"
+        during()
+        if ledger_change is not None:
+            (sync / "change.json").write_text(json.dumps(ledger_change))
+        (sync / "release").write_text("x")
+        out, err = proc.communicate(timeout=60)
+        return proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+    finally:
+        (sync / "release").write_text("x")
+        holder.wait(timeout=30)
+        if proc and proc.poll() is None:
+            proc.kill()
+
+
+def _verified(name):
+    b, c1 = _linear(name)
+    assert _link(b, c1).rc == 0
+    b.agents([b.entry(c1)])
+    b.ok("verify", "S1-T1", "--result", "pass", "--evidence", "e", "--by", TESTER)
+    return b, c1
+
+
+def test_a_commit_that_appears_between_read_ahead_and_lock_is_seen():
+    b, c1 = _verified("s54_appears")
+    twin = b.parent / "twin"
+    git(b.repo, "clone", "-q", str(b.repo), str(twin))
+    git(twin, "config", "user.name", "t")
+    git(twin, "config", "user.email", "t@t")
+    future = commit(twin, "N.md", "docs\n", "docs, exists only in the twin")
+    data = b.data()
+    data["sprints"][0]["tasks"][0]["commits"] = [c1, future]
+    b.write(data)
+
+    def appear():
+        git(b.repo, "fetch", "-q", str(twin), "main")
+        git(b.repo, "merge", "-q", "--ff-only", "FETCH_HEAD")
+    rc, out, err = in_the_gap(b, ["review", "S1-T1", "--result", "changes"], appear)
+    assert rc == 0 and b.task("S1-T1")["state"] == "verified", (rc, out, err, "the docs commit was taken for code")
+
+
+def test_a_branch_that_moves_between_read_ahead_and_lock_is_seen():
+    b, c1 = _linear("s54_moves")
+    c2 = commit(b.repo, "b.py", "b = 1\n", "two")
+    rc, out, err = in_the_gap(b, ["link-commit", "S1-T1", "--head", c2],
+                              lambda: git(b.repo, "reset", "-q", "--hard", c1))
+    assert rc != 0 and "not an ancestor of HEAD" in err, (rc, out, err)
+    assert b.task("S1-T1")["commits"] == []
+    rc, out, err = in_the_gap(b, ["link-commit", "S1-T1", "--head", c2],
+                              lambda: git(b.repo, "merge", "-q", "--ff-only", c2))
+    assert rc == 0 and b.task("S1-T1")["commits"] == [c2], (rc, out, err)
+
+
+def test_a_ledger_record_written_between_read_ahead_and_lock_is_seen():
+    b, c1 = _linear("s54_record")
+    assert _link(b, c1).rc == 0
+    c2 = commit(b.repo, "b.py", "b = 1\n", "two")
+    b.agents([b.entry(c1)])
+    other = b.data()
+    other["sprints"][0]["tasks"][0]["commits"] = [c1, c2]
+    other["sprints"][0]["title"] = "written by the other process"
+    rc, out, err = in_the_gap(b, ["verify", "S1-T1", "--result", "pass", "--evidence", "e", "--by", TESTER],
+                              lambda: None, ledger_change=other)
+    assert rc != 0 and c2[:12] in err, (rc, out, err, "the verify was decided on the ledger read before the lock")
+    assert b.data()["sprints"][0]["title"] == "written by the other process"
+    assert b.task("S1-T1")["verify"] is None and b.task("S1-T1")["commits"] == [c1, c2]
+
+
+def _altered(b, c1, c2):
+    """A side commit that only altered history (replace ref, graft) makes an ancestor of HEAD."""
+    side = git(b.repo, "commit-tree", "-p", c1 + "^", "-m", "side", c2 + "^{tree}")
+    git(b.repo, "branch", "side", side)
+    fake = git(b.repo, "commit-tree", "-p", c1, "-p", side, "-m", "replacement", c2 + "^{tree}")
+    graft = b.repo / ".git" / "info" / "grafts"
+
+    def add_graft():
+        graft.parent.mkdir(exist_ok=True)
+        graft.write_text(f"{c2} {c1} {side}\n", encoding="ascii", newline="\n")
+    return side, {"replace": (lambda: git(b.repo, "replace", c2, fake), lambda: git(b.repo, "replace", "-d", c2)),
+                  "graft": (add_graft, lambda: graft.unlink())}
+
+
+def test_replace_refs_and_grafts_present_or_appearing_in_the_gap_give_gits_answer():
+    for kind in ("replace", "graft"):
+        b, c1 = _linear("s54_alt_" + kind)
+        c2 = commit(b.repo, "b.py", "b = 1\n", "two")
+        side, how = _altered(b, c1, c2)
+        on, off = how[kind]
+        args = ["link-commit", "S1-T1", "--head", side]
+        data = b.data()
+        data["sprints"][0]["tasks"][0]["commits"] = [c2]  # so the read-ahead holds c2's real parents
+        b.write(data)
+        assert "not an ancestor" in b.run(*args).err
+        rc, out, err = in_the_gap(b, args, on)
+        assert h.git(b.repo, "merge-base", "--is-ancestor", side, "HEAD").rc == 0
+        assert rc == 0, (kind, "appeared between read-ahead and lock", rc, err)
+        data = b.data()
+        data["sprints"][0]["tasks"][0]["commits"] = []
+        b.write(data)
+        r = b.run(*args)
+        assert r.rc == 0, (kind, "present from the start", r.all)
+        off()
+        b.write(data)
+        assert "not an ancestor" in b.run(*args).err, kind
+
+
+def test_shallow_repository_present_or_appearing_in_the_gap_answers_like_main():
+    b, c1 = _linear("s54_shallow")
+    c2 = commit(b.repo, "b.py", "b = 1\n", "two")
+    args = ["link-commit", "S1-T1", "--head", c1]
+    mark = b.repo / ".git" / "shallow"
+    saved = b.ledger_file.read_bytes()
+
+    def cut():
+        mark.write_text(c2 + "\n", encoding="ascii", newline="\n")
+    cut()
+    want = b.run(*args, tool=baseline())
+    b.ledger_file.write_bytes(saved)
+    have = b.run(*args)
+    assert (have.rc, have.err) == (want.rc, want.err), ("present", want.all, have.all)
+    assert want.rc != 0, "the shallow cut changes nothing, this case cannot fail"
+    mark.unlink()
+    b.ledger_file.write_bytes(saved)
+    rc, out, err = in_the_gap(b, args, cut)
+    assert (rc, err.replace("\r\n", "\n")) == (want.rc, want.err), ("appeared in the gap", rc, err, want.all)
+
+
+# ---- 3b. cut or changed bulk output of git ----------------------------------------------------------------------
+
+def _producer_digest(box):
+    probe = ("import importlib.util,os,sys;s=importlib.util.spec_from_file_location('av',sys.argv[1]);"
+             "m=importlib.util.module_from_spec(s);sys.path.insert(0,os.path.dirname(sys.argv[1]));"
+             "s.loader.exec_module(m);print(m._product_diff_snapshot(os.getcwd())[1])")
+    r = h.run([h.PY, "-c", probe, str(h.SRC / "harness" / "hooks" / "agent_visibility.py")], box.repo, box.env())
+    digest = r.out.strip()
+    assert r.rc == 0 and re.fullmatch(r"[0-9a-f]{64}", digest) and digest != EMPTY, r.all
+    return digest
+
+
+def _write(box, rel, text):
+    f = box.repo / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(text, encoding="utf-8", newline="\n")
+
+
+def _case_stale():
+    # a: a later commit with a doc and a code file makes the recorded verify stale
+    b, c1 = _verified("s54_bad_names")
+    _write(b, "N.md", "n\n")
+    _write(b, "z.py", "z = 1\n")
+    git(b.repo, "add", "-A")
+    git(b.repo, "commit", "-q", "-m", "doc and code")
+    return (b, ["link-commit", "S1-T1", "--head", git(b.repo, "rev-parse", "HEAD")],
+                             lambda b, r: b.task("S1-T1")["state"] != "implemented")
+
+
+def _case_untested():
+    # b: the run tested only a.py, the commit also carries z.py
+    b, _ = _linear("s54_bad_digest")
+    _write(b, "p.py", "p = 1\n")
+    before = git(b.repo, "rev-parse", "HEAD")
+    digest = _producer_digest(b)
+    _write(b, "z.py", "z = 1\n")
+    git(b.repo, "add", "-A")
+    git(b.repo, "commit", "-q", "-m", "p and z")
+    c = git(b.repo, "rev-parse", "HEAD")
+    assert _link(b, c).rc == 0
+    b.agents([b.entry(before, digest=digest)])
+    return (b, ["verify", "S1-T1", "--result", "pass", "--evidence", "e", "--by", TESTER],
+                              lambda b, r: r.rc == 0)
+
+
+def _case_stray():
+    # c: an outgoing commit with a doc and a code file that no task records
+    b = Box("s54_bad_stray")
+    b.origin()
+    git(b.repo, "checkout", "-q", "-b", "feat")
+    b.ok("sprint-add", "--id", "S1", "--title", "t", "--branch", "feat")
+    b.ok("task-add", "--title", "t")
+    commit(b.repo, "a.py", "a = 1\n", "one", "Task: S1-T1")
+    b.ok("commit-hook")
+    _write(b, "N.md", "n\n")
+    _write(b, "z.py", "z = 1\n")
+    git(b.repo, "add", "-A")
+    git(b.repo, "commit", "-q", "-m", "stray")
+    return (b, ["approve", "--sprint", "S1", "--target", "main", "--request-id", rid(1)],
+                           lambda b, r: "recorded by no task" not in r.err)
+
+
+
+def _cut_case(name, case):
+    b, args, passed = case
+    wrong, mangled = [], 0
+    saved = b.ledger_file.read_bytes()
+    log = b.parent / "git.log"
+    log.write_text("")
+    r = b.run(*args, env={**fake_env(log), "HARNESS_LEDGER_BULK": "off"})
+    assert not passed(b, r), (name, "single calls do not refuse, the case is empty", r.all)
+    assert not [l for l in log.read_text().splitlines() if "--stdin" in l or "--batch-check" in l], "off used bulk"
+    for mode in ("", "empty", "half", "nofirst", "garbage", "lastitem", "half@diff-tree", "lastitem@diff-tree",
+                 "lastitem@rev-list", "half@cat-file",
+                 "lastsection", "lasttwo", "lastsection@diff-tree", "lasttwo@diff-tree"):
+        b.ledger_file.write_bytes(saved)
+        log.write_text("")
+        r = b.run(*args, env=fake_env(log, mangle=mode))
+        text = log.read_text()
+        if mode:
+            mangled += "MANGLED" in text
+        else:
+            assert "--stdin" in text or "--batch-check" in text, (name, "no bulk call at all")
+        if passed(b, r) or "Traceback" in r.err:
+            wrong.append((name, mode or "unchanged", r.rc, r.err.strip()[-120:]))
+    assert mangled >= 8, (name, "the output was hardly ever changed", mangled)
+    assert not wrong, ("passed although single calls refuse", wrong)
+
+
+def test_cut_bulk_output_never_keeps_a_stale_verify():
+    _cut_case("stale verify", _case_stale())
+
+
+def test_cut_bulk_output_never_passes_an_untested_file():
+    _cut_case("untested file", _case_untested())
+
+
+def test_cut_bulk_output_never_hides_a_stray_code_commit():
+    _cut_case("stray code", _case_stray())
+
+
+def _damage(out, kind):
+    """The same kinds as the fake git, applied to captured bytes."""
+    def cut(t):
+        if b"\0" in t:
+            at = [m.start() for m in re.finditer(rb"(?<![^\0\n]):[0-7]{6} ", t)]
+            return t[:at[-1]] if at else t
+        return t[:t.rfind(b"\n", 0, len(t) - 1) + 1] if t.endswith(b"\n") and len(t) > 1 else t
+    if kind == "lastsection":
+        at = [m.start() for m in re.finditer(rb"\x01|(?<![^\0\n])[0-9a-f]{40} [0-9a-f]{40}\n", out)]
+        return out[:at[-1]] if at else out
+    return {"empty": lambda: b"", "half": lambda: out[:len(out) // 2], "nofirst": lambda: out[out.find(b"\n") + 1:],
+            "garbage": lambda: out + b"garbage\n", "lastitem": lambda: cut(out), "lasttwo": lambda: cut(cut(out))}[kind]()
+
+
+def test_every_damage_of_list_and_raw_output_yields_no_answer_or_the_true_one():
+    b = Box("s54_parsers")
+    shas = []
+    for n in (1, 2, 3):
+        for rel in (f"N{n}.md", f"z{n}.py"):
+            _write(b, rel, f"{n}\n")
+        git(b.repo, "add", "-A")
+        git(b.repo, "commit", "-q", "-m", f"c{n}")
+        shas.append(git(b.repo, "rev-parse", "HEAD"))
+    root = git(b.repo, "rev-parse", shas[0] + "^")
+    pairs = list(zip([root] + shas, shas))
+    mod = load_module(NEW, "s54_parse")
+    real = mod._git_bytes
+    with inside(b):
+        for command in ("file_lists", "tree_diffs"):
+            captured = []
+
+            def read(kind):
+                def fake(args, stdin=None):
+                    out = real(args, stdin)
+                    if "diff-tree" not in args or out is None:
+                        return out
+                    captured.append(out)
+                    return out if kind is None else _damage(out, kind)
+                mod._git_bytes = fake
+                mod._reset_memo()
+                try:
+                    getattr(mod._repo(), command)(shas if command == "file_lists" else pairs)
+                    return dict(mod._repo().answers)
+                finally:
+                    mod._git_bytes = real
+
+            true = read(None)
+            assert len(true) == 3, (command, "the undamaged output was not accepted", true)
+            whole = captured[-1]
+            for kind in ("empty", "half", "nofirst", "garbage", "lastitem", "lastsection", "lasttwo"):
+                assert _damage(whole, kind) != whole, (command, kind, "nothing was damaged")
+                got = read(kind)
+                wrong = {k: v for k, v in got.items() if true.get(k) != v}
+                assert not wrong, (command, kind, "a partial answer was accepted", wrong)
+        mod._reset_memo()
+
+
+# ---- 3c. unusual paths and configuration ------------------------------------------------------------------------
+
+def load_module(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@contextlib.contextmanager
+def inside(box):
+    old_cwd, old_env = os.getcwd(), dict(os.environ)
+    try:
+        os.environ["HARNESS_LEDGER"] = str(box.ledger_file)
+        os.environ.pop("HARNESS_LEDGER_BULK", None)
+        os.chdir(box.repo)
+        yield
+    finally:
+        os.chdir(old_cwd)
+        os.environ.clear()
+        os.environ.update(old_env)
+
+
+def test_unusual_paths_and_config_give_the_same_file_answers_as_main():
+    b = Box("s54_paths")
+    repo = b.repo
+    git(repo, "config", "core.protectNTFS", "false")
+    blob = git(repo, "rev-parse", "HEAD:README.md")
+    root = git(repo, "rev-parse", "HEAD")
+    empty_tree = h.git(repo, "mktree", inp="").out.strip()
+
+    def snap(msg, add=(), remove=(), parents=None):
+        for mode, oid, path in add:
+            git(repo, "update-index", "--add", "--cacheinfo", f"{mode},{oid},{path}")
+        for path in remove:
+            git(repo, "update-index", "--force-remove", path)
+        parents = [git(repo, "rev-parse", "HEAD")] if parents is None else parents
+        sha = git(repo, "commit-tree", *[x for p in parents for x in ("-p", p)], "-m", msg, git(repo, "write-tree"))
+        git(repo, "update-ref", "refs/heads/main", sha)
+        return sha
+
+    f = lambda path, oid=blob: ("100644", oid, path)
+    other = git(repo, "hash-object", "-w", "--stdin-paths") if False else h.git(repo, "hash-object", "-w", "--stdin",
+                                                                                inp="x = 2\n").out.strip()
+    c = {
+        "cyrillic-doc": snap("1", [f("docs/описание.md")]),
+        "cyrillic-code": snap("2", [f("модуль.py")]),
+        "quote-space": snap("3", [f('a "b" c.py'), f("with space.md")]),
+        "newline": snap("4", [f("line\nbreak.py")]),
+        "newline-doc": snap("5", [f("line\nbreak.md")]),
+        "submodule": snap("6", [("160000", root, "vendor/sub")]),
+        "submodule-move": snap("7", [("160000", git(repo, "rev-parse", "HEAD"), "vendor/sub")]),
+        "base-xy": snap("8", [f("x.py"), f("y.py")]),
+        "rename-tests": snap("9", [f("tests/x.py")], ["x.py"]),
+        "rename-docs": snap("10", [f("docs/y.py")], ["y.py"]),
+        "docs-only": snap("11", [f("docs/a.md", other)]),
+        "empty": snap("12"),
+    }
+    main = git(repo, "rev-parse", "HEAD")
+    side = snap("side", [f("side.py")], parents=[c["docs-only"]])
+    git(repo, "update-ref", "refs/heads/main", main)
+    git(repo, "read-tree", main)
+    c["merge"] = snap("merge", [f("side.py")], parents=[main, side])
+    git(repo, "read-tree", "--empty")
+    c["orphan-root"] = snap("orphan", [f("only.md")], parents=[])
+    c["empty-root"] = git(repo, "commit-tree", "-m", "nothing", empty_tree)
+    git(repo, "read-tree", main)
+
+    order = b.parent / "order.txt"
+    order.write_text("*.md\n*.py\n", encoding="utf-8")
+    configs = {"default": [], "orderFile": [("diff.orderFile", str(order))],
+               "ignoreSubmodules": [("diff.ignoreSubmodules", "all")], "quotepath-on": [("core.quotepath", "true")],
+               "quotepath-off": [("core.quotepath", "false")]}
+    new, old = load_module(NEW, "s54_new"), load_module(baseline(), "s54_old")
+    wrong = []
+    with inside(b):
+        for label, settings in configs.items():
+            for k, v in settings:
+                git(repo, "config", k, v)
+            new._reset_memo()
+            new._CLASSIFIED.clear()
+            old._CLASSIFIED.clear()
+            new._prefetch_parent_diffs(list(c.values()))
+            new._repo().file_lists(list(c.values()))
+            assert new._repo().answers, "nothing was read in bulk"
+            for name, sha in c.items():
+                parents = git(repo, "rev-list", "--parents", "-n", "1", sha).split()[1:]
+                want = (old._docs_or_tests_only(sha), old.commit_code_paths(sha),
+                        old._commit_product_diff_hash(parents[0], sha) if parents else "")
+                have = (new._docs_or_tests_only(sha), new.commit_code_paths(sha),
+                        new._commit_product_diff_hash(parents[0], sha) if parents else "")
+                if want != have:
+                    wrong.append((label, name, want, have))
+                if label == "default":
+                    if name in ("cyrillic-doc", "docs-only", "orphan-root"):
+                        assert want[0] is True and want[1] == [], (name, want)
+                    if name in ("cyrillic-code", "quote-space", "newline", "newline-doc", "submodule", "rename-tests", "rename-docs",
+                                "empty-root"):
+                        assert want[0] is False, (name, want)
+            for k, _ in settings:
+                git(repo, "config", "--unset", k)
+        new._reset_memo()
+    assert not wrong, wrong
+
+
+# ---- 4. ancestry equals git merge-base --------------------------------------------------------------------------
+
+def test_is_ancestor_equals_merge_base_on_merges_roots_unreachable_and_new_commits():
+    b = Box("s54_anc")
+    repo, tree = b.repo, None
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+
+    def node(msg, *parents):
+        sha = git(repo, "commit-tree", *[x for p in parents for x in ("-p", p)], "-m", msg, tree)
+        git(repo, "branch", "k-" + msg, sha)
+        return sha
+
+    r1 = git(repo, "rev-parse", "HEAD")
+    a = node("a", r1)
+    b1 = node("b1", a)
+    b2 = node("b2", a)
+    m = node("m", b1, b2)
+    r2 = node("root2")
+    x = node("x", r2)
+    r3 = node("root3")
+    octo = node("octo", m, x, r3)
+    lost = git(repo, "commit-tree", "-p", b1, "-m", "unreachable", tree)
+    nodes = [r1, a, b1, b2, m, r2, x, r3, octo, lost]
+
+    mod = load_module(NEW, "s54_ledger")
+    merge_bases = []
+    real_run = subprocess.run
+
+    def counting(cmd, *args, **kw):
+        if "merge-base" in cmd:
+            merge_bases.append(cmd)
+        return real_run(cmd, *args, **kw)
+
+    def check(ids, first):
+        want = {(p, q): real_run(["git", "merge-base", "--is-ancestor", p, q], cwd=str(repo),
+                                 capture_output=True).returncode == 0 for p in ids for q in ids}
+        assert any(want.values()) and not all(want.values())
+        mod._reset_memo()
+        merge_bases.clear()
+        subprocess.run = counting
+        try:
+            got = {(p, q): mod.is_ancestor(p, q) for p, q in want}
+        finally:
+            subprocess.run = real_run
+        wrong = [(ids.index(p), ids.index(q), want[p, q]) for p, q in want if got[p, q] != want[p, q]]
+        assert not wrong, (first, "(i, j, git says)", wrong)
+        assert not merge_bases, (first, "answered by the git fallback, the graph was not exercised", len(merge_bases))
+
+    with inside(b):
+        check(nodes[:5], "first part of the graph")
+        check(nodes, "whole graph")
+        late = node("late", octo, lost)
+        later_root = node("root4")
+        check(nodes + [late, later_root], "after new commits")
+        mod._reset_memo()
+
+
+# ---- 5. a write starts at most 20 git processes --------------------------------------------------------
+
+def _big_sprint(name):
+    """3 tasks, 30 task commits (code then docs), 200 recorded tester runs with heads all over the history."""
+    b = Box(name)
+    b.ok("sprint-add", "--id", "S1", "--title", "t")
+    shas = []
+    for i in range(30):
+        rel = f"n{i}.md" if i % 3 == 2 else f"c{i}.py"
+        shas.append(commit(b.repo, rel, f"v = {i}\n", f"c{i}"))
+    data = b.data()
+    data["sprints"][0]["tasks"] = [
+        {"id": f"S1-T{k + 1}", "title": "t", "criteria": [], "run": "", "risk": "local", "journey": False,
+         "state": "implemented", "commits": shas[k * 10:k * 10 + 10], "verify": None, "review": None, "routing": None,
+         "tokens": None} for k in range(3)]
+    b.write(data)
+    return b, shas
+
+
+def _count(b, label, *args, store=True):
+    log = b.parent / f"count-{label}.log"
+    log.write_text("")
+    env = fake_env(log)
+    if not store:
+        env["HARNESS_LEDGER_BULK"] = "off"
+    r = b.ok(*args, env=env)
+    calls = log.read_text().splitlines()
+    assert calls, "the fake git was not used"
+    return len(calls), calls, r
+
+
+def test_a_write_starts_at_most_20_git_processes_with_200_recorded_runs():
+    b, shas = _big_sprint("s54_count")
+    now = time.time()
+    runs = [b.entry(shas[i % 29], start=now - 300 + i, digest=hashlib.sha256(str(i).encode()).hexdigest())
+            for i in range(199)]
+    runs.append(b.entry(shas[-1], start=now))
+    verify = ["verify", "S1-T3", "--result", "pass", "--evidence", "e", "--by", TESTER]
+    single = {}
+    for size in (5, 25):  # single calls: a few runs are enough to show that they grow with the registry
+        b.agents(runs[-size:])
+        single[size], _, _ = _count(b, f"off{size}", *verify, store=False)
+    off = single[25]
+    assert off > single[5], ("single calls do not grow with the runs", single)
+    b.agents(runs)
+    n, calls, _ = _count(b, "verify", *verify)
+    print(f"   git starts, 200 runs: bulk {n}; single calls by number of runs {single}")
+    assert off > 20, "single calls are already under the limit, the test cannot see a regression"
+    assert b.task("S1-T3")["verify"]["result"] == "pass"
+    assert n <= 20, (n, calls)
+    n2, calls, _ = _count(b, "link", "link-commit", "S1-T1", "--head", shas[0])
+    print(f"   git starts: link-commit {n2}")
+    assert n2 <= 20, (n2, calls)
+    b.agents([b.entry(shas[-1], role=REVIEWER, start=now)]
+             + [dict(r, type=REVIEWER) for r in runs])
+    n4, calls, _ = _count(b, "review", "review", "S1-T3", "--result", "accepted", "--by", REVIEWER)
+    print(f"   git starts: review {n4}")
+    assert n4 <= 20, (n4, calls)
+    data = b.data()
+    for t in data["sprints"][0]["tasks"]:
+        t["verify"] = {"result": "pass", "task_commit": t["commits"][-1], "run_stop": now - 1000}
+    b.write(data)
+    b.agents([b.entry(shas[-1], start=now + 10)] + runs)
+    n3, calls, _ = _count(b, "regress", "sprint-regression", "S1", "--by", TESTER, "--covered-tasks",
+                          "S1-T1,S1-T2,S1-T3", "--evidence", "e")
+    print(f"   git starts: sprint-regression {n3}")
+    assert n3 <= 20, (n3, calls)
+
+
+def test_link_commit_in_a_history_of_600_commits_starts_at_most_20_git_processes():
+    b = Box("s54_long")
+    parts = []
+    for i in range(600):
+        msg = f"n{i}"
+        parts.append(f"commit refs/heads/main\ncommitter t <t@t> {T0} +0000\ndata {len(msg)}\n{msg}\n"
+                     + (f"from refs/heads/main^0\n" if i == 0 else "")
+                     + f"M 100644 inline f{i % 7}.py\ndata {len(str(i)) + 1}\n{i}\n\n")
+    subprocess.run(["git", "fast-import", "--quiet"], cwd=str(b.repo), input="".join(parts).encode(), check=True,
+                   capture_output=True)
+    git(b.repo, "reset", "-q", "--hard", "main")
+    shas = git(b.repo, "rev-list", "--reverse", "main").split()
+    assert len(shas) == 601
+    b.ok("sprint-add", "--id", "S1", "--title", "t")
+    data = b.data()
+    data["sprints"][0]["base"] = shas[0]
+    b.write(data)
+    b.ok("task-add", "--title", "t")
+    data = b.data()
+    data["sprints"][0]["tasks"][0]["commits"] = shas[100:600:10]
+    b.write(data)
+    n, calls, _ = _count(b, "long", "link-commit", "S1-T1", "--head", shas[-1])
+    print(f"   git starts: link-commit, 600 commits, 50 recorded: {n}")
+    assert b.task("S1-T1")["commits"][-1] == shas[-1] and len(b.task("S1-T1")["commits"]) == 51
+    assert n <= 20, (n, calls)
+
+
+# ---- 6. concurrent writers --------------------------------------------------------------------------------------
+
+def test_two_writers_lose_no_record_in_12_rounds():
+    b = Box("s54_two")
+    clean = set(files(b))  # before the ledger tool has run at all
+    b.ok("sprint-add", "--id", "S1", "--title", "t")
+    b.ok("task-add", "--title", "linked")
+    b.ok("task-add", "--title", "linked too")
+    shas = [commit(b.repo, f"f{i}.py", f"x = {i}\n", f"c{i}") for i in range(24)]
+    for i in range(12):
+        procs = [subprocess.Popen([h.PY, "-I", str(NEW), "link-commit", tid, "--head", shas[2 * i + k]],
+                                  cwd=str(b.repo), env=h.base_env(b.env()), stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                 for k, tid in enumerate(("S1-T1", "S1-T2"))]
+        for p in procs:
+            out, err = p.communicate(timeout=120)
+            assert p.returncode == 0 and b"Traceback" not in err, (i, err.decode("utf-8", "replace"))
+        assert b.task("S1-T1")["commits"] == shas[0:2 * i + 1:2], (i, "a record was lost")
+        assert b.task("S1-T2")["commits"] == shas[1:2 * i + 2:2], (i, "a record was lost")
+    assert len([e for e in b.data()["events"] if e["kind"] == "commit-link"]) == 24
+    new = {f for f in set(files(b)) - clean if not f.startswith("proj/")}
+    new |= {f for f in set(files(b)) - clean if f.startswith(("proj/.harness/", "proj/.git/")) and "/refs/" not in f
+            and "/logs/" not in f and not f.endswith(("/index", "/COMMIT_EDITMSG", "/ORIG_HEAD"))}
+    assert new <= {"ledger.json", "ledger.lock.os"}, ("new files beside the ledger or in the repository", new)
+
+
+# ---- 7. evidence versions ---------------------------------------------------------------------------------------
+
+def test_only_snapshot_version_5_counts():
+    b = Box("s54_versions")
+    b.ok("sprint-add", "--id", "S1", "--title", "t")
+    b.ok("task-add", "--title", "t")
+    before = commit(b.repo, "base.py", "z = 0\n", "before")
+    _write(b, "a.py", "a = 1\n")
+    dirty = _producer_digest(b)  # what a hook records for this uncommitted change
+    c1 = commit(b.repo, "a.py", "a = 1\n", "work")
+    docs = commit(b.repo, "N.md", "n\n", "docs")
+    tests = commit(b.repo, "tests/test_a.py", "assert True\n", "tests")
+    for sha in (c1, docs, tests):  # followers count when the task records them
+        assert _link(b, sha).rc == 0
+    saved = b.ledger_file.read_bytes()
+    now = time.time()
+    cases = [("v4 clean on the tested commit", dict(head=c1, version=4), False),
+             ("v4 clean on a docs-only follower", dict(head=docs, version=4), False),
+             ("v4 clean on a tests-only follower", dict(head=tests, version=4), False),
+             ("v5 clean on a docs-only follower", dict(head=docs), True),
+             ("v5 clean on a tests-only follower", dict(head=tests), True),
+             ("v4 with a product digest before the commit", dict(head=before, version=4, digest=dirty), False),
+             ("v4 with a product digest on the commit", dict(head=c1, version=4, digest=dirty), False),
+             ("v4 clean with a head before the commit", dict(head=before, version=4), False),
+             ("v5 clean", dict(head=c1), True),
+             ("v5 bound diff", dict(head=before, digest=dirty), True),
+             ("v5 wrong diff", dict(head=before, digest="1" * 64), False),
+             ("v3", dict(head=c1, version=3), False),
+             ("snapshot_ok false", dict(head=c1, ok=False), False),
+             ("snapshot_ok false v4", dict(head=c1, version=4, ok=False), False)]
+    wrong = []
+    for name, spec, accepted in cases:
+        b.ledger_file.write_bytes(saved)
+        b.agents([b.entry(spec.pop("head"), start=now, **spec)])
+        r = b.run("verify", "S1-T1", "--result", "pass", "--evidence", "e", "--by", TESTER)
+        state = b.task("S1-T1")["state"]
+        good = (r.rc == 0 and state == "verified") if accepted else \
+            (r.rc != 0 and state == "implemented" and "no confirmed finished" in r.err)
+        if not good:
+            wrong.append((name, r.rc, state, r.err.strip()[-200:]))
+    assert not wrong, wrong
+
+
+# slots a test occupies: the processes it keeps busy at once (default 1); the longest come first
+WEIGHTS = {"test_every_command_matches_the_baseline_and_writes_no_new_file": 3,
+           "test_two_writers_lose_no_record_in_12_rounds": 2}
+SLOTS = 4
+
+
+def one(name):
+    t = time.time()
+    try:
+        globals()[name]()
+        print(f"PASS {name} ({time.time() - t:.0f}s)")
+        return 0
+    except BaseException:
+        print(f"FAIL {name} ({time.time() - t:.0f}s)")
+        h.traceback.print_exc(limit=4, file=sys.stdout)
+        return 1
+
+
+def run_parallel(names):
+    started, free, fails, done = time.time(), [SLOTS], [], threading.Condition()
+
+    def child(name, weight):
+        r = subprocess.run([h.PY, "-u", __file__, "--one", name], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        with done:
+            print(r.stdout + r.stderr, end="", flush=True)
+            if r.returncode != 0 or f"PASS {name} " not in r.stdout:
+                fails.append(name)
+            free[0] += weight
+            done.notify_all()
+
+    first = ["test_cut_bulk", "test_a_write", "test_every_command", "test_unusual", "test_is_ancestor"]
+    queue = sorted(names, key=lambda n: next((i for i, p in enumerate(first) if n.startswith(p)), len(first)))
+    threads = []
+    with done:
+        while queue:
+            name = next((n for n in queue if WEIGHTS.get(n, 1) <= free[0]), None)
+            if name is None:
+                done.wait()
+                continue
+            queue.remove(name)
+            free[0] -= WEIGHTS.get(name, 1)
+            threads.append(threading.Thread(target=child, args=(name, WEIGHTS.get(name, 1))))
+            threads[-1].start()
+    for t in threads:
+        t.join()
+    print(f"{'FAILED' if fails else 'OK'}: {len(fails)} failing of {len(names)} in {time.time() - started:.0f}s {fails or ''}")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--one"]:
+        sys.exit(one(sys.argv[2]))
+    only = sys.argv[1:]
+    sys.exit(run_parallel([k for k in list(globals())
+                           if k.startswith("test_") and (not only or any(o in k for o in only))]))

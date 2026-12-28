@@ -1635,6 +1635,35 @@ The reviewer checked the environment rule, the link check and the process select
 Decision: no sixth internal review round for this delta. The reviewers are chosen once per sprint; five rounds ran, and this change is three narrow corrections in one function pair that GPT-PM reviews as a commit and the tester covers by name.
 Tests (functional-test-reviewer, tree that became this commit): tests/test_s49_source_r1.py 47 passed, 0 failed; five tests added for these cases. The other two task files are unchanged since fdca52d (74 passed and 1 skipped, 16 passed, on its tree); all three are run again on this commit for the task verify. The tester did not run the new tests against fdca52d, so it is not shown by a run that they fail there.
 
+## 2026-12-28 - HK-HOOK-GROUP.3: the ledger remembers git answers that cannot change
+
+Problem: tools/ledger.py started one git process per question about history while it held the ledger lock, so a write could take minutes on Windows and other sessions waited (backlog B109).
+Decision: immutable questions (full object ids: ancestry, parents, commit time, tree-to-tree raw diff, a commit&#x27;s file list) are answered from a commit graph and raw git answers read in bulk, kept in the process and in one SQLite file. Refs, HEAD, work tree, config and remotes are still always asked. Before the lock, a writing command reads the history it is likely to need; it loads the ledger again under the lock and decides there.
+- The file is `harness-ledger-cache.sqlite` in the git common dir (beside HARNESS_LEDGER when set; HARNESS_LEDGER_CACHE=&lt;path&gt;|off overrides). Rejected: `.harness/` beside the ledger, because `git check-ignore` shows it is not ignored in ERP and Fitness_App and the file would make those trees dirty.
+- Kept: only successful answers about commits that `git cat-file --batch-check` confirms exist in this run. Shallow, grafted or replace-ref repositories use neither the graph nor the file. Raw diffs are stored, not digests, so a change of route rules or FINGERPRINT_VERSION needs no cache key.
+- It is a cache, not evidence. A damaged file costs one warning and plain git; it is not deleted automatically (the tool does not delete a file it cannot identify).
+- Rejected: a new module (the installer file list is being changed on another branch); a wrapper that caches git command lines (it cannot tell a changeable answer from a fixed one and does not batch).
+Measured on copies of the repositories and ledgers (git starts, seconds, on a loaded machine): ERP link-commit on a closed-sprint path 487 / 278.6 s before, 8 / 15.3 s cold, 6 / 6.0 s warm; PDCC check-approval 38 / 16.2 s before, 6 / 5.0 s cold, 5 / 4.5 s warm. Commands that already asked git little are not faster and on a cold store can be a few seconds slower (Python and process start times vary more than that on this machine).
+
+## 2026-12-28 - HK-HOOK-GROUP.2 - Stop and UserPromptSubmit hooks read only what they need
+
+Problem, measured: session logs reach 294 MB and several hooks parsed all of them on every turn end; worktree_policy started up to 91 git processes per prompt (45 s, the hook limit is 30 s, so the reminder was lost).
+
+Decision:
+- `_agentio`: one function `_line_records` defines how a line becomes records. The current turn is read backwards from the end; whole-log scans test the raw bytes before json.loads; `records()` itself is unchanged in behaviour.
+- `unverified_claim_gate` still judges only a log whose every line parses. That check is cached under the hook state folder (`transcript_index`, at most 64 files: checked length, sha256 of the checked bytes, result); any mismatch means a full check. A first run parses every line once; later runs parse only the new bytes.
+- `worktree_policy`: HEAD, refs and the creation commit are read from the git files (git is asked when the layout is unusual); &quot;is head an ancestor of the default branch&quot; is cached per full pair of commits; a 12 s limit is reported in the reminder.
+- Behaviour change (worktree_policy only): a worktree has own commits only when its HEAD differs from the first entry of its own HEAD reflog, not from the HEAD of the session folder recorded in the ledger (that falsely ordered removal of fresh worktrees). When the reflog cannot be read the Stop event does not call it merged, and Stop is not raised for a worktree with tracked or unignored changes.
+- `decision_explain_gate`: the log-line pattern backtracked exponentially on long runs of table or rule characters; the replacement matches the same lines.
+- One prefix-proved cache (`_agentio.indexed_log`) serves `unverified_claim_gate` and `session_close_gate`. The session index keeps only edited paths, `git -C` and commit folders and task ids, never command or message text. Task notifications and launches are still read from the last 8 MB, not from the whole log, so they are not indexed.
+- One git-file reader in `_agentio` serves `worktree_policy` and the branch lookup of `session_close_gate`; anything unusual (environment overrides, bare repository, reftable, ambiguous short name) is asked from git.
+- `session_close_gate` has a 20 s limit on its own check (the hook is killed at 30 s): it then logs `check-timeout` and shows a message, never a block; the index progress is saved and the next stop continues.
+
+Rejected: a saved offset index of records (more stored state than needed); parsing only the log tail in `unverified_claim_gate` (would change which logs it judges).
+
+Measured on a 294 MB log, seconds before -&gt; after: session_supervisor_gate 10.7 -&gt; 0.4; keep_going_gate 11.9 -&gt; 0.4; session_close_gate 54-58 (18 git processes) -&gt; 7.0 first run and 1.9 after (0 processes); unverified_claim_gate 11.0 -&gt; 9.8 first run, 1.0 after; worktree_policy prompt 45.2 (91 processes) -&gt; 7.3 first run (6), 0.4 after (0).
+Evidence: comparison scripts outside git (old f2ec681 functions against new on synthetic, truncated and real logs, cold and filled index; hook outputs byte-equal). Repository tests: NOT_RUN (a separate tester writes and runs them).
+
 ## 2026-12-28 - HK-TESTSTAND delivered: pull request 36, merge commit f2ec681, approved head db74d17
 
 The operator ordered local `main` to be sent to GitHub and chose the full order. Result: remote `main` is f2ec681 (merge of pull request 36 of xLZDx/AI_Harnes), whose tree equals the tree of the approved head db74d17; local `main` was fast-forwarded to it. Sprint HK-TESTSTAND is closed in the ledger.
@@ -1680,4 +1709,118 @@ HK-LAUNCHER, merge of main (f2ec681, PR #36) on 2026-12-28. The two logs keep th
 HK-LAUNCHER, merge of hk-teststand-close (cb53f2c, documents only, approved by GPT-PM in request 111d098c) on 2026-12-28. Its delivery to `main` was refused while the sprint HK-LAUNCHER was open, so the record goes to `main` with this sprint, as the operator asked. Both logs keep the entries of both sides. That branch had already used B151, so the open row of this sprint (B138 at first, then B151) is now B154; B152 stays. The row was also shortened: its old acceptance text still asked Codex to use the removed launcher (GPT-PM N04 on feb042a), and the consistency test it named passed on feb042a (`python -u tests/test_consistency.py`, 3 passed, 0 failed). HK-LAUNCHER is delivered before the open optimisation sprint HK-HOOK-GROUP, which has no commit yet.
 
 HK-LAUNCHER, internal sprint review of 7c50d97 on 2026-12-28 (code-reviewer and silent-failure-hunter; python-reviewer and reliability-reviewer were proposed by `route.py` for the launcher code, which is not in the net change any more, and were not started). No serious finding, five small ones, all taken in: the new rule no longer named deleting a test as forbidden and asked for a recorded reason only for obsolete tests, so it now covers every changed or deleted existing test; four open backlog rows and the skill `ds-tdd` still carried the lifted ban; one claim about a passing test had no run beside it. The rule is thereby a little stricter than the text the operator&#x27;s home file has had since 2026-12-27; that file gets the same text with the next installation.
+
+## 2026-12-28 - HK-HOOK-GROUP.1: Claude tool checks run in one process per event
+
+What: new `harness/hooks/run_hook_group.py`; `tools/build.py` writes group entries for the Claude `PreToolUse`,
+`PostToolUse` and `PostToolUseFailure` events; the installer and the project audit understand them;
+`hook_metrics.record_many` appends the rows of a group under one lock. `run_hook.py` is unchanged.
+
+Why: on Windows every Claude Bash call started 12 hook processes (10 before and 2 after the call); a bare Python start
+costs about 230 ms and each check about 200 ms more, so many sessions kept the processor at 100 %.
+
+Measured on 2026-12-28 in the source tree on a loaded machine, the 10 `PreToolUse` checks of a Bash call, 5 repeats,
+medians, ten parallel processes against one group: `git status` processor time 4.75 s against 1.22 s, wall time 1.49 s
+against 2.33 s (single runs from 1.26 s to 6.56 s against 1.69 s to 6.77 s); `ls` processor time 4.73 s against 1.27 s,
+wall time 5.75 s against 1.81 s. The processor time is the reliable gain; wall time on this machine varies too much to
+promise one.
+
+Matchers: Claude Code 2.1.296 (read from the installed program) tests a matcher with other characters than letters,
+digits, `_`, `|`, comma, space and `-` as an unanchored regular expression, and treats `Task` as the old name of
+`Agent`. The lessons recall matcher is such an expression, so it also selects `NotebookEdit`, `TodoWrite` or
+`TaskCreate`. The named tools therefore get exact entries, and one more entry with a negative lookahead keeps the
+expression for every other tool. This keeps the set of checks per tool as before; anchoring the expression was not done
+here because it changes which calls are checked.
+
+Refusals: a crashing check still does not refuse by itself. A missing or broken check file, bad group arguments, an
+internal runner error and the 50 s time budget refuse a `PreToolUse` call. There are no retries, no extra processes and
+no waiting loops.
+
+Rejected: one resident hook server (a hung server would affect every session); merging the `Stop` and
+`UserPromptSubmit` checks in this step (they are slow and would run one after another, see backlog B153).
+
+Two defects of the time budget, found by the functional-test-reviewer and fixed before the commit. First: a check that
+holds the interpreter lock (a runaway regular expression) stopped the watchdog thread, so the client limit would have
+ended in a silent allow. A native fallback now fires 4 s after the budget: on Windows a timer-queue timer whose
+callback is `ExitProcess`. It cannot write the reasons collected so far. On other systems it is `faulthandler`, which
+can only end with exit code 1, so there such a check still does not refuse the call. Second: a child process that
+inherited stderr kept the client&#x27;s pipe open after the budget (29 s instead of 2 s). While checks run, fd 1 and fd 2 now
+point to a temporary file and the result goes to private non-inheritable duplicates; the last 64 KB written straight to
+fd 1 or 2 are added to the notes on stderr.
+
+HK-HOOK-GROUP.1, existing tests changed (2026-12-28). `tests/test_s7_gaps.py` (`test_hook_config_wires_every_registry_script_through_run_hook_for_both_clients`) and `tests/test_hooks_dual.py` (`test_built_hook_files_contain_every_registry_entry_with_its_matcher`, `test_build_hook_config_function_matches_registry_for_both_clients`) expected one settings entry per check. The accepted design writes one entry per tool set for the three Claude tool events, so for these events they now require, through a helper with its own matcher in `tests/hv2.py`, that every registry check runs exactly once for exactly its tools, through the right runner, with the right flags and time limits. Codex and all other Claude events keep the old strict comparison. No longer compared for grouped events: the literal matcher text and the status text; the order of the checks is compared in the new file `tests/test_s54_hook_group.py`.
+
+HK-HOOK-GROUP.3, rules for fast database tests (operator order of 2026-12-28). The skill `functional-testing` has a new reference `fast-database-tests.md` with five rules (measure first, copy a ready schema, prove that it equals the real one, run independent work at the same time, split a file of more than three minutes before running it again) and the limit that no check is removed or weakened for speed; the skill and the agent `functional-test-reviewer` point to it. The example numbers (27 minutes to 3 minutes 43 seconds, 156 checks) are the operator&#x27;s report from another project and were not checked here. Rejected: putting the rules into `CORE.md`, which is close to the size limit of the Antigravity rule file and is loaded in every session.
+
+HK-LAUNCHER delivered on 2026-12-28: pull request 37, approved head 6eed7e7 (GPT-PM request b7c1f0de; the first approval 6eda607a was not usable for the push because the request text held the HEAD line twice), merge commit 5e15ad6, sprint closed in the ledger. It carried the record of HK-TESTSTAND (cb53f2c). Nothing was installed. `main` was then merged into hk-hook-group; both logs keep the entries of both sides, and the closed backlog row B100 now says that the confirmation it names was lifted (GPT-PM N04).
+
+## 2026-12-28 - HK-HOOK-GROUP.1: a tool gate that cannot load a module refuses the call (backlog B154)
+
+A helper module of the hooks folder that was missing, unreadable or not compilable raised ImportError, OSError or
+SyntaxError, the hook ended with exit code 1 and the client read that as a pass. Both runners now decide by the exception
+(`load_failure` in `run_hook.py`): in PreToolUse, and in PermissionRequest for the single runner, the result is exit code 2
+with a message that names the check and the module. Other events keep exit code 1. An ordinary exception of a check (a bug,
+a failed git call, an OSError or ImportError of its own work, an error raised by a helper&#x27;s own code other than an import
+or syntax error) keeps exit code 1. The group runner imports the function from `run_hook.py` only after a check raised; if
+that import fails, the group refuses.
+
+Two gates swallowed the failure themselves and were changed: `rules_gate.main` imports `_agentio` outside its catch-all, and
+`repeat_work_gate` imports `_commit_detect` at the top of the file, so without it every shell call is refused, as with
+`_agentio`, and not only commits. `decision_log_gate`, `gpt_review_gate` and `question_policy` keep their existing fallbacks
+for one helper each: they go on checking. `lessons_recall` and `agent_visibility` only give information and were left.
+
+Rejected: refusing on every uncaught exception (one bug would block every session); a catch in each gate (more places to
+forget).
+
+## 2026-12-28 - HK-HOOK-GROUP: advisory sprint review of 0610033 before the tests
+
+Three reviewers (reliability-reviewer, silent-failure-hunter, code-reviewer) read the combined diff before the long test run. One blocking and four serious points, all accepted: the shared 50 s budget of ten checks (measured by the coordinator over 4,670 real Bash calls: sum of the checks median 2.2 s, p99 6.9 s, maximum 44.9 s); an unusable TEMP folder refused every grouped call; the undo took the runner away before the settings; a merged worktree that git could not check passed Stop in silence; the push checks read the editable ledger cache. The small points were taken in too.
+
+HK-HOOK-GROUP.2, review fixes: unknown is never clean, a time limit is never silent.
+- worktree_policy Stop uses three answers (clean, dirty, unknown). A removal order is given only for merged and clean; unknown and unchecked folders are named with the reason in a message that does not block.
+- Saved log states carry a version per kind (`_agentio.INDEX_VERSIONS`); raise it when a rule that derives the state changes. Temporary files older than a day are pruned.
+- session_close_gate: the 20 s limit starts after the lock is obtained; running out while reading branches still runs the task check and says that the branch list may be incomplete.
+- unverified_claim_gate: a 20 s limit saves progress and says that the answer was not checked.
+Compared with f2ec681: in 280 function comparisons two differed, both a branch the old code missed; two hook outputs differed under parallel load and were equal when run alone. One run on the 294 MB log under load: session_close_gate 8.3 s first and 3.0 s after, unverified_claim_gate 12.6 s first and 1.1 s after.
+
+HK-HOOK-GROUP.3, review fixes for the git cache of the ledger. Delivery commands (check-approval, approve, record-supersession, sprint-close, delivery-scope) neither read nor write the SQLite store: editing that file can change what git appears to say about ancestry and changed files, which editing ledger.json cannot. Other commands keep the store; a forged one could at most record a verify, review, regression, commit link or baseline that should have been refused; delivery recomputes ancestry and freshness from git but does not check the binding of agent runs again. Over the size limit the store is emptied and compacted; a damaged file with a harness cache name is renamed to `.damaged`, no other file is touched. Rejected: a checksum or signature in the store, because whoever can write the file can compute it. Measured on a copy with 378 matching tester runs: a refused verify took 582 git starts and 385.6 s before (the installed tool did not finish in 590 s), 6 starts and 13.0 s with an empty store, 3 starts and 4.9 s with a filled one.
+
+HK-HOOK-GROUP.3, version-4 runs accepted during the rollout; approve reads less before the lock. Installed hooks write snapshot_version 4 until they are replaced. A version-4 run counts only when its product digest is empty and it stopped on the tested commit or a docs-only or tests-only follower; it never binds an uncommitted diff to a later commit, which still needs version 5. Known gap: version 4 lists changes with rename detection, so a staged rename of a product file into a tests or docs path looks clean. The ledger cannot detect it, and the installed ledger has the same gap today; it closes when this branch is removed, once all installed hooks write 5. Rejected: accepting only 5, because every run would be refused until the hooks are replaced, and all projects use the same hooks but own ledger copies; accepting version-4 diff digests, because the format differs. `approve` no longer reads the file list of every recorded commit before the lock (Fitness_App, refused approve: 28 to 35 s before, 17 to 22 s after; ERP 12 to 18 s before, 12 s after).
+
+HK-HOOK-GROUP, order of the installation (operator order of 2026-12-28 to switch on in parts after the merge): first the ledger in Harness_v2, then the fast Stop and prompt checks together with the version-5 agent registry, then the group runner, first on one harmless event and last on the Bash checks; each part only after the one before has run in live sessions without an error, each with a backup and an undo that needs no hook. Other projects get the ledger later. Four of them (ERP, ERP_MCP, Personal_Decision_Command_Center, Virtual_scrum_team) have a ledger file that equals none of the last 80 versions in this repository, so it may hold local changes and is compared before it is replaced.
+
+HK-HOOK-GROUP.1, review fixes for the group runner. The limits are now 300 s (client), 240 s (budget) and 250 s (native fallback): over 4,670 real Bash calls the sum of the ten checks had a median of 2.2 s, p99 6.9 s and a maximum of 44.9 s, too close to 50 s. Set-up steps that no decision needs no longer stop the checks. `restore.ps1` puts `settings.json` back first and leaves `run_hook_group.py` in place; the restore command in the README is the off switch that needs no tool call, and no new variable weakens a gate. An expired budget writes one metrics row, and a crashed or unloadable check is named in a `systemMessage`. Group entries are built only on Windows, because the fallback elsewhere exits 1 and would drop collected refusals. Under parallel load (12 calls at once, 4 rounds) a group took a median of 3.46 s and at most 6.90 s against 7.42 s and 9.38 s for separate processes, with 56.0 s against 196.8 s of processor time and no refusals. This was measured by the author, not by the tester.
+
+## 2026-12-28 - HK-HOOK-GROUP: GPT-PM review of the four code commits, what was taken in and what was not
+
+GPT-PM asked for changes on 2c2514b, 24556fe, fb330b0 and 65f2d50 (requests b8d7c80f, 6704befd, 221a145b, 6221c982). Taken in with this commit:
+- Ledger: the store of git answers on disk is removed completely. A file that anyone can edit could corrupt the evidence that verify, review, sprint-regression and link-commit record, and delivery trusts those records. The bulk read inside one command keeps nearly all of the gain (heavy verify on a Harness_v2 copy: 582 git starts and 385.6 s before, 7 starts and 7.3 s now; ERP link-commit 487 starts and 283 s before, 10 starts and 4.4 s now; the old runs had a more loaded machine, so the starts are the better measure). Answers live for one command; &quot;not a commit here&quot; is forgotten and shallow, graft and replace are checked again under the lock; bulk output counts only when complete and well formed; HARNESS_LEDGER_BULK=off restores the single git calls. This replaces the earlier entries about the store and withdraws the task criterion that answers are kept on disk. Known cost: light commands start up to a few more git processes than before.
+- Evidence: runs of version 4 are not accepted. This withdraws the earlier entry about accepting them during the rollout: version 4 lists changes with rename detection, so a staged rename of a product file into tests or docs looks clean. The installed agent registry and the ledger are replaced together instead. Only the ledgers of Harness_v2 and Fitness_App compare the version today; those of ERP, Personal_Decision_Command_Center and Taxi do not read it.
+- Group runner: the time limit holds until the result is written; a PreToolUse group that can start neither time limit refuses; `repeat_work_gate.py` loads `_commit_detect` only for commit-like commands, so losing it does not refuse every shell command; the runner works beside the older `run_hook.py` and `hook_metrics.py` that an undo can leave.
+- Fast checks: see the entry on their last round below.
+Not taken in, with the reason: a deny that a check printed before it crashed does not count, because the client ignores the JSON of exit code 1 today as well; conflicts of `continue`, `stopReason` and `updatedInput` need no rule, because no registered check writes the first two and only `question_policy.py` writes the third; an ordinary exception inside a check keeps exit code 1, because refusing on every bug could stop all sessions at once; replacing ExitProcess, because its possible wait on a lock of another thread is a smaller risk than the pass at the client limit that happens today, and it is named in the module text.
+
+HK-HOOK-GROUP, existing tests changed (2026-12-28). `tests/test_install_claude.py`: `t_restore_restores_non_settings_files_before_settings_last` is now `t_restore_restores_settings_before_the_other_files`, because an undo must switch the settings before it touches the files they name; its content assertions are unchanged and two tests were added. `tests/hv2.py`: the wiring helper expects the limits 300 s and 240 s and knows the old tool names KillShell and KillBash of TaskStop. `tests/test_consistency.py`: one test added that both rule files hold the same rule about editing tests. In the new file `tests/test_s54_hook_group.py` the cases of B154 send a commit command to `repeat_work_gate.py`, and each process writes its own log, because Windows loses lines when several processes append to one file.
+
+HK-HOOK-GROUP.2, last review round: doubt is parsed or reported, one answer per hook.
+- The raw-line filter of the whole-log scans skips only what it can show: a line that is not visibly one JSON object is always parsed; a tool-result row is skipped only with no text part, user marker or second message key after it. The current turn is read without any filter, so the filter cannot change a current authorization.
+- worktree_policy: a git answer that is missing is unknown, never &quot;not merged&quot;; no merge cache with shallow, grafts or replace refs; git environment overrides go to git; the default branch is resolved by its full ref name; a folder that cannot be inspected is unknown.
+- The Stop message asks to check again before the removal and recommends `scratch_cleanup.py` (quarantine) instead of a forced removal; the prompt reminder no longer says that a folder must be removed, because it does not check for changes.
+- session_close_gate prints at most one JSON object on every path. unverified_claim_gate applies its 20 s limit to Codex logs too (found by the tester).
+- A saved log state is used only when its offset ends a line and its items have the right types. The digest check reads the whole log in each run, and closing_claim_gate and plan_approval_gate still scan all bytes, so the cost grows slowly with the log; the task criterion &quot;none reads the whole log again&quot; is met for parsing, not for reading. The time limits cover the named steps, not the whole hook.
+Compared with f2ec681: no difference in 57 logs and 280 function comparisons; one of 24 hook outputs differed under load and was equal when run alone.
+
+HK-HOOK-GROUP.3, a bulk git answer must carry its end mark. The tester showed that `diff-tree --stdin` output cut on a border, with exit code 0, was accepted: a product commit could look docs-only, and a digest or list of code paths could be short. Each request now ends with a line that is not an object id, which git copies back after all earlier answers; a batch without it as its last bytes is dropped and the single calls are used. cat-file batches need one answer per id in order; a cut rev-list graph already fails the closure check, and a missing final line end is refused now. Rejected: repeating the first item, because an empty commit gives no section; counting sections, because empty commits and merges change the count.
+
+HK-HOOK-GROUP.3, existing test changed: `_verify_and_regress` in `tests/test_sprint_commit_reviews.py` starts the regression run at a fixed offset of 2 s. The rule that a regression starts after the end of the verify run is still checked; before, the test relied on `verify` taking more than a second, which the faster ledger no longer does.
+
+## 2026-12-29 - HK-HOOK-GROUP: last tests, corrections and the plan of the installation
+
+Tests. `tests/test_s54_ledger_speed.py` is new (16 tests). `tests/test_s54_hook_speed.py` has nine new tests of the last review round, and one expectation was changed: the Stop message must recommend `scratch_cleanup.py` and must not contain `remove --force`; it expected `git worktree remove`, which the product no longer recommends since d8e2ca3. The run of 23:42 does not count, because a test file changed while it ran. The run of 23:57 counts as the verify run (17 named files, the tests as committed here): 463 passed and 9 failed, 2 skipped. Seven failures are known on `main`; two appeared under load only and passed when run alone (B157, B162).
+
+Correction of the entry on B154: it says that `rules_gate` no longer swallows a module that cannot be loaded. That holds for `_agentio`, not for `_pm_approval`, which is still imported inside the catch-all, as on `main`. The git pre-push hook checks the approval on its own. Open as B161.
+
+Installation in parts, after the merge. Part 1: `ledger.py` and `route.py` in Harness_v2 and Fitness_App together with `agent_visibility.py` for Claude and Codex, because only these two ledgers compare the snapshot version. Part 2: the fast Stop and prompt checks and `run_hook.py`; `rules_gate.py` and `_pm_approval.py` stay as installed. Part 3: the groups, one event at a time: PostToolUse, then Edit, then Bash. Each file is replaced atomically, in the order in which each depends on the one before, with a backup and a hash comparison, and an error puts the old files back. The settings are changed as a whole file after a comparison that every check of the old settings is still there. A dry check gave the same checks for 24 tools in 3 events; a Bash call goes from 13 starts to 3. The operator gets the undo command before part 3.
+
+Four ideas of the operator for faster runs (2026-12-29) are recorded as B157 to B160 and form the next sprint HK-TEST-SPEED (B157 to B159). It is not opened in the ledger before this sprint is delivered, because a second open sprint can refuse the delivery. Not taken: stopping WSL or processes of other projects by the agent.
 </pre></main></body></html>

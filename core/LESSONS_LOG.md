@@ -1027,6 +1027,16 @@ HK-TESTSTAND.1 | SHORTCOMING | "Only under the tool's folder" was taken for owne
 
 HK-TESTSTAND.1 | SHORTCOMING | A gate fix that judged a runner payload as a joined line lost the quoting of words with spaces and removed empty words, which refused a permitted run and let two contrived ones through; the reviewer found all three. Layer: author and tester (no case with a spaced option value). Rule: when a command is rebuilt from words to be parsed again, rebuild it the way the program that runs it does, and test a value with a space and an empty value.
 
+HK-HOOK-GROUP.3 | SHORTCOMING | A ledger write asked git one question per process for facts that cannot change, under the ledger lock; ERP link-commit started 487 git processes and took 278 s. Layer: author. Rule: a command that walks history reads it in bulk once, and only answers about full object ids are remembered.
+
+HK-HOOK-GROUP.3 | SHORTCOMING | The "old version" copy used as the comparison baseline lacked harness/routing.json; its classifier swallowed the error and treated every commit as code, so the first equality runs compared against a broken baseline and matched anyway. Only an uncaught path showed it. Layer: author. Rule: check that a baseline copy runs cleanly, with its data files, before treating equal output as evidence.
+
+HK-HOOK-GROUP.2 | SHORTCOMING | Hooks read whole session logs and asked git per ledger row, so their cost grew with use until a prompt hook (45 s against a 30 s limit) lost its reminder without any sign; a regular expression with a nested repeat added seconds on table lines. Layer: author and tester (no case with a large log or ledger). Rule: a hook that runs every turn is measured on the largest real log and ledger, its cost must not grow with history, and when it hits its own time limit it says so.
+
+HK-HOOK-GROUP.2 | SHORTCOMING | The first speed fix left the session close gate at 11 to 28 s against a 30 s kill, so it was reported as faster while it could still end a turn unchecked and unsaid. Layer: author; found by the coordinator. Rule: a performance fix is finished when the worst measured run is well under the hook limit, and reaching the limit is reported by the hook itself.
+
+HK-HOOK-GROUP.2 | FAILURE | The worktree check compared HEAD with the HEAD of the session folder recorded at creation, so a fresh worktree made from another commit counted as merged and the Stop hook ordered a forced removal of a folder with uncommitted work, twice. Layer: author and tests (only a worktree started from the session's HEAD was covered). Rule: a claim that work is merged is taken from the object itself (its own reflog), and a removal order is never given for a folder with changes.
+
 HK-TESTSTAND | FAILURE | The delivery of work that sat on local `main` took about twelve hours instead of the planned few: commits of another branch were merged into `main` under no task, the sprint's ledger branch was not the branch that held the work, and both facts surfaced only at `approve` and at the push, after the long regression. Layer: author. Rule: before any review or regression for a delivery, run `ledger.py approve` semantics by hand: list the outgoing commits that no task records, check that the sprint branch in the ledger is a real branch at the outgoing head and is not `main`, and settle both first.
 
 HK-TESTSTAND | SHORTCOMING | Seven fix commits went into one small gate function pair in one night, and each review found a defect in the previous fix. Layer: author. Rule: after the second fix of the same parser in one sprint, stop, write the accepted syntax down as a table of cases with the tester, and fix once against that table.
@@ -1060,3 +1070,35 @@ HK-LAUNCHER.1 | SHORTCOMING | A rule change ordered by the operator was put into
 HK-LAUNCHER.1 | SHORTCOMING | A finished tester run did not count as evidence twice: once the session folder was another checkout, once the machine was so loaded that git missed the 2 s limit of the snapshot. Layer: author. Rule: before starting a tester, make the tested worktree the session folder, measure that the snapshot answers in time, and read the start entry of the run; restart at once when it holds no commit.
 
 HK-LAUNCHER.1 | SHORTCOMING | Lifting the ban on editing tests dropped the word delete from the list of forbidden shortcuts and left the old ban in four backlog rows and one skill. Layer: author; two reviewers found it, the commit reviews did not. Rule: when a rule is lifted, compare the old and new lists of forbidden actions word by word, and search the open backlog and the skills for the old wording.
+
+HK-HOOK-GROUP.1 | SHORTCOMING | The design assumed that a matcher alternative stays the same set when it is split off, but Claude Code tests a mixed matcher as an unanchored expression, so splitting would have silently dropped a check from `NotebookEdit`. Layer: author, by reading the matcher code in the installed program. Rule: before regrouping hook matchers, read how the client matches them and compare the set of checks per tool name before and after.
+
+HK-HOOK-GROUP.1 | FAILURE | The time budget was a watchdog thread only, so a check that never releases the interpreter lock would have ended in a silent allow. Layer: author; found by the functional-test-reviewer. Rule: a time limit that must hold needs a mechanism that does not depend on the thing it limits.
+
+HK-HOOK-GROUP.1 | FAILURE | Only fd 1 was taken away from the checks, so a child that inherited stderr kept the client waiting after the budget. Layer: author; found by the functional-test-reviewer. Rule: a process that must be gone on time hands no child any of the caller's pipes.
+
+HK-LAUNCHER.1 | SHORTCOMING | Three approvals of GPT-PM could not be used at first: two replies had no HEAD line because the request did not ask for it, and one request held the HEAD line twice because the example of the answer repeated it. Layer: author. Rule: a review request names HEAD exactly once, asks for a head line in words, and shows no example that repeats a control line.
+
+HK-HOOK-GROUP.1 | SHORTCOMING | A gate whose helper module could not be loaded ended with exit code 1, which the client counts as a pass, and two gates also swallowed the failure and ended with 0. Layer: author of the gates; found during HK-LAUNCHER (B154). Rule: for every refusing hook, remove each module it imports and check that the call is still refused.
+
+HK-HOOK-GROUP.2 | SHORTCOMING | "Cannot tell" was folded into "dirty" and unchecked folders were dropped, so a merged worktree passed Stop in silence; a saved index had no version, so a changed rule would have kept old facts; a hook time limit counted the lock wait. Layer: author; found by review. Rule: a check has three answers and reports the unknown one; anything derived and saved carries the version of the rule that derived it.
+
+HK-HOOK-GROUP.3 | FAILURE | The push checks read an editable cache, and its own text claimed that editing it equals editing the ledger; the ledger cannot change what git says about ancestry or changed files. Layer: author; found by review. Rule: a command that opens or proves delivery takes its facts from the source in the same process, never from a file the project can write.
+
+HK-HOOK-GROUP | SUCCESS | Three reviewers read the combined diff before the long test run and found one blocking and four serious points; the formal order would have found them after it. Why it worked: each got one focus and questions about failure (two processes at once, a full disk, a slow machine). The coordinator then checked the main claim against recorded times instead of taking it over. Rule: review a risky change before its regression, and measure the reviewer's number.
+
+HK-HOOK-GROUP | SHORTCOMING | A shared limit of 50 s for ten checks was taken from the old limit of one check (30 to 45 s), without adding up recorded times. Layer: author of the design. Rule: a limit shared by several steps is set from the measured sum, its maximum included, with a clear margin.
+
+HK-HOOK-GROUP.1 | FAILURE | The restore script would have removed the group runner and replaced hook files while the settings still named them, and an unusable temporary folder would have refused every call. Layer: author; found in review. Rule: for a hook change, walk through undo and failed set-up as carefully as the install, and switch the settings before touching what they name.
+
+HK-HOOK-GROUP.3 | SHORTCOMING | A disk cache was added although the bulk read inside one process already gave nearly all of the measured gain; it brought a forgery risk, damage handling and size limits, and was removed after review. Layer: author; found by GPT-PM. Rule: measure each layer of an optimisation separately, and add persisted state only when the measurement shows that it is needed.
+
+HK-HOOK-GROUP.1 | SHORTCOMING | Making a rarely needed helper a top-level import turned its loss from a silent pass into a refusal of every shell command in every session. Layer: author; found by GPT-PM. Rule: when a failure must refuse, refuse only the calls that the missing part would have judged.
+
+HK-HOOK-GROUP | SHORTCOMING | Product files changed while testers ran in the same folder, so two complete green runs do not count as evidence. Layer: coordinator. Rule: a run that must count as evidence starts after the last product edit; runs before it are for finding defects only.
+
+HK-HOOK-GROUP.3 | SHORTCOMING | A parser checked that each part of a bulk answer was well formed, but not that the answer was complete, so an output cut exactly on a border passed. Layer: author; found by the functional-test-reviewer with a git that shortens its output. Rule: a batch answer carries a certain end mark or an exact count, and the test cuts it on the borders, not only in the middle.
+
+HK-HOOK-GROUP | SHORTCOMING | A complete run did not count as evidence, because the tester corrected a test file while it ran. Layer: coordinator and tester. Rule: test files are finished before an evidence run starts; the run itself edits nothing.
+
+HK-HOOK-GROUP | SHORTCOMING | A decision entry said that a gate no longer hides a module that cannot be loaded, but one of its two helper imports was still inside the catch-all. Layer: author; found by the code-reviewer. Rule: before writing "no longer", list every import of the gate and check each one.

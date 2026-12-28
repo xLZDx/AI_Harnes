@@ -8,15 +8,16 @@ What it does (custom files are kept; every replaced file is copied to the snapsh
   agents/*.md            -> copied from out/claude/agents; custom files with other names are left in place.
   skills/<skill>/**       -> copied file by file from out/claude/skills; extra files inside a skill are left in place.
   settings.json "hooks"   -> the harness groups are replaced by the "hooks" of out/claude/settings.hooks.json.
-                             Foreign groups (none of their hooks calls run_hook.py or a file in <home>/hooks, current or
-                             retired) are kept under their event, after the harness groups, in their old order; an
+                             Foreign groups (none of their hooks calls run_hook.py, run_hook_group.py or a file in <home>/hooks,
+                             current or retired) are kept under their event, after the harness groups, in their old order; an
                              identical group is never added twice, so a second install gives the same hooks.
                              Every other key of settings.json (permissions, env, model ...) is kept as it is.
   hooks/*.py, *.json      -> the built hook files are copied over the files of the same name in <home>/hooks.
                              Hook files that the new set does not use are left in place (just not called).
 Before touching anything it checks: the snapshot folder does not exist, out/claude is complete, settings.json is
 valid JSON with a "hooks" object (or has none), and every hook command in the new set points at a file that will exist
-in <home>/hooks after the copy. restore.ps1 puts settings.json, CLAUDE.md, agents, skills and hook files back.
+in <home>/hooks after the copy. restore.ps1 puts settings.json back first and then CLAUDE.md, agents, skills and hook
+files; it leaves run_hook_group.py in place even when the install added it.
 The settings file is written atomically (temp file + replace). Hooks of the OLD set that are not in the new set
 (for example the retired af_cli, rosetta and report hooks) are listed in the output.
 """
@@ -1078,6 +1079,7 @@ def _managed_hook_targets(hooks: dict, home: Path) -> set[str]:
                 target = _managed_hook_target(hook, home)
                 if target:
                     targets.add(target)
+                targets |= _managed_hook_group_targets(hook, home)
     return targets
 
 
@@ -1236,6 +1238,24 @@ def _managed_hook_target(h: dict, home: Path) -> str | None:
     return _managed_hook_target_path(tokens[runner_index + 1], home)
 
 
+def _managed_hook_group_targets(h: dict, home: Path) -> set[str]:
+    """Wrapped targets of a generated `run_hook_group.py a.py b.py ...` command under this home, or an empty set when the
+    command is anything else (another runner, another client, an argument the generator never writes)."""
+    tokens = _hook_tokens(h)
+    runner_index = _python_script_index(tokens)
+    if runner_index is None or _hook_file_under_home(tokens[runner_index], home) != "run_hook_group.py":
+        return set()
+    targets = set()
+    for token in tokens[runner_index + 1:]:
+        if token.lower() == "--harness-client=claude" or re.fullmatch(r"--budget=\d+", token):
+            continue
+        target = None if token.startswith("-") else _managed_hook_target_path(token, home)
+        if not target:
+            return set()
+        targets.add(target)
+    return targets
+
+
 def _executed_script_token(h: dict) -> str | None:
     tokens = _hook_tokens(h)
     index = _python_script_index(tokens)
@@ -1254,7 +1274,11 @@ def _is_harness_hook(h: dict, home: Path, managed: set[str], managed_targets: se
     target = _managed_hook_target(h, home)
     if target and target in managed_targets:
         return True
-    if target in {f"hooks/{name}" for name in RETIRED_HARNESS_HOOKS}:
+    retired = {f"hooks/{name}" for name in RETIRED_HARNESS_HOOKS}
+    if target in retired:
+        return True
+    group = _managed_hook_group_targets(h, home)
+    if group and group <= (managed_targets | retired):  # every wrapped check must be ours, not only some
         return True
     return _is_retired_harness_hook(h, home)
 
@@ -1451,9 +1475,11 @@ public static class HarnessRestoreHomeIdentity {
                   "if (Test-Path -LiteralPath (Split-Path -Parent $cur)) { if (-not (Get-Item -LiteralPath (Split-Path -Parent $cur) -Force).PSIsContainer) { throw 'Restore destination parent is not a directory' } }",
                   "if (Test-Path -LiteralPath (Split-Path -Parent $old)) { if (-not (Get-Item -LiteralPath (Split-Path -Parent $old) -Force).PSIsContainer) { throw 'Restore snapshot parent is not a directory' } }",
                   "$plan += [pscustomobject]@{ Rel=$rel; Cur=$cur; Old=$old; Parent=(Split-Path -Parent $cur) }"]
+    # settings.json goes back first: from then on nothing new names a runner that the next lines take away or replace.
+    # run_hook_group.py is never taken away: a session opened before this restore may still start it.
     lines += ["$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'",
-              "foreach ($x in $plan | Where-Object { $_.Rel -ne 'settings.json' }) { if (-not (Test-Path -LiteralPath $x.Parent)) { [System.IO.Directory]::CreateDirectory($x.Parent) | Out-Null }; if (Test-Path -LiteralPath $x.Old -PathType Leaf) { Copy-Item -LiteralPath $x.Old -Destination $x.Cur -Force } elseif (Test-Path -LiteralPath $x.Cur -PathType Leaf) { Move-Item -LiteralPath $x.Cur -Destination \"$($x.Cur).replaced-by-restore-$stamp\" } }",
               "$x = $plan | Where-Object { $_.Rel -eq 'settings.json' }; if (Test-Path -LiteralPath $x.Old -PathType Leaf) { Copy-Item -LiteralPath $x.Old -Destination $x.Cur -Force } elseif (Test-Path -LiteralPath $x.Cur -PathType Leaf) { Move-Item -LiteralPath $x.Cur -Destination \"$($x.Cur).replaced-by-restore-$stamp\" }",
+              "foreach ($x in $plan | Where-Object { $_.Rel -ne 'settings.json' }) { if (-not (Test-Path -LiteralPath $x.Parent)) { [System.IO.Directory]::CreateDirectory($x.Parent) | Out-Null }; if (Test-Path -LiteralPath $x.Old -PathType Leaf) { Copy-Item -LiteralPath $x.Old -Destination $x.Cur -Force } elseif ($x.Rel -ne 'hooks/run_hook_group.py' -and (Test-Path -LiteralPath $x.Cur -PathType Leaf)) { Move-Item -LiteralPath $x.Cur -Destination \"$($x.Cur).replaced-by-restore-$stamp\" } }",
               "Write-Output 'restored'", "} finally { if ($homeIdentityHandle) { $homeIdentityHandle.Dispose() }; if ($lock) { try { if ($lockHeld) { $lock.Unlock(0, 1) } } finally { $lock.Dispose() } } }"]
     return "\n".join(lines) + "\n"
 

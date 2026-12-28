@@ -322,9 +322,19 @@ def split_cmd(cmd: str) -> list[str]:
     return [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in "\"'" else p for p in parts]
 
 
+def hook_names(cmd: str) -> list[str]:
+    """Every check one registered command runs: several for run_hook_group.py, else the one of hook_name()."""
+    names = re.findall(r"([\w-]+\.py)", cmd)
+    if "run_hook_group.py" in names:
+        return names[names.index("run_hook_group.py") + 1:]
+    return [hook_name(cmd)]
+
+
 def hook_name(cmd: str) -> str:
     m = re.search(r"([\w.-]+\.py)(?!.*\.py)", cmd.replace("--harness-client", " "))
     names = re.findall(r"([\w-]+\.py)", cmd)
+    if "run_hook_group.py" in names:
+        return "+".join(names[names.index("run_hook_group.py") + 1:]) or "run_hook_group.py"
     names = [n for n in names if n != "run_hook.py"]
     return names[0] if names else (m.group(1) if m else cmd[:30])
 
@@ -429,7 +439,7 @@ def chk_gates_live(cwd: Path, cfg_path: Path, client: str, is_project_dir: bool)
                     not_denied.append(c)
                 if not want_deny and by is not None:
                     wrongly_denied.append(f"{c} (by {by})")
-            reg = [hook_name(c) for c, _ in handlers]
+            reg = [n for c, _ in handlers for n in hook_names(c)]
             msgs = []
             if not_denied:
                 msgs.append("not denied: " + ", ".join(not_denied))

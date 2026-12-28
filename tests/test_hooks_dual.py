@@ -1123,10 +1123,25 @@ def _flatten(cfg, client):
     return sorted(got)
 
 
+def _assert_matches_registry(cfg, client, hooks_dir, python):
+    """Codex and the ungrouped Claude events: one entry per registry entry. Claude tool events: grouped wiring."""
+    want = _expected_from_registry(client)
+    if client == "claude":
+        reg = json.loads((NEW / "registry.json").read_text(encoding="utf-8"))["hooks"]
+        entries = [e for ev in h.GROUPED_CLAUDE_EVENTS for g in cfg["hooks"][ev] for e in g["hooks"]]
+        if python is None:  # a built file: the home folder and interpreter are the builder's, but must be one and the same
+            python = entries[0]["command"]
+            hooks_dir = Path(entries[0]["args"][3]).parent
+        h.check_grouped_claude_wiring(cfg["hooks"], reg, hooks_dir, python)
+        cfg = {"hooks": {ev: g for ev, g in cfg["hooks"].items() if ev not in h.GROUPED_CLAUDE_EVENTS}}
+        want = [x for x in want if x[0] not in h.GROUPED_CLAUDE_EVENTS]
+    assert _flatten(cfg, client) == want, f"{client} hooks differ from registry.json"
+
+
 def test_built_hook_files_contain_every_registry_entry_with_its_matcher():
     for client, path in (("claude", OUT / "claude" / "settings.hooks.json"), ("codex", OUT / "codex" / "hooks.json")):
         cfg = json.loads(path.read_text(encoding="utf-8"))
-        assert _flatten(cfg, client) == _expected_from_registry(client), f"{path} differs from registry.json"
+        _assert_matches_registry(cfg, client, OUT / client / "hooks", None)
     cx = json.loads((OUT / "codex" / "hooks.json").read_text(encoding="utf-8"))
     text = json.dumps(cx)
     for forbidden in ("Notification", "ExitPlanMode", "AskUserQuestion", "PermissionRequest", "plan_approval_gate"):
@@ -1137,7 +1152,8 @@ def test_built_hook_files_contain_every_registry_entry_with_its_matcher():
     cl_text = json.dumps(cl)
     for needed in ("Notification", "ExitPlanMode", "AskUserQuestion", "plan_approval_gate"):
         assert needed in cl_text, f"claude settings must keep {needed}"
-    assert any(g.get("matcher") == "Agent" for g in cl["hooks"]["PreToolUse"])
+    assert any(h.claude_matches(g.get("matcher"), "Agent") and "agent_model_gate.py" in e["args"]
+               for g in cl["hooks"]["PreToolUse"] for e in g["hooks"])
 
 
 def test_build_hook_config_function_matches_registry_for_both_clients():
@@ -1147,7 +1163,7 @@ def test_build_hook_config_function_matches_registry_for_both_clients():
     assert b.check_hooks() == []
     for client in ("claude", "codex"):
         cfg = {"hooks": b.hook_config(client, Path("X:/hooks"), "py.exe")}
-        assert _flatten(cfg, client) == _expected_from_registry(client), client
+        _assert_matches_registry(cfg, client, Path("X:/hooks"), "py.exe")
     assert "Notification" not in b.hook_config("codex", Path("X:/hooks"), "py.exe")
 
 

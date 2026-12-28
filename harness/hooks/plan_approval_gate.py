@@ -367,8 +367,7 @@ def _observe_prompt_frontier(value: dict, transcript_path: str,
                              ) -> tuple[bool, bool]:
     """Monotonically observe the latest user row using exact canonical identity and line."""
     try:
-        all_records = agentio.records(transcript_path)
-        current_records = agentio._current_turn_records(all_records)
+        all_records, current_records = agentio.user_and_turn_records(transcript_path)
     except Exception:
         return False, False
     user_rows = [record for record in all_records

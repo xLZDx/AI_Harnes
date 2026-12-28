@@ -221,6 +221,52 @@ def record(hook: str, event: str, decision: str, reason: str = "", ms: int = 0, 
         return False
 
 
+def record_many(rows: list[dict]) -> bool:
+    """Append several rows (keys: the arguments of record(), without rid) under one lock. Never raises."""
+    try:
+        d = metrics_dir()
+        if inside_git_work_tree(d):
+            if d.is_dir():
+                _bump(d, "refused")
+            return False
+        d.mkdir(parents=True, exist_ok=True)
+        _restrict(d)
+        lines = []
+        for r in rows:
+            project = str(r.get("project") or "")
+            row = {"ts": datetime.now(timezone.utc).isoformat(), "client": r.get("client", ""),
+                   "session": str(r.get("session", ""))[:64], "hook": r["hook"], "event": r["event"],
+                   "decision": r["decision"], "reason": str(r.get("reason", ""))[:60], "ms": int(r.get("ms", 0)),
+                   "project": os.path.basename(project.rstrip("\\/")) if project else "", "agent": r.get("agent", ""),
+                   "rid": ""}
+            lines.append(json.dumps({k: row[k] for k in FIELDS}, ensure_ascii=False) + "\n")
+        active = d / "events.jsonl"
+        lk = _lock(active)
+        if lk is None:
+            return False
+        with lk as got:
+            if not got:
+                for _ in lines:
+                    _bump_drop(d)
+                return False
+            if active.exists() and active.stat().st_size >= ROTATE_BYTES:
+                try:
+                    _rotate(d, active)
+                except Exception:
+                    _bump(d, "errors")
+            with open(active, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write("".join(lines))
+        if _purge_due(d):
+            _spawn_purge(d)
+        return True
+    except Exception:
+        try:
+            _bump(metrics_dir(), "errors")
+        except Exception:
+            pass
+        return False
+
+
 def _spawn_purge(d: Path) -> None:
     try:
         (d / "purge.stamp").write_text(str(time.time()), encoding="utf-8")  # claim the slot first: no start storm

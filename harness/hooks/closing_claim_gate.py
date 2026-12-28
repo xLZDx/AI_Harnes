@@ -102,7 +102,7 @@ def worked_dirs(data: dict) -> list[str]:
     dirs: list[str] = []
     tp = data.get("transcript_path") or ""
     start = scg._start_cwd(tp) if tp else ""
-    for r in (_agentio.records(tp) if tp else []):
+    for r in (_agentio.tool_use_records(tp) if tp else []):
         if r.get("kind") != "tool_use":
             continue
         inp = r.get("input") if isinstance(r.get("input"), dict) else {}

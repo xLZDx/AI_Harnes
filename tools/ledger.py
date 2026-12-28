@@ -3,6 +3,10 @@
 Two planning levels only: sprint -> tasks. Stdlib only. Run `python .harness-tools/ledger.py -h`.
 The ledger lives next to the main checkout (git common dir), so every worktree sees the same one.
 Kill switch for the push check: HARNESS_SKIP_APPROVAL=1 (recorded as an event, shown in the report).
+
+Git answers that cannot change (a commit's parents and time, the diff between two trees, a commit's file list) are
+read in bulk and kept only while one command runs; nothing of them is written to disk. Refs, HEAD, the work tree,
+config and remotes are always asked. HARNESS_LEDGER_BULK=off asks git one question per process instead.
 """
 from __future__ import annotations
 
@@ -47,10 +51,332 @@ def git(*args, cwd=None, check=True) -> str:
     return r.stdout.strip()
 
 
+# ---- immutable git answers (B109) -----------------------------------------
+# Only questions whose arguments are full object ids are answered from here, for the life of one command. Every doubt
+# (missing object, shallow/grafted/replaced history, git error, output that is not exactly as expected) goes to the
+# original single git call.
+
+FULL_ID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+RAW_META_RE = re.compile(rb":[0-7]{6} [0-7]{6} ([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) [ADMT]")
+
+
+# The end mark of a `diff-tree --stdin` request: git copies a stdin line that does not start with an object id to stdout,
+# so it comes back only after every item before it was answered. Output cut anywhere, even between two complete sections
+# with exit code 0, lacks it, and the whole batch is dropped.
+BATCH_END = "\x02harness-end-of-batch\n"
+
+
+def _full(*ids) -> bool:
+    return all(isinstance(i, str) and FULL_ID_RE.fullmatch(i) for i in ids)
+
+
+def _git_bytes(args: list[str], stdin: str | None = None) -> bytes | None:
+    """stdout of a successful git call, else None."""
+    try:
+        r = subprocess.run(["git", *args], capture_output=True, input=None if stdin is None else stdin.encode("ascii"))
+    except OSError:
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def _text(raw: bytes) -> str:
+    """The decoding git() applies (utf-8 with replacement, universal newlines)."""
+    return raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
+class _Repo:
+    """What one command has learned about one repository. `usable` is False when answers must not be remembered."""
+
+    def __init__(self, common: Path):
+        self.common = common
+        self.usable = self._plain_history()
+        self.commits: dict[str, tuple[int, str, tuple[str, ...]]] = {}  # id -> (commit time, tree, parents)
+        self.present: dict[str, bool] = {}  # id -> it is a commit in this repository now
+        self.answers: dict[str, bytes] = {}
+        self.generation: dict[str, int] = {}
+
+    def _plain_history(self) -> bool:
+        if any(os.environ.get(k) for k in ("GIT_REPLACE_REF_BASE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE")):
+            return False
+        if (self.common / "shallow").exists() or (self.common / "info" / "grafts").exists():
+            return False
+        replaced = _git_bytes(["for-each-ref", "--count=1", "--format=%(objectname)", "refs/replace"])
+        return replaced is not None and not replaced.strip()
+
+    # -- commit graph ----------------------------------------------------------
+
+    def know(self, ids) -> None:
+        """Find out which ids are commits here now, and read the history of those not yet in the graph."""
+        ask = [i for i in dict.fromkeys(ids) if _full(i) and i not in self.present]
+        if not ask:
+            return
+        out = _git_bytes(["cat-file", "--batch-check"], "".join(i + "\n" for i in ask))
+        rows = [] if out is None or not out.endswith(b"\n") else [line.split() for line in _text(out).splitlines()]
+        if len(rows) != len(ask) or any(row[:1] != [i] for row, i in zip(rows, ask)):  # one answer per id, in order
+            return
+        self.present.update(dict.fromkeys(ask, False))  # forgotten when the lock is taken (_under_lock)
+        for parts in rows:
+            if len(parts) == 3 and parts[1] == "commit":
+                self.present[parts[0]] = True
+        missing = [i for i in ask if self.present.get(i) and i not in self.commits]
+        if missing:
+            # what is already in the graph (and still exists) has its whole history there, so it need not be read again
+            known = [i for i, ok in self.present.items() if ok and i in self.commits]
+            if not self._read_history(missing, known):
+                self._read_history(missing, [])
+
+    def _read_history(self, wanted: list[str], known: list[str]) -> bool:
+        out = _git_bytes(["rev-list", "--no-commit-header", "--format=%H %ct %T %P", "--ignore-missing", "--stdin"],
+                         "".join(i + "\n" for i in wanted) + "".join("^" + i + "\n" for i in known))
+        # A cut answer cannot pass the closure check below: every listed commit is wanted or an ancestor of a wanted one,
+        # so a missing line leaves a wanted id or a listed parent unknown. The final line end rules out a cut inside a
+        # line, which could drop a second parent.
+        if out is None or not out.endswith(b"\n"):
+            return False
+        rows = {}
+        try:
+            for line in _text(out).splitlines():
+                i, ts, tree, *parents = line.split()
+                rows[i] = (int(ts), tree, tuple(parents))
+        except ValueError:
+            return False
+        merged = {**self.commits, **rows}
+        if any(i not in merged for i in wanted) or any(p not in merged for row in rows.values() for p in row[2]):
+            return False
+        self.commits = merged
+        return True
+
+    def commit(self, i: str) -> tuple[int, str, tuple[str, ...]] | None:
+        """(time, tree, parents) of a commit that exists in this repository, else None."""
+        if not self.usable or not _full(i):
+            return None
+        self.know([i])
+        row = self.commits.get(i) if self.present.get(i) else None
+        if row:  # the parents of an existing commit exist too (shallow history is never remembered)
+            for p in row[2]:
+                self.present.setdefault(p, True)
+        return row
+
+    def _generation_of(self, i: str) -> int:
+        gen, stack = self.generation, [i]
+        while stack:
+            node = stack[-1]
+            todo = [p for p in self.commits[node][2] if p not in gen]
+            if todo:
+                stack += todo
+                continue
+            stack.pop()
+            gen[node] = 1 + max((gen[p] for p in self.commits[node][2]), default=0)
+        return gen[i]
+
+    def reaches(self, a: str, b: str) -> bool:
+        """a is b or an ancestor of b. Both are in the graph. An ancestor always has a lower generation number."""
+        low = self._generation_of(a)
+        self._generation_of(b)
+        seen, stack = {b}, [b]
+        while stack:
+            node = stack.pop()
+            if node == a:
+                return True
+            for p in self.commits[node][2]:
+                if p not in seen and self.generation[p] >= low:
+                    seen.add(p)
+                    stack.append(p)
+        return False
+
+    # -- diffs ------------------------------------------------------------------
+
+    def tree_diffs(self, pairs) -> None:
+        """Read the raw diff of every (base commit, target commit) pair not yet known, in one git call."""
+        want = {}
+        pairs = list(pairs)
+        self.know([i for pair in pairs for i in pair])
+        for base, target in pairs:
+            b, t = self.commit(base), self.commit(target)
+            if b and t and b[1] != t[1] and f"raw {b[1]} {t[1]}" not in self.answers:
+                want[f"{b[1]} {t[1]}"] = None
+        if not want:
+            return
+        out = _git_bytes(["diff-tree", "--stdin", "-r", "--raw", "--no-abbrev", "--no-renames", "-z"],
+                         "".join(line + "\n" for line in want) + BATCH_END)
+        found = None if out is None else _raw_sections(out, list(want))
+        for line, value in (found or {}).items():
+            self.answers["raw " + line] = value
+
+    def raw_diff(self, base: str, target: str) -> bytes | None:
+        """`git diff-tree -r --raw -z base target` for two existing commits, else None."""
+        if not self.usable:
+            return None
+        b, t = self.commit(base), self.commit(target)
+        if not b or not t:
+            return None
+        if b[1] == t[1]:
+            return b""
+        key = f"raw {b[1]} {t[1]}"
+        if key not in self.answers:
+            self.tree_diffs([(base, target)])
+        return self.answers.get(key)
+
+    def file_lists(self, shas) -> None:
+        """Read `diff-tree --name-only -r -m --root` of every commit not yet known, in one git call."""
+        self.know(shas)
+        want = [i for i in dict.fromkeys(shas) if self.present.get(i) and "names " + i not in self.answers]
+        if not want:
+            return
+        out = _git_bytes(["-c", "core.quotepath=off", "diff-tree", "--stdin", "--format=%x01%H", "--name-only", "-r",
+                          "-m", "--root"], "".join(i + "\n" for i in want) + BATCH_END)
+        found = None if out is None else _list_sections(_text(out), want)
+        for i, lines in (found or {}).items():
+            if lines:  # a commit git printed nothing for is asked on its own
+                self.answers["names " + i] = "\n".join(lines).encode("utf-8")
+
+    def file_list(self, sha: str) -> str | None:
+        """The text git() would return for that file list, else None (ask git)."""
+        if not self.usable or not self.commit(sha):
+            return None
+        key = "names " + sha
+        if key not in self.answers:
+            try:
+                self.answers[key] = git("-c", "core.quotepath=off", "diff-tree", "--no-commit-id", "--name-only", "-r",
+                                        "-m", "--root", sha).encode("utf-8")
+            except GitError:
+                return None
+        return self.answers[key].decode("utf-8", errors="replace").strip()
+
+
+def _raw_sections(out: bytes, lines: list[str]) -> dict[str, bytes] | None:
+    """`diff-tree --stdin -z` output of the tree pairs `lines`, cut per pair. None unless every requested pair is there,
+    in order, every entry is complete (modes, both ids, status, path, terminators) and the end mark closes it."""
+    end = BATCH_END.encode("ascii")
+    if not out.endswith(end):
+        return None
+    out = out[:-len(end)]
+    found, pos = {}, 0
+    for line in lines:
+        header = line.encode("ascii") + b"\n"
+        if not out.startswith(header, pos):
+            return None
+        pos = start = pos + len(header)
+        while out.startswith(b":", pos):
+            meta_end = out.find(b"\0", pos)
+            path_end = out.find(b"\0", meta_end + 1)
+            if meta_end < 0 or path_end <= meta_end + 1 or not RAW_META_RE.fullmatch(out, pos, meta_end):
+                return None
+            pos = path_end + 1
+        found[line] = out[start:pos]
+    return found if pos == len(out) else None
+
+
+def _list_sections(out: str, shas: list[str]) -> dict[str, list[str]] | None:
+    """`diff-tree --stdin --format=%x01%H --name-only` output, cut per commit. None unless the end mark closes it, it
+    starts with a header and every header is a requested commit, in the order asked (a merge repeats its own)."""
+    if not out.endswith(BATCH_END):
+        return None
+    out = out[:-len(BATCH_END)]
+    if out and not out.endswith("\n"):
+        return None
+    found: dict[str, list[str]] = {}
+    current, at = None, -1
+    order = {sha: n for n, sha in enumerate(shas)}
+    for line in out.split("\n"):
+        if line.startswith("\x01"):
+            current = line[1:]
+            if current not in order or order[current] < at:
+                return None
+            at = order[current]
+            found.setdefault(current, [])
+        elif line:
+            if current is None:
+                return None
+            found[current].append(line)
+    return found
+
+
+_REPOS: dict[tuple, _Repo] = {}
+_COMMON: dict[tuple, Path] = {}
+_DIGESTS: dict[tuple[str, str], str] = {}
+_SEED: list = []  # the ledger last loaded: its commit ids are read in bulk
+
+
+def _context() -> tuple:
+    """What decides which repository a git call without cwd answers for."""
+    return (os.getcwd(), os.environ.get("GIT_DIR"), os.environ.get("GIT_COMMON_DIR"))
+
+
+def _bulk() -> bool:
+    """HARNESS_LEDGER_BULK=off: the original single git calls, for comparison and as a way back."""
+    return os.environ.get("HARNESS_LEDGER_BULK", "").lower() != "off"
+
+
+def _common_dir() -> Path:
+    key = (_context(), git)  # an answer of a replaced git() is not reused for the real one
+    if key not in _COMMON:  # a failure raises and is not remembered
+        _COMMON[key] = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+    return _COMMON[key]
+
+
+def _repo() -> _Repo | None:
+    if not _bulk():
+        return None
+    key = (_context(), git)
+    if key not in _REPOS:
+        try:
+            repo = _Repo(_common_dir())
+        except GitError:
+            return None
+        _REPOS[key] = repo
+    repo = _REPOS[key]
+    return repo if repo.usable else None
+
+
+def _reset_memo() -> None:
+    for store in (_REPOS, _COMMON, _DIGESTS, _CLASSIFIED):
+        store.clear()
+
+
+def _under_lock() -> None:
+    """What was read before the lock must not decide where it was negative: forget every "not a commit here" so git is
+    asked again, and drop everything when the history is no longer plain (shallow, grafts, replace refs)."""
+    if any(repo.usable and not repo._plain_history() for repo in _REPOS.values()):
+        _reset_memo()
+        return
+    for repo in _REPOS.values():
+        repo.present = {i: True for i, here in repo.present.items() if here}
+
+
+def _ledger_commits(data) -> tuple[list[str], list[str]]:
+    """(all commit ids the ledger names, the task commits)."""
+    other, task_commits = [], []
+    try:
+        for s in data.get("sprints", []):
+            other += [s.get("base"), s.get("closed_approval_head"), s.get("widened_from"),
+                      (s.get("regression") or {}).get("head")]
+            for t in s.get("tasks", []):
+                task_commits += t.get("commits") or []
+                other += t.get("after_close_commits") or []
+        other += [(data.get("approval") or {}).get(k) for k in ("head", "delivery_base")]
+    except (AttributeError, TypeError):
+        pass
+    task_commits = [c for c in task_commits if _full(c)]
+    return task_commits + [c for c in other if _full(c)], task_commits
+
+
+def _commit_parents(sha: str) -> list[str]:
+    repo = _repo() if _full(sha) else None
+    row = repo.commit(sha) if repo else None
+    return list(row[2]) if row else git("rev-list", "--parents", "-n", "1", sha).split()[1:]
+
+
+def _commit_time(sha: str) -> int:
+    repo = _repo() if _full(sha) else None
+    row = repo.commit(sha) if repo else None
+    return row[0] if row else int(git("show", "-s", "--format=%ct", sha))
+
+
 def main_root() -> Path:
     """Top of the main checkout, also when called from a linked worktree."""
     try:
-        common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+        common = _common_dir() if _bulk() else Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
     except GitError:
         return Path.cwd()
     return common.parent if common.name == ".git" else common
@@ -79,7 +405,9 @@ def load() -> dict:
     p = ledger_path()
     if not p.exists():
         return {"version": 1, "project": main_root().name, "sprints": [], "approval": None, "events": []}
-    return json.loads(p.read_text(encoding="utf-8"))
+    data = json.loads(p.read_text(encoding="utf-8"))
+    _SEED[:] = [data]
+    return data
 
 
 def save(data: dict) -> None:
@@ -238,8 +566,16 @@ def _docs_or_tests_only(sha: str) -> bool:
     if sha in _CLASSIFIED:
         return _CLASSIFIED[sha]
     try:
-        files = [f for f in git("-c", "core.quotepath=off", "diff-tree", "--no-commit-id", "--name-only", "-r", "-m",
-                                "--root", sha).splitlines() if f]
+        listing = None
+        repo = _repo() if _full(sha) else None
+        if repo:
+            if "names " + sha not in repo.answers and _SEED:
+                repo.file_lists(_ledger_commits(_SEED[0])[1] + [sha])
+            listing = repo.file_list(sha)
+        if listing is None:
+            listing = git("-c", "core.quotepath=off", "diff-tree", "--no-commit-id", "--name-only", "-r", "-m",
+                          "--root", sha)
+        files = [f for f in listing.splitlines() if f]
         answer = bool(files) and all(safe_non_code_path(f) for f in files)
     except Exception:
         return False
@@ -481,14 +817,21 @@ def _commit_product_diff_hash(base_sha: str, target_sha: str) -> str:
     agent_visibility._product_diff_snapshot builds the same digest from the working tree (FINGERPRINT_VERSION)."""
     if not base_sha or not target_sha:
         return ""
-    try:  # bytes, not git(): a path that is not UTF-8 must keep its exact bytes in the digest
-        r = subprocess.run(["git", "diff-tree", "--no-commit-id", "-r", "--raw", "--no-abbrev", "--no-renames", "-z",
-                            base_sha, target_sha], capture_output=True)
-    except OSError:
-        return ""
-    if r.returncode != 0:
-        return ""
-    tokens = r.stdout.decode("utf-8", errors="surrogateescape").split("\0")
+    if (base_sha, target_sha) in _DIGESTS:
+        return _DIGESTS[(base_sha, target_sha)]
+    repo = _repo() if _full(base_sha, target_sha) else None
+    raw = repo.raw_diff(base_sha, target_sha) if repo else None
+    remember = raw is not None
+    if raw is None:
+        try:  # bytes, not git(): a path that is not UTF-8 must keep its exact bytes in the digest
+            r = subprocess.run(["git", "diff-tree", "--no-commit-id", "-r", "--raw", "--no-abbrev", "--no-renames", "-z",
+                                base_sha, target_sha], capture_output=True)
+        except OSError:
+            return ""
+        if r.returncode != 0:
+            return ""
+        raw = r.stdout
+    tokens = raw.decode("utf-8", errors="surrogateescape").split("\0")
     entries: dict[str, tuple[str, str]] = {}
     for meta, rel in zip(tokens[0::2], tokens[1::2]):
         parts = meta.split()
@@ -501,6 +844,8 @@ def _commit_product_diff_hash(base_sha: str, target_sha: str) -> str:
         h.update(rel.encode("utf-8", errors="surrogateescape") + b"\0")
         h.update(b"<deleted-or-nonfile>" if mode == "000000" else f"{mode}:{oid}".encode("ascii"))
         h.update(b"\0")
+    if remember:
+        _DIGESTS[(base_sha, target_sha)] = h.hexdigest()
     return h.hexdigest()
 
 
@@ -713,6 +1058,39 @@ def is_test_path(f: str) -> bool:
             or ".test." in name or ".spec." in name)
 
 
+def _product_commit(task_commit: str) -> tuple[str, list[str]]:
+    """(cur, [task_commit back to cur]): every commit after cur is docs-only or tests-only."""
+    cur = task_commit
+    same_product = []
+    while True:
+        same_product.append(cur)
+        if not _docs_or_tests_only(cur):
+            break
+        prev = _commit_parents(cur)[:1]
+        if not prev:
+            break
+        cur = prev[0]
+    return cur, same_product
+
+
+def _prefetch_run_diffs(cur: str, roles: list[str], entries: list) -> None:
+    """Read in one call the diffs require_agent_run will compare. Only speeds up: it never fails and decides nothing."""
+    try:
+        repo = _repo()
+        if not repo or not repo.commit(cur):
+            return
+        here = os.path.normcase(str(main_root().resolve()))
+        wanted = {r.lower() for r in roles}
+        heads = {str(e.get("head_at_stop") or "") for e in entries
+                 if isinstance(e, dict) and str(e.get("type", "")).lower() in wanted
+                 and os.path.normcase(str(e.get("project") or "")) == here}
+        heads = [h for h in heads if _full(h)]
+        repo.know(heads)
+        repo.tree_diffs([(h, cur) for h in heads if repo.commit(h) and repo.reaches(h, cur)])
+    except (Exception, SystemExit):
+        _reset_memo()
+
+
 def require_agent_run(role: str, task_commit: str, what: str, min_start: float | None = None,
                       field: str = "start") -> float:
     """A pass/accepted result needs a finished run of that agent role that started after the task's last commit, as
@@ -721,17 +1099,8 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
     try:
         # docs-only and tests-only commits do not make a run stale (logs, backlog, the test agent's own tests are
         # committed after its run); a commit that touches product code does. Same strict rule as recompute (B16).
-        cur = task_commit
-        same_product = []  # task_commit back to cur: every commit after cur is docs-only or tests-only
-        while True:
-            same_product.append(cur)
-            if not _docs_or_tests_only(cur):
-                break
-            prev = [c for c in git("rev-list", "--parents", "-n", "1", cur).split()[1:2]]
-            if not prev:
-                break
-            cur = prev[0]
-        since = int(git("show", "-s", "--format=%ct", cur))
+        cur, same_product = _product_commit(task_commit)
+        since = _commit_time(cur)
     except (GitError, ValueError, ImportError):
         sys.exit(f"ledger: cannot read the time of commit {task_commit[:12]}")
     here = os.path.normcase(str(main_root().resolve()))
@@ -739,6 +1108,7 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
         agent_entries = _agents_state()
     except (OSError, ValueError) as exc:
         sys.exit(f"ledger: cannot read agent evidence: {exc}")
+    _prefetch_run_diffs(cur, [role], agent_entries)
     runs = []
     for e in agent_entries:
         try:
@@ -1051,7 +1421,7 @@ def require_current_target(target: str, base: str) -> None:
 def commit_code_paths(sha: str) -> list[str]:
     """Paths of commit sha that are not strictly non-code. A two-parent merge is compared with the automatic merge of
     its parents, so only conflicted paths and hand-made changes count; joining histories cleanly adds nothing."""
-    parents = git("rev-list", "--parents", "-n", "1", sha).split()[1:]
+    parents = _commit_parents(sha)
     listing = ("diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames")
     files: list[str] = []
     if len(parents) == 2:
@@ -1062,10 +1432,28 @@ def commit_code_paths(sha: str) -> list[str]:
         tree, *conflicted = r.stdout.split("\0")
         files = conflicted + git(*listing, tree, sha).split("\0")
     elif parents:  # an ordinary commit; an octopus merge is compared with its first parent
-        files = git(*listing, parents[0], sha).split("\0")
+        repo = _repo() if _full(sha) else None
+        raw = repo.raw_diff(parents[0], sha) if repo else None
+        if raw is None:
+            files = git(*listing, parents[0], sha).split("\0")
+        else:  # the paths of the raw diff are the names; strip() as git() does
+            files = "".join(p + "\0" for p in _text(raw).split("\0")[1::2]).strip().split("\0")
     else:
         files = git(*listing, "--root", sha).split("\0")
     return sorted({f for f in files if f and not GENERATED_REPORT_RE.match(f) and not safe_non_code_path(f)})
+
+
+def _prefetch_parent_diffs(shas) -> None:
+    """Read in one call the first-parent diffs commit_code_paths will ask for. Only speeds up; never fails."""
+    try:
+        repo = _repo()
+        if not repo:
+            return
+        repo.know(shas)
+        rows = [(sha, repo.commit(sha)) for sha in shas]
+        repo.tree_diffs([(row[2][0], sha) for sha, row in rows if row and len(row[2]) == 1])
+    except (Exception, SystemExit):
+        _reset_memo()
 
 
 def unrecorded_code_commits(delta: set[str], candidates: list[dict]) -> list[str]:
@@ -1074,6 +1462,7 @@ def unrecorded_code_commits(delta: set[str], candidates: list[dict]) -> list[str
     if not candidates:
         return []
     recorded = {sha for sprint in candidates for task in sprint["tasks"] for sha in task.get("commits", [])}
+    _prefetch_parent_diffs(delta - recorded)
     return [sha for sha in sorted(delta - recorded) if commit_code_paths(sha)]
 
 
@@ -1378,6 +1767,12 @@ def c_reopen(a, d):
 
 
 def is_ancestor(a: str, b: str) -> bool:
+    repo = _repo() if _full(a, b) else None
+    if repo:
+        # read the whole ledger's history with the first question
+        repo.know([a, b] + (_ledger_commits(_SEED[0])[0] if _SEED and a not in repo.present else []))
+        if repo.commit(a) and repo.commit(b):
+            return repo.reaches(a, b)
     r = subprocess.run(["git", "merge-base", "--is-ancestor", a, b], capture_output=True)
     if r.returncode == 0:
         return True
@@ -1670,10 +2065,48 @@ def main(argv=None) -> int:
     x = sub.add_parser("ack-errors"); x.add_argument("--reason", required=True, help="why the open hook errors are acknowledged")
     a = p.parse_args(argv)
     fn = globals()["c_" + a.cmd.replace("-", "_")]
+    _reset_memo()
+    try:
+        return _run(a, fn)
+    finally:
+        _reset_memo()
+
+
+def _warm(a) -> None:
+    """Before the lock: read the immutable history a writing command is likely to ask for, so other writers do not
+    wait for it. Nothing is decided or changed here; the command loads the ledger again under the lock. Never fails."""
+    try:
+        if a.cmd not in ("verify", "review", "sprint-regression", "approve", "review-commit", "link-commit",
+                         "record-supersession", "sprint-set", "reopen") or not _bulk():
+            return
+        if a.cmd in ("approve", "review-commit", "record-supersession") and not REQ_ID_RE.fullmatch(a.request_id or ""):
+            return  # the command will refuse; read nothing for it
+        data = load()
+        repo = _repo()
+        if not repo:
+            return
+        every, task_commits = _ledger_commits(data)
+        repo.know(every)
+        if a.cmd != "approve":  # approve may refuse early; its checks read in bulk when they need to
+            repo.file_lists(task_commits)
+        roles = [r.strip() for r in (getattr(a, "by", None) or "").split(",") if r.strip()]
+        if a.cmd in ("verify", "review", "sprint-regression") and roles and getattr(a, "result", "pass") in ("pass", "accepted"):
+            if a.cmd == "sprint-regression":
+                tip = resolve(a.head) if a.head else head()
+            else:
+                tip = find_task(data, a.id)[1]["commits"][-1]
+            _prefetch_run_diffs(_product_commit(tip)[0], roles, _agents_state())
+    except (Exception, SystemExit):
+        _reset_memo()  # nothing half-read is kept
+
+
+def _run(a, fn) -> int:
     try:
         if a.cmd in READ_ONLY:
             return fn(a, load()) or 0
+        _warm(a)
         with locked() as d:
+            _under_lock()
             return fn(a, d) or 0
     except GitError as e:
         if a.cmd == "commit-hook":

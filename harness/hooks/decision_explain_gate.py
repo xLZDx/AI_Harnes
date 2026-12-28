@@ -43,7 +43,7 @@ GIT_HASH_RE = re.compile(r'\([0-9a-f]{7,40}\)', re.IGNORECASE)  # "(dc47d8a)" is
 REAL_DECISION_RE = re.compile(r'(?:D-?\d+[A-Z]?|DEC-\d+[A-Z]?)', re.IGNORECASE)  # D-1, D1, D-2b, DEC-7
 # Task / sprint / finding ids: S00, S11-T1, S13-R4, ST-SEC-01.01#1 ... are never decision refs.
 TASK_ID_RE = re.compile(r'(?:S\d+(?:[-.][A-Z]*\d+[A-Z]?)*|ST-[A-Z0-9.\-#]+|[A-Z]+-[A-Z]+-\d[\w.\-]*|.*#.*)', re.IGNORECASE)
-LOG_CODE_RE = re.compile(r'^\s*(?:[#>*\-|]+\s*)*\**([A-Z][A-Z0-9]*-\d+[A-Z]?)\**\s*(?:[:.)|—–\-]|$|\s)', re.IGNORECASE)
+LOG_CODE_RE = re.compile(r'^\s*(?:[#>*\-|]\s*)*\**([A-Z][A-Z0-9]*-\d+[A-Z]?)\**\s*(?:[:.)|—–\-]|$|\s)', re.IGNORECASE)
 
 
 def project_codes(cwd: str) -> frozenset:

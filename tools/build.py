@@ -442,6 +442,77 @@ def posix(p) -> str:
     return str(p).replace("\\", "/")
 
 
+GROUPED_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
+SEPARATE_HOOKS = {"agent_visibility.py"}  # slow (about 6 s): it must not delay the other checks
+# wide limits, because the times of the checks in a group add up (measured sums: see run_hook_group.py)
+GROUP_TIMEOUT_S = 300
+GROUP_BUDGET_S = 240  # run_hook_group.py ends itself before the client limit, which would be a silent allow
+# Claude Code 2.1.296 tool name aliases that matter for matchers: old name -> current name
+CLAUDE_TOOL_ALIASES = {"Task": "Agent", "KillShell": "TaskStop", "KillBash": "TaskStop"}
+# Claude Code compares a matcher of only these characters exactly, alternative by alternative; anything else is an
+# unanchored regular expression, tested against the tool name and its old names
+CLAUDE_EXACT_MATCHER = re.compile(r"[A-Za-z0-9_|, -]+")
+
+
+def _claude_exact_names(matcher: str) -> set[str]:
+    return {CLAUDE_TOOL_ALIASES.get(a.strip(), a.strip()) for a in re.split(r"[|,]", matcher) if a.strip()}
+
+
+def _claude_matches(matcher: str, tool: str) -> bool:
+    if CLAUDE_EXACT_MATCHER.fullmatch(matcher):
+        return tool in _claude_exact_names(matcher)
+    names = [tool, *(old for old, new in CLAUDE_TOOL_ALIASES.items() if new == tool)]
+    return any(re.search(matcher, n) for n in names)
+
+
+def claude_tool_groups(hooks: list[dict]) -> list[tuple[str, list[dict]]]:
+    """(matcher, checks) entries of one tool event such that every tool runs exactly the checks its registry matchers
+    select today, once each, in registry order. Named tools with the same checks share one entry. A regular-expression
+    matcher also catches unnamed tools (it is unanchored), so it gets one more entry that excludes the named ones."""
+    if any(h["claude"] in ("", "*") for h in hooks):
+        raise ValueError("a match-all matcher on a grouped tool event is not supported")
+    tools: list[str] = []
+    for h in hooks:
+        for alt in h["claude"].split("|"):
+            name = CLAUDE_TOOL_ALIASES.get(alt, alt)
+            if re.fullmatch(r"[A-Za-z0-9_]+", alt) and name not in tools:
+                tools.append(name)
+    named = [n for t in tools for n in [t, *(o for o, new in CLAUDE_TOOL_ALIASES.items() if new == t)]]
+    sets: dict[tuple, list[str]] = {}
+    for tool in tools:
+        picked = tuple(i for i, h in enumerate(hooks) if _claude_matches(h["claude"], tool))
+        sets.setdefault(picked, []).extend(n for n in named if CLAUDE_TOOL_ALIASES.get(n, n) == tool)
+    entries = [("|".join(names), [hooks[i] for i in picked]) for picked, names in sets.items()]
+    patterns: dict[str, list[dict]] = {}
+    for h in hooks:
+        if not CLAUDE_EXACT_MATCHER.fullmatch(h["claude"]):
+            patterns.setdefault(h["claude"], []).append(h)
+    entries += [(f"^(?!(?:{'|'.join(named)})$).*(?:{pattern})", checks) for pattern, checks in patterns.items()]
+    return entries
+
+
+def claude_grouped_event(event: str, hooks: list[dict], hooks_dir: Path, python: str) -> list[dict]:
+    """The hook groups of one Claude tool event: several checks in one run_hook_group.py process."""
+    order = {id(h): i for i, h in enumerate(hooks)}
+    entries = claude_tool_groups([h for h in hooks if h["script"] not in SEPARATE_HOOKS])
+    entries += [(h["claude"], [h]) for h in hooks if h["script"] in SEPARATE_HOOKS]
+    entries.sort(key=lambda e: order[id(e[1][0])])
+    out = []
+    for matcher, checks in entries:
+        if len(checks) == 1:
+            args = [str(hooks_dir / "run_hook.py"), checks[0]["script"], "--harness-client=claude"]
+            timeout, status = checks[0]["timeout"], checks[0]["status"]
+        else:
+            args = [str(hooks_dir / "run_hook_group.py"), *(h["script"] for h in checks), "--harness-client=claude",
+                    f"--budget={GROUP_BUDGET_S}"]
+            kind = "tool call" if event == "PreToolUse" else "tool result"
+            timeout, status = GROUP_TIMEOUT_S, f"harness {kind} checks ({len(checks)})"
+        entry = {"type": "command", "command": python, "args": ["-s", "-X", "utf8", *args], "timeout": timeout,
+                 "statusMessage": status}
+        out.append({"matcher": matcher, "hooks": [entry]})
+    return out
+
+
 def hook_config(client: str, hooks_dir: Path, python: str) -> dict:
     """Hooks section for one client, grouped by event and matcher in registry order."""
     reg = json.loads((SRC / "hooks" / "registry.json").read_text(encoding="utf-8"))
@@ -467,6 +538,13 @@ def hook_config(client: str, hooks_dir: Path, python: str) -> dict:
             groups[-1]["hooks"].append(entry)
         else:
             groups.append({**({"matcher": matcher} if matcher else {}), "hooks": [entry]})
+    # Group entries only for a Windows build: only there can the runner's native time limit still refuse a call. The
+    # target system is not named at build time, so it is taken to be the system that builds.
+    if client == "claude" and os.name == "nt":
+        for event in GROUPED_EVENTS:
+            hooks = [h for h in reg["hooks"] if h["event"] == event and client in h]
+            if hooks:
+                out[event] = claude_grouped_event(event, hooks, hooks_dir, python)
     return out
 
 
@@ -480,7 +558,7 @@ def emit_hooks(manifest: dict, client_dir: Path, client: str, home_dir: Path, py
     hooks_out = client_dir / "hooks"
     hooks_out.mkdir(parents=True, exist_ok=True)
     for f in sorted((SRC / "hooks").glob("*.py")):
-        if f.name == "antigravity_adapter.py":
+        if f.name == "antigravity_adapter.py" or (f.name == "run_hook_group.py" and client != "claude"):
             continue
         shutil.copy2(f, hooks_out / f.name)
     (hooks_out / "codex_policy.json").write_text(json.dumps({"model": CODEX_MODEL, "effort": CODEX_EFFORT}) + "\n",
