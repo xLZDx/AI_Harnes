@@ -1,6 +1,7 @@
 """HK-HOOK-GROUP.2: the faster Stop / UserPromptSubmit checks must answer as before, never pass on a stale index and
 say when they did not finish. The comparison side is `git archive f2ec681` (main before the sprint).
 Run: python -u tests/test_s54_hook_speed.py"""
+import hashlib
 import importlib.util
 import json
 import os
@@ -68,6 +69,14 @@ if name == "session_close_gate" and hasattr(m, "_feed_facts"):
         count["fed"] += len(chunk)
         return real_feed(state, chunk)
     m._feed_facts = feed
+if spec.get("deny"):  # the folder exists, but stat() of it and of what is in it is refused
+    import os
+    real_stat = os.stat
+    def refused(p, *a, **kw):
+        if str(p).lower().startswith(spec["deny"].lower()):
+            raise PermissionError(13, "Access is denied", str(p))
+        return real_stat(p, *a, **kw)
+    os.stat = refused
 for k, v in spec.get("set", {}).items():
     setattr(m, k, v)
 for k, secs in spec.get("slow", {}).items():
@@ -599,7 +608,7 @@ def test_p4_merged_blocks_only_when_clean_and_cache_follows_the_repo():
     w.merge("work")
     out, gits = w.stop()
     assert out.get("decision") == "block" and str(wt).lower() in out["reason"].lower(), (out, gits)
-    assert "git worktree remove" in out["reason"]
+    assert "scratch_cleanup.py" in out["reason"] and "remove --force" not in out["reason"], out
     ctx, gits = w.reminder()
     assert "(merged, still present)" in ctx and gits == [], (ctx, gits)
     out, gits = w.stop()  # unchanged: only the cleanliness is asked again
@@ -774,6 +783,213 @@ def test_p6_same_lines_are_recognised_as_before():
     diff = [(x, o, n) for x, o, n in zip(lines, *found) if o != n]
     assert not diff, diff[:10]
     assert sum(1 for x in found[1] if x == "AB-1") > 100  # the random lines do exercise matches
+
+
+# ---------------------------------------------------------------- 7: behaviour added after the tests above
+def test_p7_a_tag_named_origin_main_is_not_the_default_branch():
+    """Red when: DEFAULT_REFS of worktree_policy goes back to short names (git resolves a tag first)."""
+    w = World()
+    wt = w.add("work")
+    h.commit(wt, "w.txt", "1\n", "work 1")
+    head = w.g(wt, "rev-parse", "HEAD")
+    w.g(w.repo, "tag", "origin/main", head)
+    assert w.g(w.repo, "rev-parse", "origin/main") == head  # the short name really means the tag
+    for extra in ({}, {"GIT_NAMESPACE": "hv2"}):  # from the files; the override makes the hook ask git
+        out, gits = w.stop(extra=extra)
+        assert out == {}, (extra, out, gits)
+        assert "(merged" not in w.reminder(extra=extra)[0], extra
+    assert any("refs/remotes/origin/main" in g for g in w.stop(extra={"GIT_NAMESPACE": "hv2"})[1])  # git was asked
+    w.merge(head)  # positive control: the local main branch now holds the commit
+    for extra in ({}, {"GIT_NAMESPACE": "hv2"}):
+        assert w.stop(extra=extra)[0].get("decision") == "block", extra
+
+
+def test_p7_replace_refs_and_grafts_switch_the_merge_cache_off():
+    """Red when: cacheable() answers True with replace refs (loose or packed) or info/grafts present."""
+    for how in ("replace", "packed_replace", "grafts"):
+        w = World()
+        wt = w.add("work")
+        h.commit(wt, "w.txt", "1\n", "work 1")
+        head = w.g(wt, "rev-parse", "HEAD")
+        base = w.g(w.repo, "rev-parse", "HEAD")
+        h.commit(w.repo, "m.txt", "m\n", "on main")
+        tip = w.g(w.repo, "rev-parse", "HEAD")
+
+        def merged_by_git():
+            return h.git(w.repo, "merge-base", "--is-ancestor", head, "refs/heads/main").rc == 0
+
+        assert not merged_by_git() and w.stop()[0] == {}
+        cache = w.state / "worktree_policy" / "ancestor.json"
+        assert False in json.loads(cache.read_text(encoding="utf-8")).values()  # a stored answer to be ignored
+        grafts = w.repo / ".git" / "info" / "grafts"
+        if how == "grafts":
+            grafts.parent.mkdir(exist_ok=True)
+            grafts.write_text(f"{tip} {base} {head}\n", encoding="ascii", newline="\n")
+        else:
+            w.g(w.repo, "replace", "--graft", tip, base, head)
+            if how == "packed_replace":
+                w.g(w.repo, "pack-refs", "--all", "--prune")
+                assert not list((w.repo / ".git" / "refs" / "replace").glob("*"))
+        assert merged_by_git(), how
+        before = cache.read_text(encoding="utf-8")
+        assert w.stop()[0].get("decision") == "block", how
+        assert "(merged" in w.reminder()[0], how
+        assert cache.read_text(encoding="utf-8") == before, how  # nothing learnt under a rewrite is stored
+        if how == "grafts":
+            grafts.unlink()
+        else:
+            w.g(w.repo, "replace", "-d", tip)
+        assert not merged_by_git() and w.stop()[0] == {}, how
+
+
+def test_p7_a_folder_that_cannot_be_inspected_is_named_and_not_ordered_away():
+    """Red when: folder_state() takes a refused stat() for an absent folder (silence) or for a present, merged one."""
+    w = World()
+    wt = w.add("work")
+    h.commit(wt, "w.txt", "1\n", "work 1")
+    w.merge("work")
+    assert w.stop()[0].get("decision") == "block"  # positive control
+    out = w.stop(deny=str(wt))[0]
+    msg = out.get("systemMessage", "")
+    assert out.get("decision") != "block" and "NOT checked" in msg and "cannot be inspected" in msg, out
+    assert str(wt).lower() in msg.lower() and "scratch_cleanup" not in msg and "Remove it" not in msg, out
+    ctx = w.reminder(deny=str(wt))[0]
+    assert "1 folder(s); they were not checked" in ctx and "(merged" not in ctx, ctx
+
+
+def test_p7_a_failing_merge_check_is_not_checked_and_is_not_remembered():
+    """Red when: ancestors() reads any non-zero merge-base code as "not merged" (or caches it), or as "merged"."""
+    w = World()
+    wt = w.add("work")
+    h.commit(wt, "w.txt", "1\n", "work 1")
+    w.merge("work")
+    base = w.g(w.repo, "rev-parse", "HEAD")
+    out, gits = w.stop(extra={"FAKEGIT_FAIL": base})  # rev-list and merge-base on this base both exit 128
+    assert any("merge-base" in g for g in gits) and not any("status" in g for g in gits), gits
+    assert out.get("decision") != "block" and "NOT checked" in out.get("systemMessage", ""), out
+    assert "git failed" in out["systemMessage"] and str(wt).lower() in out["systemMessage"].lower(), out
+    ctx = w.reminder(extra={"FAKEGIT_FAIL": base})[0]
+    assert "merge check failed for 1 folder" in ctx and "(merged" not in ctx, ctx
+    assert w.stop()[0].get("decision") == "block"  # the failure was not stored as an answer
+
+
+def test_p7_the_prompt_reminder_never_orders_a_removal():
+    """Red when: the UserPromptSubmit text says a folder must be, or has to be, removed."""
+    w = World()
+    merged = w.add("done")
+    h.commit(merged, "d.txt", "1\n", "done")
+    w.merge("done")
+    (merged / "d.txt").write_text("dirty\n", encoding="utf-8")
+    old = w.add("old")
+    ledger = w.state / "worktree_policy" / "scratch.jsonl"
+    rows = [json.loads(x) for x in ledger.read_text(encoding="utf-8").splitlines()]
+    rows[1]["ts"] = "2000-01-01T00:00:00+00:00"
+    ledger.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    ctx = w.reminder()[0]
+    assert f"{merged} (merged, still present)" in ctx and f"{old} (scratch worktree older than 24 h)" in ctx, ctx
+    low = ctx.lower()
+    for order in ("must", "remove it", "has to be", "should be removed", "remove --force", "git worktree remove"):
+        assert order not in low, (order, ctx)
+
+
+def test_p7_a_codex_log_over_the_time_limit_is_reported_as_not_checked():
+    """Red when: _codex_turn_evidence passes no deadline to current_turn, or OutOfTime ends the hook silently."""
+    rows = [codex(1, {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "fix"}]})]
+    rows += [codex(2 + i, {"type": "function_call_output", "call_id": f"c{i}", "output": "row"}) for i in range(2500)]
+    log = write("codex-long.jsonl", rows)
+    payload = stop_payload(log, turn_id="t1", last_assistant_message=CLAIM + "\nEvidence: `never in any result`")
+    out, _count, cp = hook("unverified_claim_gate", payload, h.fresh("s54cx"), set={"TIME_LIMIT_S": 0.0})
+    assert out == {} and "NOT checked" in cp.stderr and "could not be read within" in cp.stderr, (out, cp.stderr)
+    assert "next stop continues" not in cp.stderr, cp.stderr  # nothing is saved for Codex
+    assert hook("unverified_claim_gate", payload, h.fresh("s54cx2"))[0].get("decision") == "block"  # control
+
+
+def test_p7_session_close_prints_one_object_for_a_note_and_a_block():
+    """Red when: session_close_gate.main() lets warn() and block() print a JSON line each."""
+    broken = h.mk_repo("s54broken")
+    (broken / ".harness").mkdir()
+    (broken / ".harness" / "ledger.json").write_text("{not json", encoding="utf-8")
+    log = write("one.jsonl", [user(1, "go"), use(2, "Edit", {"file_path": f"{project().as_posix()}/k.py"})])
+    payload = stop_payload(log, cwd=str(broken), last_assistant_message="ok.")
+    _out, _count, cp = hook("session_close_gate", payload, h.fresh("s54one"))
+    lines = [x for x in cp.stdout.splitlines() if x.strip()]
+    assert len(lines) == 1, cp.stdout
+    out = json.loads(lines[0])
+    assert out.get("decision") == "block" and "T1" in out["reason"], out
+    assert "cannot be read" in out.get("systemMessage", ""), out
+
+
+def test_p7_index_with_an_offset_in_mid_line_or_wrong_item_types_is_rebuilt():
+    """Red when: indexed_log drops the line-end check of the saved offset, or the check of list item types."""
+    a = agentio()
+    for p in a.state_dir("transcript_index").glob("*.json"):
+        p.unlink()
+    log = write("idx7.jsonl", ["q1", "q2", "q3"])
+    raw = log.read_bytes()
+    assert lines_state(a, log)[0] == ["q1", "q2", "q3"]
+    idx = index_file(a, log)
+
+    def saved(size, seen):  # length and digest are right, so only the property under test can reject it
+        idx.write_text(json.dumps({"size": size, "sha256": hashlib.sha256(raw[:size]).hexdigest(),
+                                   "state": {"seen": seen}}), encoding="utf-8")
+
+    saved(6, ["kept"])  # control: a line end is accepted
+    assert lines_state(a, log)[0] == ["kept", "q3"]
+    for size, seen in ((4, ["stale"]), (6, [1]), (6, ["ok", None]), (6, [["x"]])):
+        saved(size, seen)
+        assert lines_state(a, log)[0] == ["q1", "q2", "q3"], (size, seen)
+
+
+AUTH = r'''
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import _agentio as a
+res = {}
+for name, path in json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")).items():
+    d = {"transcript_path": path}
+    res[name] = {"forbids": a.operator_forbids_edit(d), "requests": a.operator_directly_requests_edit(d),
+                 "authorization": list(a.operator_edit_authorization(d)), "ids": a.operator_message_ids(d),
+                 "text": a.current_operator_text(d), "line": a.operator_edit_authorization_line(d),
+                 "snapshot": a._current_operator_snapshot(d), "paused": a.operator_paused(d)}
+Path(sys.argv[3]).write_text(json.dumps(res), encoding="utf-8")
+'''
+
+
+def test_p7_bad_lines_reach_the_authorization_readers_as_before():
+    """Red when: _line_records or a partial reader skips a malformed or non-object line of the current turn."""
+    ask = user(5, "fix the parser")
+    bad = {"junk": "not json", "array": "[1,2]", "number": "7", "string": '"text"', "null": "null",
+           "braces": "{bad}", "half_user": '{"type":"user","message":'}
+    logs, forbidden = {"clean": [ask], "blank": [ask, "", "   "]}, []
+    for name, line in bad.items():
+        logs[f"after_{name}"] = [ask, line]
+        logs[f"between_{name}"] = [ask, use(6, "Bash", {"command": "ls"}), line, result(6, "x")]
+        logs[f"before_{name}"] = [line, ask]
+        logs[f"earlier_{name}"] = [user(1, "review only"), line, ask]
+        forbidden += [f"after_{name}", f"between_{name}"]
+    logs["pause_then_junk"] = [user(1, "стоп"), "not json", "[1]"]
+    paths = {k: str(write(f"auth-{k}.jsonl", v)) for k, v in logs.items()}
+    paths["cut"] = str(write("auth-cut.jsonl", [ask, '{"type":"user","mess'], last=False))
+    forbidden.append("cut")
+    drv, man = ROOT / "auth.py", ROOT / "auth-man.json"
+    drv.write_text(AUTH, encoding="utf-8")
+    man.write_text(json.dumps(paths), encoding="utf-8")
+    got = {}
+    for tag, hooks in (("old", old_hooks()), ("new", NEW)):
+        out = ROOT / f"auth-{tag}.json"
+        cp = subprocess.run([h.PY, "-s", "-X", "utf8", str(drv), str(hooks), str(man), str(out)],
+                            env=env(ROOT / f"auth-state-{tag}"), capture_output=True, text=True, timeout=120)
+        assert cp.returncode == 0, cp.stderr[-3000:]
+        got[tag] = json.loads(out.read_text(encoding="utf-8"))
+    assert not [(n, k) for n in paths for k in got["old"][n] if got["old"][n][k] != got["new"][n][k]]
+    for name in paths:
+        r = got["new"][name]
+        if name in forbidden:
+            assert r["forbids"] and not r["requests"] and r["ids"] == [] and r["text"] is None, (name, r)
+        elif name != "pause_then_junk":
+            assert r["requests"] and not r["forbids"] and r["text"] == "fix the parser", (name, r)
+    assert got["new"]["pause_then_junk"]["paused"] is True and got["new"]["clean"]["paused"] is False
 
 
 if __name__ == "__main__":

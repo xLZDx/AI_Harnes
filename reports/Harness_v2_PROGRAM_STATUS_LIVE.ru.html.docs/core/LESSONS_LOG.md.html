@@ -1100,4 +1100,8 @@ HK-HOOK-GROUP.1 | SHORTCOMING | Making a rarely needed helper a top-level import
 HK-HOOK-GROUP | SHORTCOMING | Product files changed while testers ran in the same folder, so two complete green runs do not count as evidence. Layer: coordinator. Rule: a run that must count as evidence starts after the last product edit; runs before it are for finding defects only.
 
 HK-HOOK-GROUP.3 | SHORTCOMING | A parser checked that each part of a bulk answer was well formed, but not that the answer was complete, so an output cut exactly on a border passed. Layer: author; found by the functional-test-reviewer with a git that shortens its output. Rule: a batch answer carries a certain end mark or an exact count, and the test cuts it on the borders, not only in the middle.
+
+HK-HOOK-GROUP | SHORTCOMING | A complete run did not count as evidence, because the tester corrected a test file while it ran. Layer: coordinator and tester. Rule: test files are finished before an evidence run starts; the run itself edits nothing.
+
+HK-HOOK-GROUP | SHORTCOMING | A decision entry said that a gate no longer hides a module that cannot be loaded, but one of its two helper imports was still inside the catch-all. Layer: author; found by the code-reviewer. Rule: before writing &quot;no longer&quot;, list every import of the gate and check each one.
 </pre></main></body></html>
