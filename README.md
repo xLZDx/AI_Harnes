@@ -9,6 +9,18 @@ prompts, `hooks.json` and hook files, and leaves `config.toml` unchanged. Both i
 snapshot files they replace and write a restore script before changing them. Codex hook
 trust still requires review in Codex settings.
 
+## How hooks are started
+
+Every hook command runs through a runner that records metrics. `harness/hooks/run_hook.py` runs one check.
+`harness/hooks/run_hook_group.py` runs several checks one after another in one process and returns one result; only the
+Claude build uses it, for the tool events `PreToolUse`, `PostToolUse` and `PostToolUseFailure`. For every tool the same
+checks run as `harness/hooks/registry.json` selects, once each, in registry order. A group entry has a 60 s client limit
+and ends itself after 50 s with a refusal (`PreToolUse`) or an error (other events). A check file that is missing or does
+not compile refuses the tool call. `agent_visibility.py`, `Stop`, `UserPromptSubmit` and all other events, and the Codex,
+Antigravity and Cline builds, still start one process per check. `run_hook.py` is unchanged, so settings written by an
+older build keep working. To go back to them, use the installer's `restore.ps1`, or install the older build with the
+current `install_claude.py`; an installer from before the groups does not recognise a group entry and would keep it.
+
 ## Layout
 
 | Path | What it is |

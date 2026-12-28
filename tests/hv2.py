@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -128,6 +129,54 @@ def route(repo, files, body="+x = 1", *args, env=None):
 
 def agents(res):
     return [x["agent"] for x in res["reviewers"]]
+
+
+GROUPED_CLAUDE_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
+
+
+def claude_matches(matcher, tool):
+    """Claude Code matching: letters, digits, _ | , space - are exact alternatives, anything else is an unanchored
+    regular expression; Task is the old name of Agent."""
+    if matcher in (None, "", "*"):
+        return True
+    old = {"Task": "Agent"}
+    if re.fullmatch(r"[A-Za-z0-9_|, -]+", matcher):
+        return old.get(tool, tool) in {old.get(x.strip(), x.strip()) for x in re.split(r"[|,]", matcher)}
+    return any(re.search(matcher, n) for n in [tool] + {"Agent": ["Task"], "Task": ["Agent"]}.get(tool, []))
+
+
+def check_grouped_claude_wiring(hooks_cfg, registry_hooks, runner_dir, python):
+    """Every registry check of a grouped Claude tool event runs once for exactly the tools its matcher selects."""
+    for event in GROUPED_CLAUDE_EVENTS:
+        reg = [h for h in registry_hooks if h["event"] == event and "claude" in h]
+        tools = {a for h in reg for a in h["claude"].split("|") if re.fullmatch(r"[A-Za-z0-9_]+", a)}
+        tools |= {"Task", "Agent", "Glob", "TodoWrite", "TaskCreate", "mcp__pm-bridge__gpt_send_x", "mcp__other__lookup"}
+        wired = set()
+        for tool in sorted(tools):
+            ran = []
+            for g in hooks_cfg.get(event, []):
+                if not claude_matches(g.get("matcher"), tool):
+                    continue
+                for e in g["hooks"]:
+                    assert e["type"] == "command" and e["command"] == python, e
+                    a = e["args"]
+                    assert a[:3] == ["-s", "-X", "utf8"], e
+                    scripts = [x for x in a[4:] if not x.startswith("--")]
+                    flags = a[4 + len(scripts):]
+                    if len(scripts) == 1:
+                        one = [h for h in reg if h["script"] == scripts[0]]
+                        assert Path(a[3]) == Path(runner_dir) / "run_hook.py", e
+                        assert flags == ["--harness-client=claude"], e
+                        assert (e["timeout"], e["statusMessage"]) in [(h["timeout"], h["status"]) for h in one], e
+                    else:
+                        assert Path(a[3]) == Path(runner_dir) / "run_hook_group.py", e
+                        assert flags == ["--harness-client=claude", "--budget=50"] and e["timeout"] == 60, e
+                        assert e["statusMessage"], e
+                    ran += scripts
+            want = [h["script"] for h in reg if claude_matches(h["claude"], tool)]
+            assert sorted(ran) == sorted(want), (event, tool, sorted(ran), sorted(want))
+            wired |= set(ran)
+        assert wired == {h["script"] for h in reg}, (event, wired)
 
 
 def run_all(g):

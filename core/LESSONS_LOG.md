@@ -1026,3 +1026,9 @@ HK-TESTSTAND.1 | FAILURE | A stricter rule for which processes a pause may stop 
 HK-TESTSTAND.1 | SHORTCOMING | "Only under the tool's folder" was taken for ownership: the first fix let one project change another project's environment in the same folder. Layer: author; found by GPT-PM. Rule: containment answers "where", ownership answers "whose"; a write path needs both, and the test must include a neighbour inside the allowed folder.
 
 HK-TESTSTAND.1 | SHORTCOMING | A gate fix that judged a runner payload as a joined line lost the quoting of words with spaces and removed empty words, which refused a permitted run and let two contrived ones through; the reviewer found all three. Layer: author and tester (no case with a spaced option value). Rule: when a command is rebuilt from words to be parsed again, rebuild it the way the program that runs it does, and test a value with a space and an empty value.
+
+HK-HOOK-GROUP.1 | SHORTCOMING | The design assumed that a matcher alternative stays the same set when it is split off, but Claude Code tests a mixed matcher as an unanchored expression, so splitting would have silently dropped a check from `NotebookEdit`. Layer: author, by reading the matcher code in the installed program. Rule: before regrouping hook matchers, read how the client matches them and compare the set of checks per tool name before and after.
+
+HK-HOOK-GROUP.1 | FAILURE | The time budget was a watchdog thread only, so a check that never releases the interpreter lock would have ended in a silent allow. Layer: author; found by the functional-test-reviewer. Rule: a time limit that must hold needs a mechanism that does not depend on the thing it limits.
+
+HK-HOOK-GROUP.1 | FAILURE | Only fd 1 was taken away from the checks, so a child that inherited stderr kept the client waiting after the budget. Layer: author; found by the functional-test-reviewer. Rule: a process that must be gone on time hands no child any of the caller's pipes.

@@ -273,6 +273,10 @@ def test_hook_config_wires_every_registry_script_through_run_hook_for_both_clien
         cfg = build.hook_config(client, hdir, py)
         ents = _entries(cfg)
         want = [h for h in reg if client in h]
+        if client == "claude":  # tool events are grouped: one process runs several checks
+            hv2.check_grouped_claude_wiring(cfg, reg, hdir, py)
+            ents = [x for x in ents if x[0] not in hv2.GROUPED_CLAUDE_EVENTS]
+            want = [h for h in want if h["event"] not in hv2.GROUPED_CLAUDE_EVENTS]
         assert len(ents) == len(want) > 0, (client, len(ents), len(want))
         by_event = collections.OrderedDict()
         for h in want:

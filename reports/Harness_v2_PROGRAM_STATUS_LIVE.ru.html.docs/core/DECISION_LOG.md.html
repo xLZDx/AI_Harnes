@@ -1634,4 +1634,46 @@ GPT-PM approved fdca52d (request 7561f0f0): S01-R7-01, S01-R7-02 and S04-R7-01 c
 The reviewer checked the environment rule, the link check and the process selection of fdca52d and found nothing.
 Decision: no sixth internal review round for this delta. The reviewers are chosen once per sprint; five rounds ran, and this change is three narrow corrections in one function pair that GPT-PM reviews as a commit and the tester covers by name.
 Tests (functional-test-reviewer, tree that became this commit): tests/test_s49_source_r1.py 47 passed, 0 failed; five tests added for these cases. The other two task files are unchanged since fdca52d (74 passed and 1 skipped, 16 passed, on its tree); all three are run again on this commit for the task verify. The tester did not run the new tests against fdca52d, so it is not shown by a run that they fail there.
+
+## 2026-12-28 - HK-HOOK-GROUP.1: Claude tool checks run in one process per event
+
+What: new `harness/hooks/run_hook_group.py`; `tools/build.py` writes group entries for the Claude `PreToolUse`,
+`PostToolUse` and `PostToolUseFailure` events; the installer and the project audit understand them;
+`hook_metrics.record_many` appends the rows of a group under one lock. `run_hook.py` is unchanged.
+
+Why: on Windows every Claude Bash call started 12 hook processes (10 before and 2 after the call); a bare Python start
+costs about 230 ms and each check about 200 ms more, so many sessions kept the processor at 100 %.
+
+Measured on 2026-12-28 in the source tree on a loaded machine, the 10 `PreToolUse` checks of a Bash call, 5 repeats,
+medians, ten parallel processes against one group: `git status` processor time 4.75 s against 1.22 s, wall time 1.49 s
+against 2.33 s (single runs from 1.26 s to 6.56 s against 1.69 s to 6.77 s); `ls` processor time 4.73 s against 1.27 s,
+wall time 5.75 s against 1.81 s. The processor time is the reliable gain; wall time on this machine varies too much to
+promise one.
+
+Matchers: Claude Code 2.1.296 (read from the installed program) tests a matcher with other characters than letters,
+digits, `_`, `|`, comma, space and `-` as an unanchored regular expression, and treats `Task` as the old name of
+`Agent`. The lessons recall matcher is such an expression, so it also selects `NotebookEdit`, `TodoWrite` or
+`TaskCreate`. The named tools therefore get exact entries, and one more entry with a negative lookahead keeps the
+expression for every other tool. This keeps the set of checks per tool as before; anchoring the expression was not done
+here because it changes which calls are checked.
+
+Refusals: a crashing check still does not refuse by itself. A missing or broken check file, bad group arguments, an
+internal runner error and the 50 s time budget refuse a `PreToolUse` call. There are no retries, no extra processes and
+no waiting loops.
+
+Rejected: one resident hook server (a hung server would affect every session); merging the `Stop` and
+`UserPromptSubmit` checks in this step (they are slow and would run one after another, see backlog B153).
+
+Two defects of the time budget, found by the functional-test-reviewer and fixed before the commit. First: a check that
+holds the interpreter lock (a runaway regular expression) stopped the watchdog thread, so the client limit would have
+ended in a silent allow. A native fallback now fires 4 s after the budget: on Windows a timer-queue timer whose
+callback is `ExitProcess`. It cannot write the reasons collected so far. On other systems it is `faulthandler`, which
+can only end with exit code 1, so there such a check still does not refuse the call. Second: a child process that
+inherited stderr kept the client&#x27;s pipe open after the budget (29 s instead of 2 s). While checks run, fd 1 and fd 2 now
+point to a temporary file and the result goes to private non-inheritable duplicates; the last 64 KB written straight to
+fd 1 or 2 are added to the notes on stderr.
+
+HK-HOOK-GROUP.1, existing tests changed (2026-12-28). `tests/test_s7_gaps.py` (`test_hook_config_wires_every_registry_script_through_run_hook_for_both_clients`) and `tests/test_hooks_dual.py` (`test_built_hook_files_contain_every_registry_entry_with_its_matcher`, `test_build_hook_config_function_matches_registry_for_both_clients`) expected one settings entry per check. The accepted design writes one entry per tool set for the three Claude tool events, so for these events they now require, through a helper with its own matcher in `tests/hv2.py`, that every registry check runs exactly once for exactly its tools, through the right runner, with the right flags and time limits. Codex and all other Claude events keep the old strict comparison. No longer compared for grouped events: the literal matcher text and the status text; the order of the checks is compared in the new file `tests/test_s54_hook_group.py`.
+
+HK-HOOK-GROUP.3, rules for fast database tests (operator order of 2026-12-28). The skill `functional-testing` has a new reference `fast-database-tests.md` with five rules (measure first, copy a ready schema, prove that it equals the real one, run independent work at the same time, split a file of more than three minutes before running it again) and the limit that no check is removed or weakened for speed; the skill and the agent `functional-test-reviewer` point to it. The example numbers (27 minutes to 3 minutes 43 seconds, 156 checks) are the operator&#x27;s report from another project and were not checked here. Rejected: putting the rules into `CORE.md`, which is close to the size limit of the Antigravity rule file and is loaded in every session.
 </pre></main></body></html>
