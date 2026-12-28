@@ -64,8 +64,8 @@ in the same message cancels the edit authorization.
 1. Implement only the accepted specification and sprint plan. Do not expand scope, refactor unrelated files, or change a
    public API contract without an explicit task requirement.
 2. Existing tests under `tests/` may be edited without asking the operator (operator 2026-12-27; the earlier ban is
-   lifted). When a test is obsolete because the contract changed, change it and record the reason in the decision log.
-   Never weaken, skip, or disable a test only to make a build pass: when the product is wrong, fix the implementation.
+   lifted). Record the reason for every changed or deleted existing test in the decision log. Never weaken, delete, skip,
+   or disable a test only to make a build pass: when the product is wrong, fix the implementation.
 3. For checks permitted by the project and operator, stop after three fix-and-check iterations if tests or type checks
    still fail. Report the root cause and attempts, then hand off to the operator or a more capable model. This limit does
    not authorize checks that are otherwise prohibited.

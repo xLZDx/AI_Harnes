@@ -1058,3 +1058,5 @@ B119 | SHORTCOMING | The first recount after a day skipped transcripts that had 
 HK-LAUNCHER.1 | SHORTCOMING | A rule change ordered by the operator was put into the same branch as a risky work-around and so waited a day for it. Layer: author. Rule: deliver an ordered rule change on its own, not together with code that may be withdrawn.
 
 HK-LAUNCHER.1 | SHORTCOMING | A finished tester run did not count as evidence twice: once the session folder was another checkout, once the machine was so loaded that git missed the 2 s limit of the snapshot. Layer: author. Rule: before starting a tester, make the tested worktree the session folder, measure that the snapshot answers in time, and read the start entry of the run; restart at once when it holds no commit.
+
+HK-LAUNCHER.1 | SHORTCOMING | Lifting the ban on editing tests dropped the word delete from the list of forbidden shortcuts and left the old ban in four backlog rows and one skill. Layer: author; two reviewers found it, the commit reviews did not. Rule: when a rule is lifted, compare the old and new lists of forbidden actions word by word, and search the open backlog and the skills for the old wording.
