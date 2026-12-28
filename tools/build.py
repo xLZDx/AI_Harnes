@@ -444,8 +444,9 @@ def posix(p) -> str:
 
 GROUPED_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 SEPARATE_HOOKS = {"agent_visibility.py"}  # slow (about 6 s): it must not delay the other checks
-GROUP_TIMEOUT_S = 60
-GROUP_BUDGET_S = 50  # run_hook_group.py ends itself before the client limit, which would be a silent allow
+# wide limits, because the times of the checks in a group add up (measured sums: see run_hook_group.py)
+GROUP_TIMEOUT_S = 300
+GROUP_BUDGET_S = 240  # run_hook_group.py ends itself before the client limit, which would be a silent allow
 # Claude Code 2.1.296 tool name aliases that matter for matchers: old name -> current name
 CLAUDE_TOOL_ALIASES = {"Task": "Agent", "KillShell": "TaskStop", "KillBash": "TaskStop"}
 # Claude Code compares a matcher of only these characters exactly, alternative by alternative; anything else is an
@@ -537,7 +538,9 @@ def hook_config(client: str, hooks_dir: Path, python: str) -> dict:
             groups[-1]["hooks"].append(entry)
         else:
             groups.append({**({"matcher": matcher} if matcher else {}), "hooks": [entry]})
-    if client == "claude":
+    # Group entries only for a Windows build: only there can the runner's native time limit still refuse a call. The
+    # target system is not named at build time, so it is taken to be the system that builds.
+    if client == "claude" and os.name == "nt":
         for event in GROUPED_EVENTS:
             hooks = [h for h in reg["hooks"] if h["event"] == event and client in h]
             if hooks:

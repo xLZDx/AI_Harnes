@@ -136,6 +136,13 @@ class OutOfTime(Exception):
     pass
 
 
+class GitFailed(Exception):
+    pass
+
+
+NO_TIME, NO_GIT, NO_REFLOG = "time limit reached", "git failed", "its creation commit cannot be read"
+
+
 def bounded_git(args, cwd, deadline):
     left = deadline - time.monotonic()
     if left < 0.2:
@@ -189,7 +196,7 @@ def git_state(path, deadline):
     """read_state() asked from git."""
     rc, head = bounded_git(["rev-parse", "HEAD"], path, deadline)
     if rc != 0 or not head:
-        return None
+        raise GitFailed
     rc, ref = bounded_git(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], path, deadline)
     names = [ref.replace("refs/remotes/", "")] if rc == 0 and ref else ["origin/main", "origin/master", "main", "master"]
     sha = ""
@@ -237,8 +244,6 @@ def ancestors(queries, deadline):
                     rc = bounded_git(["merge-base", "--is-ancestor", h, base], common, deadline)[0]
                     if rc in (0, 1) and time.monotonic() < deadline:
                         answers[h] = rc == 0
-                    else:
-                        result[(common, h, base)] = False
         except OutOfTime:
             pass
         for h, merged in answers.items():
@@ -255,10 +260,11 @@ def ancestors(queries, deadline):
 
 
 def merged_rows(rows, on_stop, deadline):
-    """(rows whose worktree still exists, has own commits and is already in the default branch; paths left unchecked).
+    """(rows whose worktree still exists, has own commits and is already in the default branch;
+    {path: why} for those that could not be judged).
     Own commits: HEAD differs from the commit the worktree was created at. When that is unknown the Stop event does not
     call it merged, and the reminder compares with the HEAD recorded in the ledger."""
-    states, unchecked, candidates = {}, set(), []
+    states, unchecked, candidates, no_reflog = {}, {}, [], []
     for row in rows:
         path = row.get("path")
         if not path or not os.path.isdir(path):
@@ -273,29 +279,38 @@ def merged_rows(rows, on_stop, deadline):
                     states[path] = git_state(path, deadline)
             except OutOfTime:
                 states[path] = None
-                unchecked.add(path)
+                unchecked[path] = NO_TIME
+            except GitFailed:
+                states[path] = None
+                unchecked[path] = NO_GIT
         if not states[path]:
             continue
         head, created, base, common = states[path]
         if created is None:
             if on_stop:
+                no_reflog.append((row, (common, head, base)))  # unknown, when it is in the default branch at all
                 continue
             created = row.get("start_head")
         if head != created:
             candidates.append((row, (common, head, base)))
-    answers = ancestors(dict.fromkeys(q for _, q in candidates), deadline)
-    unchecked.update(r["path"] for r, q in candidates if q not in answers)
+    answers = ancestors(dict.fromkeys(q for _, q in candidates + no_reflog), deadline)
+    for r, q in candidates + no_reflog:
+        if q not in answers:
+            unchecked[r["path"]] = NO_TIME if time.monotonic() >= deadline - 0.2 else NO_GIT
+    unchecked.update((r["path"], NO_REFLOG) for r, q in no_reflog if answers.get(q))
     return [r for r, q in candidates if answers.get(q)], unchecked
 
 
-def has_changes(path, deadline):
-    """Tracked or unignored changes in the worktree; True also when git cannot tell."""
+def tree_state(path, deadline):
+    """("clean" | "dirty" | "unknown", why unknown): tracked or unignored changes in the worktree."""
     try:
         rc, out = bounded_git(["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"],
                               path, deadline)
     except OutOfTime:
-        return True
-    return rc != 0 or bool(out)
+        return "unknown", NO_TIME
+    if rc != 0:
+        return "unknown", NO_GIT
+    return ("dirty" if out else "clean"), ""
 
 
 def deny(msg):
@@ -335,15 +350,32 @@ process with that folder as cwd, no junctions pointing outside it. Ask the opera
 branch (main/master) is never deleted."""
 
 
+def warn_stop(data, note):
+    """A visible, non-blocking message."""
+    if not note:
+        return
+    if agentio.client(data) == "codex":
+        sys.stderr.write(note + "\n")
+    else:
+        print(json.dumps({"systemMessage": note}, ensure_ascii=False))
+
+
 def stop(data):
     if data.get("agent_type") or data.get("stop_hook_active"):
         return
     sid = str(data.get("session_id"))
     deadline = time.monotonic() + TIME_BUDGET_S
-    merged, _ = merged_rows([r for r in ledger_rows() if r.get("sid") == sid], True, deadline)
-    dirty = {p: has_changes(p, deadline) for p in dict.fromkeys(r["path"] for r in merged)}
-    due = [r["path"] for r in merged if not dirty[r["path"]]]
+    merged, unknown = merged_rows([r for r in ledger_rows() if r.get("sid") == sid], True, deadline)
+    states = {p: tree_state(p, deadline) for p in dict.fromkeys(r["path"] for r in merged)}
+    due = [r["path"] for r in merged if states[r["path"]][0] == "clean"]  # never a removal order for unknown
+    unknown.update((p, why) for p, (state, why) in states.items() if state == "unknown")
+    note = ""
+    if unknown:
+        named = "; ".join(f"{p} ({why})" for p, why in list(unknown.items())[:10])
+        more = f" (+{len(unknown) - 10} more)" if len(unknown) > 10 else ""
+        note = f"[Worktree policy] Scratch worktrees NOT checked, do not remove them on this basis: {named}{more}"
     if not due:
+        warn_stop(data, note)
         return
     key = hashlib.sha1(((data.get("last_assistant_message") or "") + "|".join(due)).encode("utf-8", "replace")).hexdigest()[:16]
     seen_file = STATE / "stop_seen.json"
@@ -352,13 +384,20 @@ def stop(data):
     except Exception:
         seen = []
     if key in seen:
+        warn_stop(data, note)
         return
     try:
         STATE.mkdir(parents=True, exist_ok=True)
         seen_file.write_text(json.dumps((seen + [key])[-50:]), encoding="utf-8")
     except Exception:
         pass
-    print(json.dumps({"decision": "block", "reason": STOP_MSG % ", ".join(due)}, ensure_ascii=False))
+    out = {"decision": "block", "reason": STOP_MSG % ", ".join(due)}
+    if note:
+        if agentio.client(data) == "codex":  # Codex has no systemMessage output
+            sys.stderr.write(note + "\n")
+        else:
+            out["systemMessage"] = note
+    print(json.dumps(out, ensure_ascii=False))
     sys.exit(0)
 
 
@@ -386,8 +425,11 @@ def prompt(data):
             ctx += (" Scratch worktrees that must be removed after their merge: " + "; ".join(notes[:10]) +
                     ". Remove them after the CLAUDE.md section 9 checks.")
         if unchecked:
-            ctx += (f" Note: the merge check stopped at its {TIME_BUDGET_S:.0f} s time limit; "
-                    f"{len(unchecked)} folder(s) were not checked.")
+            if set(unchecked.values()) == {NO_TIME}:
+                ctx += (f" Note: the merge check stopped at its {TIME_BUDGET_S:.0f} s time limit; "
+                        f"{len(unchecked)} folder(s) were not checked.")
+            else:
+                ctx += f" Note: the merge check failed for {len(unchecked)} folder(s); they were not checked."
         if SKIPPED_LINES:
             ctx += f" Note: {SKIPPED_LINES} corrupt ledger line(s) were skipped."
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}},

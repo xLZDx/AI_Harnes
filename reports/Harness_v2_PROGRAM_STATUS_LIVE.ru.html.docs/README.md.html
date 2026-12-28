@@ -16,12 +16,25 @@ trust still requires review in Codex settings.
 Every hook command runs through a runner that records metrics. `harness/hooks/run_hook.py` runs one check.
 `harness/hooks/run_hook_group.py` runs several checks one after another in one process and returns one result; only the
 Claude build uses it, for the tool events `PreToolUse`, `PostToolUse` and `PostToolUseFailure`. For every tool the same
-checks run as `harness/hooks/registry.json` selects, once each, in registry order. A group entry has a 60 s client limit
-and ends itself after 50 s with a refusal (`PreToolUse`) or an error (other events). A check file that is missing or does
-not compile refuses the tool call. `agent_visibility.py`, `Stop`, `UserPromptSubmit` and all other events, and the Codex,
+checks run as `harness/hooks/registry.json` selects, once each, in registry order. A group entry has a 300 s client limit
+and ends itself after 240 s (250 s if a check never lets the watchdog run) with a refusal (`PreToolUse`) or an error
+(other events). A check file that is missing or does not compile refuses the tool call. Group entries are written only
+by a build made on Windows; a build made elsewhere keeps one process per check, because the build takes its own system
+as the target. `agent_visibility.py`, `Stop`, `UserPromptSubmit` and all other events, and the Codex,
 Antigravity and Cline builds, still start one process per check. `run_hook.py` is unchanged, so settings written by an
-older build keep working. To go back to them, use the installer&#x27;s `restore.ps1`, or install the older build with the
-current `install_claude.py`; an installer from before the groups does not recognise a group entry and would keep it.
+older build keep working.
+
+Undo and off switch: run the `restore.ps1` of the install&#x27;s snapshot folder. It puts `settings.json` back first, then
+the other files, and leaves `run_hook_group.py` in place for sessions that still name it. When hooks refuse the tool
+calls that would run it, type this one command in a PowerShell window of your own (not through a client tool call; no
+hook is involved), then restart the open sessions:
+
+```
+Copy-Item -LiteralPath &quot;&lt;snapshot-folder&gt;\settings.json&quot; -Destination &quot;$HOME\.claude\settings.json&quot; -Force
+```
+
+Installing an older build with the current `install_claude.py` also removes the group entries; an installer from before
+the groups does not recognise a group entry and would keep it.
 
 ## Layout
 

@@ -562,6 +562,14 @@ class OutOfTime(Exception):
     """A hook's own time limit is reached before its check is complete."""
 
 
+# The version of each saved state; a file of another version is never read and is pruned with the rest. Raise it when
+# a rule that derives the state changes: "session_close" for MINE_RE, GIT_C_RE, COMMIT_DIR_RES or _feed_facts
+# (session_close_gate.py) and _may_hold_tool_use or _line_records (here); "readable" for _check_rows or
+# _is_human_turn_start (unverified_claim_gate.py).
+INDEX_VERSIONS = {"session_close": 1, "readable": 1}
+TMP_KEPT_S = 24 * 3600  # a temporary file left by a killed write is removed after this
+
+
 def indexed_log(kind: str, transcript_path, fh, end: int, initial, feed, deadline=None):
     """(state over the whole lines of the first `end` bytes, the unfinished last line).
 
@@ -571,7 +579,7 @@ def indexed_log(kind: str, transcript_path, fh, end: int, initial, feed, deadlin
     saved, so the next run continues, and OutOfTime is raised."""
     index = state_dir("transcript_index")
     name = hashlib.sha256(str(Path(transcript_path).absolute()).encode("utf-8", "replace")).hexdigest()[:32]
-    path = index / f"{kind}-{name}.json"
+    path = index / f"{kind}-v{INDEX_VERSIONS.get(kind, 1)}-{name}.json"
     done, digest, state = 0, "", initial()
     try:
         saved = json.loads(path.read_text(encoding="utf-8"))
@@ -616,6 +624,9 @@ def indexed_log(kind: str, transcript_path, fh, end: int, initial, feed, deadlin
                 atomic_write_text(path, text)
                 for old in sorted(index.glob("*.json"), key=lambda p: p.stat().st_mtime)[:-INDEX_FILES_KEPT]:
                     old.unlink()
+                for old in index.glob(".*.tmp"):
+                    if time.time() - old.stat().st_mtime > TMP_KEPT_S:
+                        old.unlink()
         except OSError:
             pass  # another process pruned or replaced it
     if late:

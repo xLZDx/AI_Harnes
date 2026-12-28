@@ -110,6 +110,9 @@ def _codex_turn_evidence(transcript: Path) -> tuple[int, str] | None:
     return max(calls, len(results)), norm("\n".join(results))
 
 
+TIME_LIMIT_S = 20.0  # the hook is killed at 30 s, which would pass the answer unchecked and unsaid
+
+
 def _new_check() -> dict:
     return {"bad": False, "crash": ""}
 
@@ -135,8 +138,10 @@ def _check_rows(state: dict, chunk: bytes) -> dict:
 
 def _log_is_readable(transcript: Path, fh, end: int) -> bool:
     """The gate judges only a log whose every line parses. Each byte is checked once (_agentio.indexed_log). A row the
-    gate cannot handle raises AttributeError, so that it is logged as a hook error."""
-    state, tail = _agentio.indexed_log("readable", transcript, fh, end, _new_check, _check_rows)
+    gate cannot handle raises AttributeError, so that it is logged as a hook error. After TIME_LIMIT_S the progress is
+    saved and _agentio.OutOfTime is raised; the next stop continues."""
+    state, tail = _agentio.indexed_log("readable", transcript, fh, end, _new_check, _check_rows,
+                                       time.monotonic() + TIME_LIMIT_S)
     if tail:
         state = _check_rows(dict(state), tail)  # the unfinished last line is checked every time, never cached
     if state["bad"]:
@@ -220,7 +225,17 @@ def main() -> int:
     if len(message) < (CLAIM_MIN_CHARS if claim else MIN_CHARS):
         return 0
     transcript = data.get("transcript_path")
-    turn = turn_evidence(Path(transcript), kind) if transcript else None
+    try:
+        turn = turn_evidence(Path(transcript), kind) if transcript else None
+    except _agentio.OutOfTime:
+        note = (f"unverified_claim_gate: the log could not be read within {TIME_LIMIT_S:.0f} s, so this answer was "
+                "NOT checked; the next stop continues")
+        log({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "verdict": "check-timeout", "limit_s": TIME_LIMIT_S})
+        if kind == "codex":
+            sys.stderr.write(note + "\n")
+        else:
+            print(json.dumps({"systemMessage": note}, ensure_ascii=False))
+        return 0
     if turn is None:
         return 0  # cannot inspect the transcript: fail open
     calls, results = turn

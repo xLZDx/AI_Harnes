@@ -1078,3 +1078,15 @@ HK-HOOK-GROUP.1 | FAILURE | The time budget was a watchdog thread only, so a che
 HK-HOOK-GROUP.1 | FAILURE | Only fd 1 was taken away from the checks, so a child that inherited stderr kept the client waiting after the budget. Layer: author; found by the functional-test-reviewer. Rule: a process that must be gone on time hands no child any of the caller's pipes.
 
 HK-LAUNCHER.1 | SHORTCOMING | Three approvals of GPT-PM could not be used at first: two replies had no HEAD line because the request did not ask for it, and one request held the HEAD line twice because the example of the answer repeated it. Layer: author. Rule: a review request names HEAD exactly once, asks for a head line in words, and shows no example that repeats a control line.
+
+HK-HOOK-GROUP.1 | SHORTCOMING | A gate whose helper module could not be loaded ended with exit code 1, which the client counts as a pass, and two gates also swallowed the failure and ended with 0. Layer: author of the gates; found during HK-LAUNCHER (B154). Rule: for every refusing hook, remove each module it imports and check that the call is still refused.
+
+HK-HOOK-GROUP.2 | SHORTCOMING | "Cannot tell" was folded into "dirty" and unchecked folders were dropped, so a merged worktree passed Stop in silence; a saved index had no version, so a changed rule would have kept old facts; a hook time limit counted the lock wait. Layer: author; found by review. Rule: a check has three answers and reports the unknown one; anything derived and saved carries the version of the rule that derived it.
+
+HK-HOOK-GROUP.3 | FAILURE | The push checks read an editable cache, and its own text claimed that editing it equals editing the ledger; the ledger cannot change what git says about ancestry or changed files. Layer: author; found by review. Rule: a command that opens or proves delivery takes its facts from the source in the same process, never from a file the project can write.
+
+HK-HOOK-GROUP | SUCCESS | Three reviewers read the combined diff before the long test run and found one blocking and four serious points; the formal order would have found them after it. Why it worked: each got one focus and questions about failure (two processes at once, a full disk, a slow machine). The coordinator then checked the main claim against recorded times instead of taking it over. Rule: review a risky change before its regression, and measure the reviewer's number.
+
+HK-HOOK-GROUP | SHORTCOMING | A shared limit of 50 s for ten checks was taken from the old limit of one check (30 to 45 s), without adding up recorded times. Layer: author of the design. Rule: a limit shared by several steps is set from the measured sum, its maximum included, with a clear margin.
+
+HK-HOOK-GROUP.1 | FAILURE | The restore script would have removed the group runner and replaced hook files while the settings still named them, and an unusable temporary folder would have refused every call. Layer: author; found in review. Rule: for a hook change, walk through undo and failed set-up as carefully as the install, and switch the settings before touching what they name.

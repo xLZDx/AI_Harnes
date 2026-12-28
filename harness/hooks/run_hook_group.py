@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Group hook runner (HK-HOOK-GROUP.1): `python run_hook_group.py <script> <script> ... --harness-client=claude
---budget=50`.
+--budget=240`.
 
 One process runs several tool checks one after another, in the given order, and gives the client ONE result. Claude
 tool events only (PreToolUse, PostToolUse, PostToolUseFailure); run_hook.py still runs a single check and is unchanged.
@@ -9,21 +9,32 @@ Isolation: every check gets the same stdin bytes, its own stdout/stderr buffers,
 `__main__` module and fresh copies of every module of this folder; environment, working directory, sys.path, warning
 filters, signal handlers and the recursion limit are put back after each check.
 
-Result: every check runs even when an earlier one denied. PreToolUse: one JSON deny with all reasons, or exit code 2
+Result: every check runs even when an earlier one denied. A check that cannot load a module of this folder counts as a
+check that cannot be loaded (see load_failure in run_hook.py). PreToolUse: one JSON deny with all reasons, or exit code 2
 with all reasons on stderr when any check denied that way; otherwise ask > allow > nothing. A check that crashes does
 not deny by itself. A check whose file is missing or cannot be compiled DENIES in PreToolUse, and so does an internal
-error of this runner or bad arguments. `--budget` is the number of seconds after which a watchdog ends the process
-(exit code 2 for PreToolUse, 1 otherwise) before the client's own limit, which would be a silent allow.
+error of this runner or bad arguments. When a crashed or unloadable check does not decide the exit code and other output
+is delivered, a systemMessage names it, because the client shows nothing else of a crash at exit code 0.
+
+Time limits: `--budget` is the number of seconds after which a watchdog ends the process (exit code 2 for PreToolUse,
+1 otherwise) before the client's own limit, which would be a silent allow. The build sets 300 s for the client, 240 s
+for the budget and 250 s for the fallback below. The limits are wide on purpose: the checks used to run side by side,
+now their times add up. Over 4,670 real Bash calls the sum of the ten checks had a median of 2.2 s, a 99th percentile of
+6.9 s and a maximum of 44.9 s, and machine load multiplies it; a limit near the real sums would refuse ordinary calls.
+An expired budget writes one metrics row (the running check, decision "error", reason "timeout").
 
 The watchdog is a thread and writes the reasons collected so far. It needs the interpreter lock, which one long C call
 (a runaway regular expression) never releases, so a native fallback fires NATIVE_MARGIN_S later. The fallback CANNOT
-write the reasons or anything else: the process just ends. On Windows it is a timer-queue timer whose callback is
+write the reasons, a metrics row or anything else: the process just ends. On Windows it is a timer-queue timer whose callback is
 ExitProcess (exit code 2 for PreToolUse, 1 otherwise). Elsewhere it is faulthandler.dump_traceback_later, which can only
-end with exit code 1: there, such a runaway check is reported as an error and does NOT refuse the call.
+end with exit code 1: there, such a runaway check is reported as an error and does NOT refuse the call. For that reason
+tools/build.py writes group entries only when it builds on Windows.
 
 While checks run, neither fd 1 nor fd 2 is the client's pipe: both point to a temporary file, and the result goes to
 private non-inheritable duplicates. So a child process left behind cannot keep the client waiting. What was written to
-fd 1 or 2 directly (children included) is added to the notes on stderr.
+fd 1 or 2 directly (children included) is added to the notes on stderr. A set-up step that no decision needs (that
+file, the watchdog, the fallback) never stops the checks: without a temporary file fd 1 and 2 point to os.devnull, the
+notes say so, and direct output is lost.
 
 After the result is delivered one metrics row per check is written, as run_hook.py does.
 """
@@ -47,8 +58,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 HERE_KEY = os.path.normcase(str(HERE)) + os.sep
 RUNNERS = ("run_hook.py", "run_hook_group.py")
-DEFAULT_BUDGET_S = 50.0
-NATIVE_MARGIN_S = 4.0  # the native fallback fires this long after the budget, still inside the client's limit of 60 s
+DEFAULT_BUDGET_S = 240.0
+NATIVE_MARGIN_S = 10.0  # the native fallback fires this long after the budget, still inside the client's limit of 300 s
+TIMEOUT_ROW_WAIT_S = 0.5
 CAPTURE_LIMIT = 64 * 1024  # of the text written straight to fd 1 or 2
 BOOKKEEPING_S = 1.0
 PRE = "PreToolUse"
@@ -67,6 +79,11 @@ class State:
         self.spill = None  # temporary file that fd 1 and 2 point to while checks run
         self.native_deadline = 0.0
         self.native_cancel = None
+        self.notes: list[str] = []  # set-up steps that failed
+        self.raw: bytes | None = None  # stdin, once read
+        self.data: dict = {}
+        self.client = "claude"
+        self.check_started = 0.0
 
 
 class Result:
@@ -99,8 +116,20 @@ def _say(state: State, text: str) -> None:
     _write_fd(state.err_fd, _encode(text))
 
 
+def _note(state: State, step: str, exc: BaseException) -> None:
+    state.notes.append(f"run_hook_group: {step}: {type(exc).__name__}: {exc}")
+
+
 def _captured(state: State) -> str:
-    """What was written straight to fd 1 or 2 so far (the last CAPTURE_LIMIT bytes)."""
+    """The set-up notes and what was written straight to fd 1 or 2 so far (the last CAPTURE_LIMIT bytes)."""
+    notes = "".join(n + "\n" for n in state.notes)
+    try:
+        return notes + _spilled(state)
+    except Exception as exc:
+        return f"{notes}run_hook_group: direct output could not be read: {type(exc).__name__}: {exc}\n"
+
+
+def _spilled(state: State) -> str:
     if state.spill is None:
         return ""
     fd = state.spill.fileno()
@@ -116,11 +145,29 @@ def _captured(state: State) -> str:
 
 
 def _take_streams(state: State) -> None:
-    state.out_fd = os.dup(1)  # os.dup gives non-inheritable descriptors
-    state.err_fd = os.dup(2)
-    state.spill = tempfile.TemporaryFile()  # deleted when the last handle is closed
-    os.dup2(state.spill.fileno(), 1)  # on Windows this also moves the standard handles that children get
-    os.dup2(state.spill.fileno(), 2)
+    """Never raises: none of this is needed for a decision."""
+    moved = []
+    for fd, field in ((1, "out_fd"), (2, "err_fd")):
+        try:
+            setattr(state, field, os.dup(fd))  # os.dup gives non-inheritable descriptors
+            moved.append(fd)  # only a stream with a private duplicate may be pointed elsewhere
+        except OSError as exc:
+            _note(state, f"fd {fd} could not be duplicated and stays the client's pipe", exc)
+    try:
+        state.spill = tempfile.TemporaryFile()  # deleted when the last handle is closed
+        target = state.spill.fileno()
+    except Exception as exc:
+        _note(state, "no capture file, direct output goes to os.devnull and is lost", exc)
+        try:
+            target = os.open(os.devnull, os.O_RDWR)
+        except OSError as again:
+            _note(state, "os.devnull cannot be opened", again)
+            return
+    for fd in moved:
+        try:
+            os.dup2(target, fd)  # on Windows this also moves the standard handles that children get
+        except OSError as exc:
+            _note(state, f"fd {fd} could not be redirected", exc)
 
 
 def _watchdog(state: State, budget: float) -> None:
@@ -135,8 +182,24 @@ def _watchdog(state: State, budget: float) -> None:
                      f"not run: {', '.join(state.waiting) or 'none'}", *state.denials]
             _say(state, "\n".join(lines) + "\n")
             _say(state, _captured(state))
+            row = threading.Thread(target=_timeout_row, args=(state,), daemon=True)
+            row.start()
+            row.join(TIMEOUT_ROW_WAIT_S)
         finally:
             os._exit(2 if state.event == PRE else 1)
+
+
+def _timeout_row(state: State) -> None:
+    try:
+        sys.path.insert(0, str(HERE))
+        import hook_metrics
+        data = state.data
+        hook = state.running if state.running.endswith(".py") else "run_hook_group.py"
+        ms = int((time.monotonic() - state.check_started) * 1000) if state.check_started else 0
+        hook_metrics.record(hook, state.event, "error", "timeout", ms, str(data.get("session_id") or ""), state.client,
+                            str(data.get("cwd") or ""), str(data.get("agent_type") or ""))
+    except Exception:
+        pass
 
 
 def _arm_native(state: State) -> None:
@@ -165,13 +228,16 @@ def _arm_native(state: State) -> None:
         # INVALID_HANDLE_VALUE: return only when no callback can run any more
         state.native_cancel = lambda: delete(None, timer, wintypes.HANDLE(-1))
     except Exception as exc:
-        _say(state, f"run_hook_group: native time limit not armed: {type(exc).__name__}: {exc}\n")
+        _note(state, "native time limit not armed", exc)
 
 
 def _cancel_native(state: State) -> None:
     cancel, state.native_cancel = state.native_cancel, None
     if cancel:
-        cancel()
+        try:
+            cancel()
+        except Exception as exc:
+            _note(state, "native time limit not cancelled", exc)
 
 
 def _start_watchdog(state: State, argv: list[str]) -> None:
@@ -185,7 +251,10 @@ def _start_watchdog(state: State, argv: list[str]) -> None:
             if 0 < value <= 3600:
                 budget = value
     state.native_deadline = time.monotonic() + budget + NATIVE_MARGIN_S
-    threading.Thread(target=_watchdog, args=(state, budget), daemon=True).start()
+    try:
+        threading.Thread(target=_watchdog, args=(state, budget), daemon=True).start()
+    except Exception as exc:
+        _note(state, "watchdog thread not started", exc)
     _arm_native(state)
 
 
@@ -289,9 +358,16 @@ def _run_check(name: str, raw: bytes, client: str) -> Result:
             else:
                 err_w.write(str(e.code) + "\n")
                 res.code = 1
-        except BaseException:
+        except BaseException as exc:
             res.crashed, res.code = True, 1
-            err.write(_encode(traceback.format_exc()))
+            sys.path.insert(0, str(HERE))  # sys.path is put back below
+            from run_hook import load_failure, refusal  # if this fails too, main() refuses
+            missing = load_failure(exc)
+            if missing:
+                res.broken, res.crashed = True, False
+                err.write(_encode(refusal(name, missing, exc) + "\n"))
+            else:
+                err.write(_encode(traceback.format_exc()))
         for stream in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__):
             try:
                 stream.flush()
@@ -364,14 +440,17 @@ def _combine(results: list[Result], event: str) -> tuple[int, str, str]:
     """(exit code, stdout, stderr) of the whole group."""
     notes, denials, contexts, messages, asks, allows = [], [], [], [], [], []
     extra_top, extra_specific = {}, {}
-    failed = False
+    failed = []
     for res in results:
         denial = _denial(res, event)
         obj = _json_of(res)
         if denial:
             denials.append((denial[0], res.name, denial[1]))
+        if res.broken:
+            failed.append(f"{res.name} could not be loaded")
+        elif res.crashed or res.code not in (0, 2):
+            failed.append(f"{res.name} crashed (exit code {res.code})")
         if res.code not in (0, 2):
-            failed = True
             if not res.crashed and not res.broken:
                 notes.append(f"run_hook_group: {res.name} ended with exit code {res.code}")
         # stderr of an exit-2 or unloadable check is its denial reason and is written once, with the reasons
@@ -425,6 +504,9 @@ def _combine(results: list[Result], event: str) -> tuple[int, str, str]:
         body["hookSpecificOutput"] = {"hookEventName": event, **specific}
     if messages:
         body["systemMessage"] = "\n".join(messages)
+    if body and failed:  # exit code 0 hides stderr, so the crash is named where the client shows it
+        messages.append("harness check failed and was not counted: " + "; ".join(failed))
+        body["systemMessage"] = "\n".join(messages)
     out = json.dumps(body) + "\n" if body else ""
     err = "\n".join(notes) + "\n" if notes else ""
     return (1 if failed and not body else 0), out, err
@@ -454,16 +536,18 @@ def _bookkeeping(results: list[Result], data: dict, event: str, client: str) -> 
 
 
 def _run(state: State, argv: list[str]) -> int:
-    raw = sys.stdin.buffer.read()
-    data = _payload(raw)
+    state.raw = raw = sys.stdin.buffer.read()
+    state.data = data = _payload(raw)
     state.event = _event_of(data)
     if state.event != PRE:
         _arm_native(state)  # another exit code
     names, client = _parse(argv)
+    state.client = client
     results = []
     state.waiting = list(names)
     for name in names:
         state.running = state.waiting.pop(0)
+        state.check_started = time.monotonic()
         res = _run_check(name, raw, client)
         results.append(res)
         denial = _denial(res, state.event)
@@ -476,12 +560,15 @@ def _run(state: State, argv: list[str]) -> int:
         state.claimed = True
         _cancel_native(state)  # it must never cut the delivery or the bookkeeping
     state.done.set()
-    _write_fd(state.out_fd, _encode(out))
-    _say(state, err + direct)
-    os.close(state.out_fd)  # the client sees the end of the result before the bookkeeping
-    thread = threading.Thread(target=_bookkeeping, args=(results, data, state.event, client), daemon=True)
-    thread.start()
-    thread.join(BOOKKEEPING_S)
+    _write_fd(state.out_fd, _encode(out))  # a failure here is an internal error: the decision did not arrive
+    try:
+        _say(state, err + direct)
+        os.close(state.out_fd)  # the client sees the end of the result before the bookkeeping
+        thread = threading.Thread(target=_bookkeeping, args=(results, data, state.event, client), daemon=True)
+        thread.start()
+        thread.join(BOOKKEEPING_S)
+    except Exception:
+        pass  # the decision is delivered; nothing after it may change the exit code
     return code
 
 
@@ -493,8 +580,14 @@ def main() -> int:
         _start_watchdog(state, argv)
         return _run(state, argv)
     except BaseException:
+        text = traceback.format_exc()
         try:
-            _say(state, "run_hook_group: internal error\n" + traceback.format_exc())
+            if state.raw is None:  # failed before stdin was read: only PreToolUse may end with exit code 2
+                state.event = _event_of(_payload(sys.stdin.buffer.read()))
+        except Exception:
+            pass
+        try:
+            _say(state, "run_hook_group: internal error\n" + text)
             _say(state, _captured(state))
         except Exception:
             pass

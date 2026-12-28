@@ -5,10 +5,18 @@ The ledger lives next to the main checkout (git common dir), so every worktree s
 Kill switch for the push check: HARNESS_SKIP_APPROVAL=1 (recorded as an event, shown in the report).
 
 Git answers that can never change (a commit's parents and time, the diff between two trees, a commit's file list) are
-remembered between runs in a small SQLite file (`harness-ledger-cache.sqlite` in the git common dir, so no work tree
-becomes dirty; beside HARNESS_LEDGER when that is set; HARNESS_LEDGER_CACHE=<path>|off overrides). It is a cache, not
-evidence: whoever can edit it can edit ledger.json too. Refs, HEAD, the work tree, config and remotes are always asked.
-Deleting the file is safe.
+read in bulk and remembered for the length of one command. Some commands also keep them between runs in a small SQLite
+file (`harness-ledger-cache.sqlite` in the git common dir, so no work tree becomes dirty; beside HARNESS_LEDGER when
+that is set; HARNESS_LEDGER_CACHE=<path>|off overrides). Refs, HEAD, the work tree, config and remotes are always asked.
+
+The file is a cache, not evidence, and it is weaker than ledger.json: editing it can change what git appears to say
+about ancestry or changed files, which no edit of the ledger can do. So the commands that open or prove delivery
+(check-approval, approve, record-supersession, sprint-close, delivery-scope) neither read nor write it: ancestry,
+changed files and evidence freshness come from git in the same process. For the other commands a forged file could at
+most make the ledger record what it should have refused (a verify, review or regression bound to the wrong or an
+outdated agent run, a task state, a commit link, a moved sprint baseline). Approval and the push check then decide
+ancestry and freshness again without the file; they do not re-check which agent run a recorded pass came from, and
+sprint-close reads the stored task states. Deleting the file is safe.
 """
 from __future__ import annotations
 
@@ -62,6 +70,11 @@ FULL_ID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _CACHE_SCHEMA = 1
 _CACHE_MAX_BYTES = 96 * 1024 * 1024
 _CACHE_MAX_COMMITS = 300_000
+_CACHE_NAMES = ("harness-ledger-cache.sqlite", "ledger-git-cache.sqlite")  # the only files ever set aside as damaged
+_DAMAGED = ("file is not a database", "database disk image is malformed")  # SQLite's own words
+# commands that open or prove delivery: git answers only, never the disk store
+_NO_STORE_COMMANDS = {"check-approval", "approve", "record-supersession", "sprint-close", "delivery-scope"}
+_STORE_ON = [False]  # main() turns it on for the other commands; a direct function call never uses the store
 
 
 def _full(*ids) -> bool:
@@ -97,6 +110,7 @@ class _Repo:
         self.db_path = self._db_path()
         self.loaded = False
         self.broken = False
+        self.warned = False
 
     def _plain_history(self) -> bool:
         if any(os.environ.get(k) for k in ("GIT_REPLACE_REF_BASE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE")):
@@ -107,6 +121,8 @@ class _Repo:
         return replaced is not None and not replaced.strip()
 
     def _db_path(self) -> Path | None:
+        if not _STORE_ON[0]:
+            return None
         v = os.environ.get("HARNESS_LEDGER_CACHE")
         if v:
             return None if v.lower() == "off" else Path(v)
@@ -116,10 +132,20 @@ class _Repo:
     # -- disk store ----------------------------------------------------------
 
     def _broke(self, exc: Exception) -> None:
-        if not self.broken:
-            print(f"ledger: WARNING git cache {self.db_path} is not usable ({type(exc).__name__}); asking git",
-                  file=sys.stderr)
-        self.broken = True
+        aside = None
+        if (isinstance(exc, sqlite3.DatabaseError) and any(w in str(exc) for w in _DAMAGED)
+                and self.db_path.name in _CACHE_NAMES):
+            target = self.db_path.with_name(self.db_path.name + ".damaged")
+            try:
+                os.replace(self.db_path, target)
+                aside = target
+            except OSError:
+                pass
+        if not self.warned:
+            print(f"ledger: WARNING git cache {self.db_path} is not usable ({type(exc).__name__}); "
+                  + (f"moved to {aside.name}, asking git" if aside else "asking git"), file=sys.stderr)
+            self.warned = True
+        self.broken = self.broken or aside is None
 
     @contextmanager
     def _db(self):
@@ -159,21 +185,35 @@ class _Repo:
     def flush(self) -> None:
         if self.broken or not self.db_path or not (self.new_commits or self.new_answers):
             return
+        full = False
         try:
             with self._db() as con:
                 size = con.execute("SELECT COALESCE(SUM(LENGTH(value)), 0) FROM answers").fetchone()[0]
                 count = con.execute("SELECT COUNT(*) FROM commits").fetchone()[0]
                 commits, answers = self.new_commits, self.new_answers
-                if size > _CACHE_MAX_BYTES or count > _CACHE_MAX_COMMITS:
+                full = size > _CACHE_MAX_BYTES or count > _CACHE_MAX_COMMITS
+                if full:  # start over: empty it and write nothing in this run
                     con.execute("DELETE FROM commits")
                     con.execute("DELETE FROM answers")
-                    commits, answers = list(self.commits), list(self.answers)
+                    commits, answers = [], []
                 con.executemany("INSERT OR REPLACE INTO commits VALUES (?, ?, ?, ?)",
                                 [(i, self.commits[i][0], self.commits[i][1], " ".join(self.commits[i][2])) for i in commits])
                 con.executemany("INSERT OR REPLACE INTO answers VALUES (?, ?)", [(k, self.answers[k]) for k in answers])
+            if full:
+                self._vacuum()
         except (sqlite3.Error, OSError) as exc:
             self._broke(exc)
         self.new_commits, self.new_answers = [], []
+
+    def _vacuum(self) -> None:
+        """Give the emptied pages back to the file system. A reader in the way only leaves them for reuse."""
+        con = sqlite3.connect(self.db_path, timeout=1.0, isolation_level=None)
+        try:
+            con.execute("VACUUM")
+        except sqlite3.OperationalError:
+            pass
+        finally:
+            con.close()
 
     # -- commit graph ----------------------------------------------------------
 
@@ -380,7 +420,7 @@ def _repo() -> _Repo | None:
 
 
 def _reset_memo() -> None:
-    for store in (_REPOS, _COMMON, _DIGESTS):
+    for store in (_REPOS, _COMMON, _DIGESTS, _CLASSIFIED):
         store.clear()
 
 
@@ -575,6 +615,11 @@ LEDGER_FILE = ".harness/ledger.json"
 # the report and its browsable document copies (report.py): generated, never product code for delivery
 GENERATED_REPORT_RE = re.compile(r"^reports/[^/]+\.html(\.docs/.+\.html)?$", re.I)
 FINGERPRINT_VERSION = 5  # must equal agent_visibility.FINGERPRINT_VERSION
+# Rollout only: installed hooks write version 4 until they are replaced. A version 4 run counts only when it recorded no
+# product change at all and stopped on the tested commit or a docs/tests-only follower of it; it never binds an
+# uncommitted diff to a later commit. REMOVE this and its branch in require_agent_run once all installed hooks write 5.
+LEGACY_FINGERPRINT_VERSION = 4
+CLEAN_PRODUCT_HASH = hashlib.sha256(b"").hexdigest()
 AGENT_CONFIG_RE = re.compile(r"(^|/)\.(claude|codex|agents)/|(^|/)harness/(agents|skills|commands|rules)/"
                              r"|(^|/)(agents|skills|commands|rules|prompts)/"  # B31 + S18 review: plugin layouts at any depth
                              r"|(^|/)(AGENTS|CLAUDE|SKILL)\.md$", re.I)  # agent instruction files change agent behaviour
@@ -1157,6 +1202,7 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
         sys.exit(f"ledger: cannot read agent evidence: {exc}")
     _prefetch_run_diffs(cur, [role], agent_entries)
     runs = []
+    legacy_dirty = False
     for e in agent_entries:
         try:
             if not isinstance(e, dict):
@@ -1178,13 +1224,21 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
                 continue
             head_at_stop = str(e.get("head_at_stop") or "")
             prod_hash = str(e.get("product_diff_hash") or "")
-            if e.get("snapshot_ok") is not True or e.get("snapshot_version") != FINGERPRINT_VERSION or not head_at_stop or not prod_hash:
+            version = e.get("snapshot_version")
+            legacy = version == LEGACY_FINGERPRINT_VERSION
+            if (e.get("snapshot_ok") is not True or not (version == FINGERPRINT_VERSION or legacy)
+                    or not head_at_stop or not prod_hash):
+                continue
+            if legacy and prod_hash != CLEAN_PRODUCT_HASH:
+                legacy_dirty = True
                 continue
             if start >= since - 5:
                 # a run on a later docs-only or tests-only commit of the walk tested the product code of cur (B117)
                 if head_at_stop in same_product and prod_hash == _commit_product_diff_hash(cur, cur):
                     runs.append(e)
                     continue
+            if legacy:
+                continue
             # Pre-commit test run bound to the exact product-code diff committed in `cur`. An empty diff from an older
             # commit binds nothing: any earlier clean run would match after a change and its revert (B114).
             if is_ancestor(head_at_stop, cur):
@@ -1196,7 +1250,9 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
     if not runs:
         sys.exit(f"ledger: no confirmed finished {role} agent run bound to {task_commit[:12]} is recorded; {what} needs one "
                  "(Claude Code or Codex lifecycle hooks record confirmed START/STOP; Antigravity/Cline runs are unconfirmed). "
-                 "Run that agent in a supported client, then record the result.")
+                 "Run that agent in a supported client, then record the result."
+                 + (" A run recorded by an older hook (snapshot version 4) counts only on a clean product tree."
+                    if legacy_dirty else ""))
     return max(float(r[field]) for r in runs)
 
 
@@ -2114,10 +2170,13 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     fn = globals()["c_" + a.cmd.replace("-", "_")]
     _reset_memo()
+    _STORE_ON[0] = a.cmd not in _NO_STORE_COMMANDS
     try:
         return _run(a, fn)
     finally:
         _flush()
+        _STORE_ON[0] = False
+        _reset_memo()  # what was read from the store must not reach a later caller in this process
 
 
 def _warm(a) -> None:
@@ -2127,15 +2186,16 @@ def _warm(a) -> None:
         if a.cmd not in ("verify", "review", "sprint-regression", "approve", "review-commit", "link-commit",
                          "record-supersession", "sprint-set", "reopen"):
             return
+        if a.cmd in ("approve", "review-commit", "record-supersession") and not REQ_ID_RE.fullmatch(a.request_id or ""):
+            return  # the command will refuse; read nothing for it
         data = load()
         repo = _repo()
         if not repo:
             return
         every, task_commits = _ledger_commits(data)
         repo.know(every)
-        repo.file_lists(task_commits)
-        if a.cmd == "approve":
-            _prefetch_parent_diffs(task_commits)
+        if a.cmd != "approve":  # approve has no store and may refuse early; the checks read in bulk when they need to
+            repo.file_lists(task_commits)
         roles = [r.strip() for r in (getattr(a, "by", None) or "").split(",") if r.strip()]
         if a.cmd in ("verify", "review", "sprint-regression") and roles and getattr(a, "result", "pass") in ("pass", "accepted"):
             if a.cmd == "sprint-regression":

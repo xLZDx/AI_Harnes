@@ -1155,8 +1155,8 @@ def decide(data: dict) -> str | None:
 
 
 def main() -> int:
+    import _agentio  # outside the try: if it cannot be loaded, the runner refuses the call
     try:
-        import _agentio
         data = _agentio.read_stdin()
         if not _agentio.is_shell(data):
             return 0

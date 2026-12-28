@@ -32,6 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _agentio as agentio  # noqa: E402
+from _commit_detect import is_commit_command  # noqa: E402  (at the top: if it cannot be loaded, the call is refused)
 
 STATE = Path(os.environ.get("CLAUDE_REPEAT_WORK_STATE") or agentio.state_dir("repeat_work_gate"))
 STATE_FILE = STATE / "state.json"
@@ -206,13 +207,8 @@ def main() -> int:
     command = agentio.shell_command(data)
     if not COMMIT_RE.search(command) or "--dry-run" in command:
         return 0
-    try:
-        sys.path.insert(0, str(Path(__file__).parent))
-        from _commit_detect import is_commit_command
-        if not is_commit_command(command):
-            return 0  # `git commit` only mentioned inside a string or heredoc
-    except ImportError:
-        return 0
+    if not is_commit_command(command):
+        return 0  # `git commit` only mentioned inside a string or heredoc
     cwd = data.get("cwd") or os.getcwd()
     if not git(cwd, "rev-parse", "--git-dir").strip():
         return 0

@@ -57,6 +57,8 @@ MAX_NO_PROGRESS = 5
 GIT_TIMEOUT = 5
 TIME_LIMIT_S = 20.0  # the hook is killed at 30 s, which would end the turn unchecked and unsaid
 DEADLINE = None  # time.monotonic() by which the Stop check has to be complete
+BRANCHES_CUT = False  # the last work_branches() ran out of time
+NOTES: list = []  # to be shown at the end of the Stop check
 PR_RE = re.compile(r"(?:^|[;&|(]\s*|&&\s*)(?:\w+=\S+\s+)*gh\s+pr\s+(?:create|merge)\b", re.M)
 
 
@@ -367,6 +369,8 @@ def work_branches(data: dict) -> list[str]:
     paths = list(reversed(activity))[:60] + [data.get("cwd") or "", _start_cwd(tp)]
     out: list[str] = []
     seen: set[str] = set()
+    global BRANCHES_CUT
+    BRANCHES_CUT = False
     for i, p in enumerate(paths):
         if not p:
             continue
@@ -376,8 +380,12 @@ def work_branches(data: dict) -> list[str]:
         if len(seen) >= 24 and i < len(paths) - 2:  # a bounded number of git calls at Stop; cwd and start folder are always read
             continue
         seen.add(key)
-        _git_timeout()  # the check has a time limit
-        b = _branch_of(p)
+        try:
+            _git_timeout()  # the check has a time limit
+            b = _branch_of(p)
+        except _agentio.OutOfTime:
+            BRANCHES_CUT = True  # the task check still runs with the branches found so far
+            break
         if b and b not in out:
             out.append(b)
     return out
@@ -429,6 +437,12 @@ def ledger_stop(data: dict, msg: str, waiting: list | None = None) -> bool:
     state = load_state()
     streaks = state.setdefault("ledger", {})
     branches = work_branches(data)
+    note = ""
+    if BRANCHES_CUT:
+        note = (f"the {TIME_LIMIT_S:.0f} s time limit was reached while reading branches, so the list of work branches "
+                "may be incomplete and the sprint checked may not be this session's")
+        log({"event": "stop", "verdict": "branches-incomplete", "found": branches})
+        NOTES.append(note)
     for root in roots:
         tasks = ledger_open_tasks(root, mine, branches)
         key = str(root)
@@ -483,7 +497,9 @@ def ledger_stop(data: dict, msg: str, waiting: list | None = None) -> bool:
         log({"event": "stop", "verdict": "block" if mode() == "live" else "would-block", "why": "ledger-open-tasks",
              "project": key, "open": listing, "no_progress": rec["n"]})
         if mode() == "live":
-            block(f"TASKS LEFT in {root.name}: {listing}. Continue with the next open task now. A task that cannot proceed is marked with "
+            if note:
+                NOTES.remove(note)  # said inside the block: the output stays one JSON object
+            block((f"Note: {note}. " if note else "") + f"TASKS LEFT in {root.name}: {listing}. Continue with the next open task now. A task that cannot proceed is marked with "
                   f"`ledger.py block <ID> --class OPERATOR|EXTERNAL|PROHIBITED --cause \"<verified cause>\"` (a cause you checked), never by "
                   f"stopping. (Release after {LEDGER_MAX_BLOCKS} blocks without progress or 30 minutes.)")
             return True
@@ -854,7 +870,6 @@ def warn_config_once() -> None:
 
 def main() -> int:
     global _CODEX, DEADLINE
-    DEADLINE = time.monotonic() + TIME_LIMIT_S
     if mode() == "off":
         return 0
     data = json.loads(sys.stdin.read() or "{}")
@@ -864,6 +879,7 @@ def main() -> int:
     event = data.get("hook_event_name") or ("PostToolUse" if "tool_name" in data else "Stop")
     # Claude and Codex sessions share one state file: serialize the load-change-save cycle
     with _agentio.file_lock(STATE) as got:
+        DEADLINE = time.monotonic() + TIME_LIMIT_S  # waiting for the lock is not part of the check
         if not got:
             log({"event": event, "verdict": "lock-timeout"})
         if event == "PostToolUse":
@@ -874,8 +890,11 @@ def main() -> int:
                 on_stop(data)
             except _agentio.OutOfTime:  # reported, never a block: the next stop continues from the saved index
                 log({"event": event, "verdict": "check-timeout", "limit_s": TIME_LIMIT_S})
-                warn(f"the check did not finish within {TIME_LIMIT_S:.0f} s, so this turn's open tasks and project "
-                     "plan were NOT checked")
+                NOTES.append(f"the check did not finish within {TIME_LIMIT_S:.0f} s, so this turn's open tasks and "
+                             "project plan were NOT fully checked")
+            if NOTES:
+                warn("; ".join(NOTES))
+                NOTES.clear()
     return 0
 
 
