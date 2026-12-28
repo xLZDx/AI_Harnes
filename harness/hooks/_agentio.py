@@ -16,6 +16,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from pathlib import Path
 
 def load_machine_config() -> None:
@@ -351,6 +352,78 @@ def _codex_records(obj: dict):
         yield {"kind": "tool_result", "text": _text_of(p.get("output"))}
 
 
+def _line_records(line: str, source_line: int) -> list[dict]:
+    """The records of one transcript line: the single definition used by the full and the partial readers."""
+    out: list[dict] = []
+    if not line.strip():
+        return out
+    try:
+        obj = json.loads(line)
+    except ValueError:
+        out.append({"kind": "user", "text": "", "whole_user": True,
+                    "authorization_invalid": True, "source_line": source_line})
+        return out
+    if not isinstance(obj, dict):
+        out.append({"kind": "user", "text": "", "whole_user": True,
+                    "authorization_invalid": True, "source_line": source_line})
+        return out
+    source_timestamp = obj.get("timestamp")
+    if not isinstance(source_timestamp, str):
+        source_timestamp = None
+    # Only an explicit top-level transcript-row field can correlate a
+    # host prompt event with this row. Never infer it from row UUIDs.
+    transcript_prompt_id = obj.get("prompt_id")
+    if not isinstance(transcript_prompt_id, str):
+        transcript_prompt_id = None
+    payload = obj.get("payload") if obj.get("type") == "response_item" else None
+    message = obj.get("message")
+    user_like = (
+        obj.get("type") == "user" or obj.get("role") == "user"
+        or (isinstance(message, dict) and message.get("role") == "user")
+        or (isinstance(payload, dict) and payload.get("role") == "user")
+    )
+    attachment = obj.get("attachment")
+    origin_sources = (obj, payload, attachment)
+    untrusted_origin = any(
+        source.get(flag) for source in origin_sources if isinstance(source, dict)
+        for flag in ("isCompactSummary", "isMeta", "isSidechain")
+    ) or any(_untrusted_origin(source) for source in origin_sources)
+    try:
+        row_records = (_codex_records(obj) if obj.get("type") == "response_item"
+                       else _claude_records(obj))
+        emitted_user = False
+        emitted_tool_result = False
+        for record in row_records:
+            if record.get("kind") == "user_boundary":
+                # Preserve the turn boundary before any later adapter failure.
+                out.append(record)
+            elif record.get("kind") == "user" and record.get("whole_user"):
+                emitted_user = True
+                if untrusted_origin:
+                    continue
+                source_id, source_alias_ids = _transcript_row_ids(obj, source_timestamp)
+                if source_id and source_alias_ids is not None:
+                    out.append({**record, "source_id": source_id,
+                                "source_alias_ids": source_alias_ids,
+                                "source_line": source_line,
+                                "source_timestamp": source_timestamp,
+                                "prompt_id": transcript_prompt_id})
+                else:
+                    out.append({**record, "authorization_invalid": True})
+            else:
+                emitted_tool_result |= record.get("kind") == "tool_result"
+                out.append(record)
+    except Exception:
+        if user_like and not untrusted_origin:
+            out.append({"kind": "user", "text": "", "whole_user": True,
+                        "authorization_invalid": True, "source_line": source_line})
+        return out  # one malformed row must not hide the rest of the transcript
+    if user_like and not untrusted_origin and not emitted_user and not emitted_tool_result:
+        out.append({"kind": "user", "text": "", "whole_user": True,
+                    "authorization_invalid": True, "source_line": source_line})
+    return out
+
+
 def records(transcript_path) -> list[dict]:
     """Transcript records with their source row identity for single-use authorization checks.
     A Claude user message that only carries tool results is not a 'user' record."""
@@ -359,75 +432,325 @@ def records(transcript_path) -> list[dict]:
         path = Path(transcript_path)
         with path.open(encoding="utf-8", errors="replace") as fh:
             for source_line, line in enumerate(fh, start=1):
-                if not line.strip():
-                    continue
-                try:
-                    obj = json.loads(line)
-                except ValueError:
-                    out.append({"kind": "user", "text": "", "whole_user": True,
-                                "authorization_invalid": True, "source_line": source_line})
-                    continue
-                if not isinstance(obj, dict):
-                    out.append({"kind": "user", "text": "", "whole_user": True,
-                                "authorization_invalid": True, "source_line": source_line})
-                    continue
-                source_timestamp = obj.get("timestamp")
-                if not isinstance(source_timestamp, str):
-                    source_timestamp = None
-                # Only an explicit top-level transcript-row field can correlate a
-                # host prompt event with this row. Never infer it from row UUIDs.
-                transcript_prompt_id = obj.get("prompt_id")
-                if not isinstance(transcript_prompt_id, str):
-                    transcript_prompt_id = None
-                payload = obj.get("payload") if obj.get("type") == "response_item" else None
-                message = obj.get("message")
-                user_like = (
-                    obj.get("type") == "user" or obj.get("role") == "user"
-                    or (isinstance(message, dict) and message.get("role") == "user")
-                    or (isinstance(payload, dict) and payload.get("role") == "user")
-                )
-                attachment = obj.get("attachment")
-                origin_sources = (obj, payload, attachment)
-                untrusted_origin = any(
-                    source.get(flag) for source in origin_sources if isinstance(source, dict)
-                    for flag in ("isCompactSummary", "isMeta", "isSidechain")
-                ) or any(_untrusted_origin(source) for source in origin_sources)
-                try:
-                    row_records = (_codex_records(obj) if obj.get("type") == "response_item"
-                                   else _claude_records(obj))
-                    emitted_user = False
-                    emitted_tool_result = False
-                    for record in row_records:
-                        if record.get("kind") == "user_boundary":
-                            # Preserve the turn boundary before any later adapter failure.
-                            out.append(record)
-                        elif record.get("kind") == "user" and record.get("whole_user"):
-                            emitted_user = True
-                            if untrusted_origin:
-                                continue
-                            source_id, source_alias_ids = _transcript_row_ids(obj, source_timestamp)
-                            if source_id and source_alias_ids is not None:
-                                out.append({**record, "source_id": source_id,
-                                            "source_alias_ids": source_alias_ids,
-                                            "source_line": source_line,
-                                            "source_timestamp": source_timestamp,
-                                            "prompt_id": transcript_prompt_id})
-                            else:
-                                out.append({**record, "authorization_invalid": True})
-                        else:
-                            emitted_tool_result |= record.get("kind") == "tool_result"
-                            out.append(record)
-                except Exception:
-                    if user_like and not untrusted_origin:
-                        out.append({"kind": "user", "text": "", "whole_user": True,
-                                    "authorization_invalid": True, "source_line": source_line})
-                    continue  # one malformed row must not hide the rest of the transcript
-                if user_like and not untrusted_origin and not emitted_user and not emitted_tool_result:
-                    out.append({"kind": "user", "text": "", "whole_user": True,
-                                "authorization_invalid": True, "source_line": source_line})
+                out.extend(_line_records(line, source_line))
     except (OSError, TypeError, ValueError):
         return []
     return out
+
+
+# ---- partial readers ----------------------------------------------------------------------------------------------
+# Session logs reach hundreds of MB. These read them without building records() for the whole file, and give the same
+# values. Lines are split like text mode splits them (\n, \r\n, \r), decoded utf-8 with errors replaced.
+
+
+def _file_end(fh) -> int:
+    fh.seek(0, 2)
+    return fh.tell()
+
+
+def _reverse_lines(fh, end: int, block: int = 1 << 16):
+    """Lines of the first `end` bytes, last line first, terminators removed."""
+    pos, held, size = end, b"", block
+    while pos > 0:
+        step = min(size, pos)
+        pos -= step
+        fh.seek(pos)
+        parts = (fh.read(step) + held).splitlines(keepends=True)
+        if pos > 0:
+            held = parts.pop(0) if parts else b""  # its start may be in an earlier block
+            size = block if parts else size * 2  # a very long line: grow instead of re-splitting it many times
+        for part in reversed(parts):
+            yield part.rstrip(b"\r\n")
+
+
+def _forward_lines(fh, end: int):
+    """Lines of the first `end` bytes in file order, terminators removed."""
+    fh.seek(0)
+    left, held = end, []
+    while left > 0:
+        block = fh.read(min(1 << 22, left))
+        if not block:
+            break
+        left -= len(block)
+        cut = block.rfind(b"\n") + 1
+        if not cut:
+            held.append(block)
+            continue
+        held.append(block[:cut])
+        yield from b"".join(held).splitlines()
+        held = [block[cut:]]
+    yield from b"".join(held).splitlines()
+
+
+def _count_lines(fh, end: int) -> int:
+    fh.seek(0)
+    left, count, last = end, 0, b""
+    while left > 0:
+        chunk = fh.read(min(1 << 20, left))
+        if not chunk:
+            break
+        left -= len(chunk)
+        count += chunk.count(b"\n")
+        if b"\r" in chunk:
+            count += chunk.count(b"\r") - chunk.count(b"\r\n")
+        if last == b"\r" and chunk[:1] == b"\n":
+            count -= 1  # one \r\n cut by the chunk border
+        last = chunk[-1:]
+    return count + (1 if last not in (b"", b"\n", b"\r") else 0)
+
+
+def _turn_from(fh, end: int) -> list[dict]:
+    """_current_turn_records(records(...)) read backwards from the end of the file."""
+    total = _count_lines(fh, end)
+    later: list[list[dict]] = []
+    for back, raw in enumerate(_reverse_lines(fh, end)):
+        recs = _line_records(raw.decode("utf-8", errors="replace"), total - back)
+        boundary = next((i for i in range(len(recs) - 1, -1, -1) if recs[i]["kind"] == "user_boundary"), None)
+        if boundary is not None:
+            later.append(recs[boundary:])
+            break
+        later.append(recs)
+    return [r for recs in reversed(later) for r in recs]
+
+
+# A JSON writer never escapes ASCII letters, but JSON allows it: such a line is always parsed.
+_ESCAPED_ASCII_RE = re.compile(rb"\\u00[4-7]")
+# The exact start of a Claude row whose message begins with a tool result: it can never be a whole user message.
+_TOOL_RESULT_ROW_RE = re.compile(
+    rb'"message":\{"role":"user","content":\[\{(?:"tool_use_id":"[^"\\]*",)?"type":"tool_result"')
+
+
+def _has_escaped_ascii(raw: bytes) -> bool:
+    return b"\\u00" in raw and bool(_ESCAPED_ASCII_RE.search(raw))
+
+
+def _may_hold_user_message(raw: bytes) -> bool:
+    """False only when the line cannot give a `user` record with whole_user."""
+    if b'"user"' not in raw and b"queued_command" not in raw and not _has_escaped_ascii(raw):
+        return False
+    at = raw.find(b'"message":')
+    return at < 0 or b'"attachment"' in raw or not _TOOL_RESULT_ROW_RE.match(raw, at)
+
+
+def _may_hold_tool_use(raw: bytes) -> bool:
+    """False only when the line cannot give a `tool_use` record (Claude "tool_use", Codex "..._call")."""
+    return b'"tool_use"' in raw or b'_call"' in raw or _has_escaped_ascii(raw)
+
+
+def user_and_turn_records(transcript_path) -> tuple[list[dict], list[dict]]:
+    """(every whole user record of the log, the records of the current turn), both from one snapshot of the file."""
+    try:
+        with Path(transcript_path).open("rb", buffering=1 << 20) as fh:
+            end = _file_end(fh)
+            turn = _turn_from(fh, end)
+            users: list[dict] = []
+            for source_line, raw in enumerate(_forward_lines(fh, end), start=1):
+                if _may_hold_user_message(raw):
+                    users.extend(r for r in _line_records(raw.decode("utf-8", errors="replace"), source_line)
+                                 if r.get("kind") == "user" and r.get("whole_user"))
+    except (OSError, TypeError, ValueError):
+        return [], []
+    return users, turn
+
+
+# ---- a derived state of the log, kept between runs -----------------------------------------------------------------
+INDEX_FILES_KEPT = 64
+INDEX_STATE_MAX = 2_000_000
+
+
+class OutOfTime(Exception):
+    """A hook's own time limit is reached before its check is complete."""
+
+
+def indexed_log(kind: str, transcript_path, fh, end: int, initial, feed, deadline=None):
+    """(state over the whole lines of the first `end` bytes, the unfinished last line).
+
+    `feed(state, chunk)` adds whole lines to a JSON state. The cache keeps the state with the length and sha256 of the
+    bytes it covers, so a later run reads only the new bytes; a shorter or rewritten log or a damaged cache means a
+    full read. The unfinished last line is returned, never cached. At the `deadline` (time.monotonic) the progress is
+    saved, so the next run continues, and OutOfTime is raised."""
+    index = state_dir("transcript_index")
+    name = hashlib.sha256(str(Path(transcript_path).absolute()).encode("utf-8", "replace")).hexdigest()[:32]
+    path = index / f"{kind}-{name}.json"
+    done, digest, state = 0, "", initial()
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        kept = saved["state"]
+        if (type(saved["size"]) is int and 0 < saved["size"] <= end and set(kept) == set(state)
+                and all(type(kept[k]) is type(state[k]) for k in state)):
+            done, digest, state = saved["size"], str(saved["sha256"]), kept
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    hasher = hashlib.sha256()
+    fh.seek(0)
+    left = done
+    while left > 0:
+        chunk = fh.read(min(1 << 20, left))
+        if not chunk:
+            break
+        hasher.update(chunk)
+        left -= len(chunk)
+    if done and (left or hasher.hexdigest() != digest):
+        done, state, hasher = 0, initial(), hashlib.sha256()
+    fh.seek(done)
+    size, held, late = done, [], False
+    while fh.tell() < end and not late:
+        block = fh.read(min(1 << 22, end - fh.tell()))
+        if not block:
+            break
+        cut = block.rfind(b"\n") + 1
+        if not cut:
+            held.append(block)
+            continue
+        held.append(block[:cut])
+        chunk = b"".join(held)
+        held = [block[cut:]]
+        state = feed(state, chunk)
+        hasher.update(chunk)
+        size += len(chunk)
+        late = deadline is not None and time.monotonic() >= deadline and fh.tell() < end
+    if size != done:
+        try:
+            text = json.dumps({"size": size, "sha256": hasher.hexdigest(), "state": state})
+            if len(text) <= INDEX_STATE_MAX:
+                atomic_write_text(path, text)
+                for old in sorted(index.glob("*.json"), key=lambda p: p.stat().st_mtime)[:-INDEX_FILES_KEPT]:
+                    old.unlink()
+        except OSError:
+            pass  # another process pruned or replaced it
+    if late:
+        raise OutOfTime
+    return state, b"".join(held)
+
+
+# ---- git files ------------------------------------------------------------------------------------------------------
+# HEAD and the refs read without starting git, only where that is exactly right; anything else raises GitUnusual and
+# the caller asks git.
+SHA_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+
+class GitUnusual(Exception):
+    """The git files are not in the plain layout: ask git."""
+
+
+def read_git_file(path):
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise GitUnusual from exc
+
+
+def git_dirs(path):
+    """(git dir, common git dir) of the work copy rooted at path; None when it is no longer a work copy."""
+    dot = Path(path) / ".git"
+    if not any((d / ".git").exists() for d in (Path(path), *Path(path).parents)) and "GIT_DIR" not in os.environ:
+        return None  # a leftover folder outside every repository
+    if dot.is_dir():
+        gitdir = dot
+    else:
+        text = read_git_file(dot) if dot.is_file() else None
+        if not text or not text.startswith("gitdir: "):
+            raise GitUnusual
+        gitdir = Path(path) / text[8:]
+        if not gitdir.exists():
+            return None  # the worktree's record is gone: git refuses such a folder too
+    common = read_git_file(gitdir / "commondir")
+    common = Path(os.path.normpath(gitdir / common)) if common else gitdir
+    if not common.is_dir() or (common / "reftable").exists():
+        raise GitUnusual
+    return gitdir, common
+
+
+def git_ref_sha(common, name, depth=0):
+    """Commit id of a full ref name, or None when there is no such ref."""
+    text = read_git_file(common / name) if (common / name).is_file() else None
+    if text is None:
+        for line in (read_git_file(common / "packed-refs") or "").splitlines():
+            sha, _, ref = line.partition(" ")
+            if ref == name:
+                text = sha
+                break
+    if text is None:
+        return None
+    if text.startswith("ref: ") and depth < 5:
+        return git_ref_sha(common, text[5:], depth + 1)
+    if not SHA_RE.fullmatch(text):
+        raise GitUnusual
+    return text
+
+
+def current_branch(folder: Path) -> str | None:
+    """`git -C folder symbolic-ref --short -q HEAD` from the files; None when there is no repository or HEAD is
+    detached."""
+    if any(k in os.environ for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES",
+                                     "GIT_NAMESPACE")) or ".git" in folder.parts:
+        raise GitUnusual
+    for root in (folder, *folder.parents):
+        if (root / ".git").exists():
+            break
+        if (root / "HEAD").is_file() and (root / "objects").is_dir():
+            raise GitUnusual  # a bare repository
+    else:
+        return None
+    dirs = git_dirs(root)
+    if not dirs:
+        return None
+    gitdir, common = dirs
+    head = read_git_file(gitdir / "HEAD")
+    if head and SHA_RE.fullmatch(head):
+        return None
+    if not head or not head.startswith("ref: refs/heads/"):
+        raise GitUnusual
+    ref, name = head[5:], head[len("ref: refs/heads/"):]
+    if (common / ref).is_file() and (read_git_file(common / ref) or "").startswith("ref: "):
+        raise GitUnusual
+    # git prints a longer name when the short one is ambiguous
+    if (gitdir / name).is_file() or (common / name).is_file() or any(
+            git_ref_sha(common, full) for full in
+            (f"refs/{name}", f"refs/tags/{name}", f"refs/remotes/{name}", f"refs/remotes/{name}/HEAD")):
+        raise GitUnusual
+    return name
+
+
+_TOOL_USE_MEMO: dict = {}
+
+
+def tool_use_records(transcript_path) -> list[dict]:
+    """The `tool_use` records of the whole log, as records() gives them; kept for this process while the file is
+    unchanged."""
+    try:
+        with Path(transcript_path).open("rb", buffering=1 << 20) as fh:
+            st = os.fstat(fh.fileno())
+            key = (str(transcript_path), st.st_size, st.st_mtime_ns)
+            if key not in _TOOL_USE_MEMO:
+                found: list[dict] = []
+                for raw in _forward_lines(fh, st.st_size):
+                    if _may_hold_tool_use(raw):
+                        found.extend(r for r in _line_records(raw.decode("utf-8", errors="replace"), 0)
+                                     if r.get("kind") == "tool_use")
+                _TOOL_USE_MEMO[key] = found
+    except (OSError, TypeError, ValueError):
+        return []
+    return _TOOL_USE_MEMO[key]
+
+
+def _records_backwards(transcript_path, wanted=None):
+    """records() from the last one to the first, parsing only as far as the caller reads. `wanted` is a byte test that
+    drops lines which cannot hold the record the caller looks for."""
+    try:
+        fh = Path(transcript_path).open("rb")
+    except (OSError, TypeError, ValueError):
+        return
+    with fh:
+        try:
+            for raw in _reverse_lines(fh, _file_end(fh)):
+                if wanted is None or wanted(raw):
+                    # no caller of this reader uses source_line, so lines are not counted
+                    yield from reversed(_line_records(raw.decode("utf-8", errors="replace"), 0))
+        except (OSError, ValueError):
+            return
 
 
 def _current_turn_records(recs: list[dict]) -> list[dict]:
@@ -439,7 +762,11 @@ def _current_turn_records(recs: list[dict]) -> list[dict]:
 
 
 def current_turn(transcript_path) -> list[dict]:
-    return _current_turn_records(records(transcript_path))
+    try:
+        with Path(transcript_path).open("rb") as fh:
+            return _turn_from(fh, _file_end(fh))
+    except (OSError, TypeError, ValueError):
+        return []
 
 
 _INJECTED_XML_TAG_RE = re.compile(
@@ -628,7 +955,7 @@ def _strip_injected_xml(text: str) -> str | None:
 
 def _current_operator_snapshot(data: dict) -> dict:
     """Read the transcript once and bind instruction text to its row IDs and aliases."""
-    all_records = records(data.get("transcript_path") or "")
+    user_records, turn_records = user_and_turn_records(data.get("transcript_path") or "")
     text = None
     invalid = False
     source_id = None
@@ -638,7 +965,7 @@ def _current_operator_snapshot(data: dict) -> dict:
     source_ids: list[str] = []
     known_source_ids: list[str] = []
     example_lead = False
-    for record in all_records:
+    for record in user_records:
         if record.get("kind") != "user" or not record.get("whole_user"):
             continue
         record_id = record.get("source_id")
@@ -650,7 +977,7 @@ def _current_operator_snapshot(data: dict) -> dict:
                 item for item in aliases
                 if isinstance(item, str) and item not in known_source_ids
             )
-    for record in _current_turn_records(all_records):
+    for record in turn_records:
         if record["kind"] != "user" or not record.get("whole_user"):
             continue
         if record.get("authorization_invalid"):
@@ -829,7 +1156,7 @@ def turn_tool_calls(transcript_path) -> list[dict]:
 
 
 def last_user_text(transcript_path) -> str:
-    for r in reversed(records(transcript_path)):
+    for r in _records_backwards(transcript_path):
         if r["kind"] == "user" and r.get("text", "").strip():
             return r["text"]
     return ""
@@ -842,7 +1169,7 @@ _RESUME_COMMANDS = {"продолжай", "возобнови", "возобно�
 
 def operator_paused(data: dict) -> bool:
     """Honor the latest complete genuine user control command; ignore mixed/injected records."""
-    for record in reversed(records(data.get("transcript_path") or "")):
+    for record in _records_backwards(data.get("transcript_path") or "", _may_hold_user_message):
         if record["kind"] != "user" or not record.get("whole_user"):
             continue
         text = record.get("text", "")

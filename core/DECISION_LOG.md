@@ -1633,6 +1633,25 @@ The reviewer checked the environment rule, the link check and the process select
 Decision: no sixth internal review round for this delta. The reviewers are chosen once per sprint; five rounds ran, and this change is three narrow corrections in one function pair that GPT-PM reviews as a commit and the tester covers by name.
 Tests (functional-test-reviewer, tree that became this commit): tests/test_s49_source_r1.py 47 passed, 0 failed; five tests added for these cases. The other two task files are unchanged since fdca52d (74 passed and 1 skipped, 16 passed, on its tree); all three are run again on this commit for the task verify. The tester did not run the new tests against fdca52d, so it is not shown by a run that they fail there.
 
+## 2026-12-28 - HK-HOOK-GROUP.2 - Stop and UserPromptSubmit hooks read only what they need
+
+Problem, measured: session logs reach 294 MB and several hooks parsed all of them on every turn end; worktree_policy started up to 91 git processes per prompt (45 s, the hook limit is 30 s, so the reminder was lost).
+
+Decision:
+- `_agentio`: one function `_line_records` defines how a line becomes records. The current turn is read backwards from the end; whole-log scans test the raw bytes before json.loads; `records()` itself is unchanged in behaviour.
+- `unverified_claim_gate` still judges only a log whose every line parses. That check is cached under the hook state folder (`transcript_index`, at most 64 files: checked length, sha256 of the checked bytes, result); any mismatch means a full check. A first run parses every line once; later runs parse only the new bytes.
+- `worktree_policy`: HEAD, refs and the creation commit are read from the git files (git is asked when the layout is unusual); "is head an ancestor of the default branch" is cached per full pair of commits; a 12 s limit is reported in the reminder.
+- Behaviour change (worktree_policy only): a worktree has own commits only when its HEAD differs from the first entry of its own HEAD reflog, not from the HEAD of the session folder recorded in the ledger (that falsely ordered removal of fresh worktrees). When the reflog cannot be read the Stop event does not call it merged, and Stop is not raised for a worktree with tracked or unignored changes.
+- `decision_explain_gate`: the log-line pattern backtracked exponentially on long runs of table or rule characters; the replacement matches the same lines.
+- One prefix-proved cache (`_agentio.indexed_log`) serves `unverified_claim_gate` and `session_close_gate`. The session index keeps only edited paths, `git -C` and commit folders and task ids, never command or message text. Task notifications and launches are still read from the last 8 MB, not from the whole log, so they are not indexed.
+- One git-file reader in `_agentio` serves `worktree_policy` and the branch lookup of `session_close_gate`; anything unusual (environment overrides, bare repository, reftable, ambiguous short name) is asked from git.
+- `session_close_gate` has a 20 s limit on its own check (the hook is killed at 30 s): it then logs `check-timeout` and shows a message, never a block; the index progress is saved and the next stop continues.
+
+Rejected: a saved offset index of records (more stored state than needed); parsing only the log tail in `unverified_claim_gate` (would change which logs it judges).
+
+Measured on a 294 MB log, seconds before -> after: session_supervisor_gate 10.7 -> 0.4; keep_going_gate 11.9 -> 0.4; session_close_gate 54-58 (18 git processes) -> 7.0 first run and 1.9 after (0 processes); unverified_claim_gate 11.0 -> 9.8 first run, 1.0 after; worktree_policy prompt 45.2 (91 processes) -> 7.3 first run (6), 0.4 after (0).
+Evidence: comparison scripts outside git (old f2ec681 functions against new on synthetic, truncated and real logs, cold and filled index; hook outputs byte-equal). Repository tests: NOT_RUN (a separate tester writes and runs them).
+
 ## 2026-12-28 - HK-TESTSTAND delivered: pull request 36, merge commit f2ec681, approved head db74d17
 
 The operator ordered local `main` to be sent to GitHub and chose the full order. Result: remote `main` is f2ec681 (merge of pull request 36 of xLZDx/AI_Harnes), whose tree equals the tree of the approved head db74d17; local `main` was fast-forwarded to it. Sprint HK-TESTSTAND is closed in the ledger.
