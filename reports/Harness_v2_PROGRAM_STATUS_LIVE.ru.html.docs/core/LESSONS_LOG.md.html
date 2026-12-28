@@ -1104,4 +1104,10 @@ HK-HOOK-GROUP.3 | SHORTCOMING | A parser checked that each part of a bulk answer
 HK-HOOK-GROUP | SHORTCOMING | A complete run did not count as evidence, because the tester corrected a test file while it ran. Layer: coordinator and tester. Rule: test files are finished before an evidence run starts; the run itself edits nothing.
 
 HK-HOOK-GROUP | SHORTCOMING | A decision entry said that a gate no longer hides a module that cannot be loaded, but one of its two helper imports was still inside the catch-all. Layer: author; found by the code-reviewer. Rule: before writing &quot;no longer&quot;, list every import of the gate and check each one.
+
+HK-HOOK-GROUP | FAILURE | A verify record was written while a second test run was already marked as finished, so it was bound to the wrong run and the regression had to be repeated. Layer: coordinator, and the registry that closes a run at its first stop. Rule: write the verify record before the regression starts, and let a tester run its batches in the foreground.
+
+HK-HOOK-GROUP | SHORTCOMING | A `cd` in one command moved the session folder out of the worktree while an evidence run was going on. Layer: coordinator. Rule: never use `cd` during an evidence run; pass full paths.
+
+HK-HOOK-GROUP | SUCCESS | The installation was rehearsed on a copy with every step, every undo and a locked file, and each live step was compared with the settings before it; five steps went in without an error in live sessions. Rule: rehearse a change of live hooks on a copy, including the way back.
 </pre></main></body></html>
