@@ -270,5 +270,52 @@ def test_a2_apostrophe_in_a_comment_does_not_hide_the_next_command():
     check(("pytest tests/test_a.py # don't stop\nnpm test",), TEST_AGENTS, "would run a whole test suite")
 
 
+# the command after `--` of the test-stand runner is judged like the same command typed directly
+RUNNERS = ("python tools/teststand.py run D:/proj --timeout 60 -- ",
+           "python C:/Users/x/.claude/tools/teststand.py run D:/proj --local --gpu --timeout 60 -- ")
+
+
+def through_runner(*payloads):
+    return tuple(runner + payload for runner in RUNNERS for payload in payloads)
+
+
+def test_g1_runner_payload_whole_suite_is_refused_for_everyone():
+    check(through_runner("python -m pytest", "pytest", "npm test", "npm test -m x", "pytest tests/",
+                         '"cd sub && npm test"'), EVERYONE, "would run a whole test suite")
+
+
+def test_g1_runner_payload_lint_is_refused_for_everyone():
+    check(through_runner("npm run lint"), EVERYONE, "is lint, which is prohibited")
+
+
+def test_g1_runner_payload_named_test_file_follows_the_direct_rule():
+    named = through_runner("pytest tests/test_a.py", "python -m pytest tests/test_a.py")
+    check(named, TEST_AGENTS, None)
+    check(named, (MAIN, OTHER), "may be run only by")
+    module = ("python -m teststand run D:/p -- pytest tests/test_a.py",)
+    check(module, TEST_AGENTS, None)
+    check(module, (MAIN, OTHER), "may be run only by")
+
+
+def test_g1_runner_payload_that_is_no_check_and_runner_without_payload_are_allowed():
+    check((*through_runner("python train.py --epochs 1", "nvidia-smi"), "python tools/teststand.py status",
+           "python tools/teststand.py sync D:/proj"), EVERYONE, None)
+
+
+def test_g1_runner_name_as_an_argument_of_another_program_does_not_open_the_rule():
+    check(("python -m pytest teststand.py -- tests/", "pytest teststand.py -- tests/test_a.py"), EVERYONE, "would run a whole test suite")
+
+
+def test_g1_other_spellings_of_the_runner_call_do_not_hide_a_whole_suite():
+    tail = " run D:/proj --timeout 60 -- npm test"
+    check(tuple(head + tail for head in ("python -X utf8 tools/teststand.py", "python -W ignore tools/teststand.py",
+                                         "tools/teststand.py", "./tools/teststand.py",
+                                         "python -- tools/teststand.py", "bash tools/teststand.py",
+                                         "sh tools/teststand.py", "start /b tools/teststand.py")),
+          EVERYONE, "would run a whole test suite")
+    check(("python -m tools.teststand run D:/p -- npm test", "python -m teststand run D:/p -- npm test"),
+          EVERYONE, "would run a whole test suite")
+
+
 if __name__ == "__main__":
     raise SystemExit(h.run_all(globals()))

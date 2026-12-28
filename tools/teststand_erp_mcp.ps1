@@ -15,12 +15,32 @@ $Tasks = 'ERP_MCP_Ivan_Stack', 'ERP_MCP_CloudflareTunnel_ivan'
 $Ports = [ordered]@{ postgres = 18432; redis = 19379; apache = 8088; proxy8191 = 8191; proxy8192 = 8192; proxy8193 = 8193
                      sidecar = 21768; idp = 21080; gateway = 21000; tunnel = 21090 }
 
+# A process belongs to the stack only when that is positively known: its program file is under the stack or its
+# Apache folder; or it is an interpreter whose own program token is under the stack (a virtual environment's
+# python.exe starts the base interpreter with the same command line) or a PowerShell started with -File on a stack
+# script; or it was started, later than its parent, by a process that belongs. A process that only mentions the
+# stack folder in an argument (an editor, a log viewer, a copy) does not belong and is never stopped.
 function Get-StackProcesses {
-    Get-CimInstance Win32_Process | Where-Object {
-        $_.Name -ne '1cv8.exe' -and $_.ProcessId -ne $PID -and (
-            ($_.ExecutablePath -like "$Root\*") -or ($_.ExecutablePath -like "$Apache\*") -or
-            (($_.Name -in 'python.exe', 'node.exe', 'powershell.exe', 'cmd.exe') -and $_.CommandLine -like "*$Root\*"))
+    $all = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -ne '1cv8.exe' -and $_.ProcessId -ne $PID })
+    $program = '^\s*"?' + [regex]::Escape($Root) + '\\'
+    # the first -File of the command line names the script PowerShell runs; a later one is an argument of that script
+    $script = '^(?:(?!\s-File\s).)*\s-File\s+"?' + [regex]::Escape($Root) + '\\'
+    $owned = @{}
+    foreach ($p in $all) {
+        if (($p.ExecutablePath -like "$Root\*") -or ($p.ExecutablePath -like "$Apache\*") -or
+            (($p.Name -in 'python.exe', 'node.exe', 'powershell.exe', 'cmd.exe') -and $p.CommandLine -match $program) -or
+            (($p.Name -eq 'powershell.exe') -and $p.CommandLine -match $script)) { $owned[[int]$p.ProcessId] = $p }
     }
+    do {
+        $added = $false
+        foreach ($p in $all) {
+            $parent = $owned[[int]$p.ParentProcessId]
+            if ($parent -and -not $owned.ContainsKey([int]$p.ProcessId) -and $p.CreationDate -ge $parent.CreationDate) {
+                $owned[[int]$p.ProcessId] = $p; $added = $true
+            }
+        }
+    } while ($added)
+    $owned.Values
 }
 function Show-Status {
     foreach ($t in $Tasks) { "task {0}: {1}" -f $t, (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue).State }

@@ -3,9 +3,14 @@ Run: C:\\Python314\\python.exe -I tests/test_hk_teststand.py
 
 No test contacts a machine: every teststand.py call runs under a guard that blocks and records sockets and child
 processes, with USERPROFILE/HOME and TESTSTAND_CONFIG pointed at temp folders."""
+import contextlib
 import json
+import os
 import re
+import signal
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -212,6 +217,74 @@ def test_erp_resume_exits_1_with_resume_failed_when_port_21090_stays_closed():
     body = guard.group(1)
     assert "RESUME FAILED" in body and re.search(r"^\s*exit 1\s*$", body, re.M), body
     assert branch.index("RESUME requested") > guard.end(), "success is reported only after the failure exit"
+
+
+# ---- README states the limits of the runner
+
+def test_g4_readme_states_the_limits_of_the_runner():
+    row = " ".join(ln for ln in lines_of(hv2.SRC / "README.md") if "tools/teststand.py" in ln).lower()
+    for limit in ("one run per project folder and one gpu run per machine at a time",
+                  "time limit of a run is kept by the calling machine only",
+                  "cmd.exe treats specially are not escaped"):
+        assert limit in row, limit
+
+
+# ---- ERP_MCP stack membership: the real function, on temp folders and processes started here
+
+def stack_function():
+    text = (hv2.TOOLS / "teststand_erp_mcp.ps1").read_text(encoding="utf-8-sig")
+    start = text.index("function Get-StackProcesses {")
+    return text[start:text.index("\n}\n", start) + 3]
+
+
+def test_g3_stack_selects_own_processes_and_not_those_that_only_mention_it():
+    base = hv2.fresh("hk_ts_erp")
+    root, apache, other = base / "stack", base / "apache", base / "other"
+    for folder in (root, apache, other):
+        folder.mkdir()
+    pidfile = root / "child.pid"
+    (root / "sleep.ps1").write_text(
+        "$c = Start-Process powershell -ArgumentList '-NoProfile','-Command','Start-Sleep 90' -PassThru "
+        f"-WindowStyle Hidden\nSet-Content -LiteralPath '{pidfile}' $c.Id\nStart-Sleep 90\n", encoding="utf-8-sig")
+    (other / "view.ps1").write_text("param($File)\nStart-Sleep 90\n", encoding="utf-8-sig")
+    driver = other / "driver.ps1"
+    driver.write_text(f"$Root = '{root}'\n$Apache = '{apache}'\n{stack_function()}"
+                      "Get-StackProcesses | ForEach-Object { \"PID $($_.ProcessId) $($_.ParentProcessId) $($_.Name)\" }\n", encoding="utf-8-sig")
+    shell = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass"]
+    sleep = "import time; time.sleep(90)"
+    procs, child = {}, None
+    try:
+        procs["mention"] = subprocess.Popen(shell + ["-Command", f"Start-Sleep 90 # {root}\\x"])
+        procs["python-mention"] = subprocess.Popen([sys.executable, "-I", "-c", sleep, f"{root}\\x"])
+        procs["file-argument"] = subprocess.Popen(shell + ["-File", str(other / "view.ps1"), "-File",
+                                                           f"{root}\\app.log"])
+        procs["script"] = subprocess.Popen(shell + ["-File", str(root / "sleep.ps1")])
+        # like a virtual environment: the program token is under the stack, the running image is the base python
+        procs["program-token"] = subprocess.Popen([f"{root}\\venv\\python.exe", "-I", "-c", sleep],
+                                                  executable=getattr(sys, "_base_executable", sys.executable))
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not (pidfile.is_file() and pidfile.read_text().strip()):
+            time.sleep(0.2)
+        child = int(pidfile.read_text().strip())
+        done = subprocess.run(shell + ["-File", str(driver)], capture_output=True, text=True, timeout=90)
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert all(p.poll() is None for p in procs.values()), {n: p.poll() for n, p in procs.items()}
+        rows = [ln.split() for ln in done.stdout.split("\n") if ln.startswith("PID ")]
+        found = {int(r[1]): (int(r[2]), r[3]) for r in rows}
+        want = {"script", "program-token", "child"}
+        names = {p.pid: n for n, p in procs.items()}
+        names[child] = "child"
+        # a child of a selected process (its console host) belongs as well
+        got = {names.get(pid, f"foreign {pid} {name}") for pid, (parent, name) in found.items()
+               if pid in names or parent not in found}
+        assert got == want, f"selected {sorted(got)}, expected {sorted(want)}; stderr {done.stderr}"
+    finally:
+        if child:
+            with contextlib.suppress(OSError):
+                os.kill(child, signal.SIGTERM)
+        for p in procs.values():
+            p.kill()
+            p.wait()
 
 
 if __name__ == "__main__":

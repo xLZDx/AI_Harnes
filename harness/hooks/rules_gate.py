@@ -404,7 +404,33 @@ def script_kind(name: str) -> str:
 
 # ---- classification: each finding is (kind, detail, cwd) ----------------------------------------------------------
 
+def is_teststand(tok: str) -> bool:
+    """The runner as a script path (`tools/teststand.py`) or as a module name (`teststand`, `tools.teststand`)."""
+    name = tok.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name in ("teststand.py", "teststand") or name.endswith(".teststand")
+
+
+def runner_payload(args: list[str], cwd: str, depth: int) -> list[tuple]:
+    """The test-stand runner starts the command after `--` on the stand or on this machine: that command is judged
+    like one typed here, so a check that is prohibited stays prohibited through the runner."""
+    payload = args[args.index("--") + 1:]
+    if len(payload) == 1 and re.search(r"\s", payload[0]):
+        return analyze(payload[0], cwd, depth + 1, True)  # one quoted command line
+    return classify(payload, cwd, depth + 1, True) if payload else []
+
+
 def classify(tokens: list[str], cwd: str, depth: int = 0, command_env: bool = False) -> list[tuple]:
+    """Findings for one command, plus the findings for a command handed to the test-stand runner. Whatever starts
+    the runner (python with any options, the script itself, a shell, `start`), the words after the first `--` that
+    follows `teststand.py` are judged as a command too. The two sets are added, so this can only refuse more."""
+    found = classify_plain(tokens, cwd, depth, command_env)
+    at = next((i for i, a in enumerate(tokens) if is_teststand(a)), -1)
+    if at >= 0 and depth <= 3 and "--" in tokens[at + 1:]:
+        found = found + [f for f in runner_payload(tokens[at + 1:], cwd, depth) if f not in found]
+    return found
+
+
+def classify_plain(tokens: list[str], cwd: str, depth: int = 0, command_env: bool = False) -> list[tuple]:
     """Findings for one command (already split). kinds: full-test, named-test, py-script-test, lint, typecheck, verify,
     ci, push, pr-create."""
     if depth > 3:

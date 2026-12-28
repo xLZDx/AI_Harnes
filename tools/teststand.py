@@ -658,6 +658,19 @@ def run_local(project: Path, line: str, gpu: bool, gpu_wait: int, timeout: int) 
     return code
 
 
+def owned_venv(cfg: dict, path: str) -> str:
+    """The `venv` command writes (creates an environment, installs packages), so its target must be a folder of
+    this tool: one plain name directly under <root>\\_venvs. An environment that belongs to another project or to a
+    service on the stand (for example one listed in known_venvs) can be used by `run`, never changed here."""
+    base = f"{cfg['root']}\\_venvs\\"
+    norm = path.replace("/", "\\")
+    name = norm[len(base):] if norm.lower().startswith(base.lower()) else ""
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", name) or name.strip(".") == "":
+        fail(f"venv creates and changes environments only directly under {base}; {path} is not such a folder. "
+             f"Leave --venv out to use the project's own environment there.", 2)
+    return base + name
+
+
 def venv_path(cfg: dict, project: Path, slot: str, override: str) -> str:
     return override or cfg.get("known_venvs", {}).get(project.name) or f"{cfg['root']}\\_venvs\\{slot}"
 
@@ -700,8 +713,15 @@ def cmd_sync(cfg: dict, args: argparse.Namespace) -> int:
 
 def cmd_venv(cfg: dict, args: argparse.Namespace) -> int:
     addr, project = resolve(cfg), project_dir(args.project)
+    # The target is checked before anything is sent to the stand.
+    venv = owned_venv(cfg, args.venv or f"{cfg['root']}\\_venvs\\{slot_name(project)}")
     slot = sync(cfg, addr, project, args.max_file_mb, args.plain)
-    venv = args.venv or f"{cfg['root']}\\_venvs\\{slot}"
+    # Nothing is created or installed through a link: the path from the drive down must be plain folders.
+    done = ps(cfg, addr, PS_LINK_GUARD + f"""try {{ Assert-Plain '{venv}'; 'PLAIN' }}
+catch {{ "REFUSED $($_.Exception.Message)"; exit 1 }}""")
+    if done.returncode != 0 or "PLAIN" not in done.stdout or "REFUSED" in done.stdout:
+        fail(f"{venv} on the stand is not a plain folder; no environment was created or changed: "
+             f"{(done.stdout + done.stderr).strip()}", 4)
     python = f'"{venv}\\Scripts\\python.exe"'
     body = [f'if not exist {python} py -{args.python or cfg.get("default_python", "3")} -m venv "{venv}" || exit /b 1',
             f"{python} -m pip install --disable-pip-version-check --upgrade pip || exit /b 1"]
@@ -750,7 +770,8 @@ def main() -> int:
     p_venv.add_argument("--python", help="Python version for the py launcher, for example 3.13")
     p_venv.add_argument("-r", "--requirements", action="append", help="requirements file, relative to the project")
     p_venv.add_argument("--pip", help="extra pip install arguments, for example an index URL and packages")
-    p_venv.add_argument("--venv", help="environment path on the stand (default <root>\\_venvs\\<slot>)")
+    p_venv.add_argument("--venv", help="environment folder directly under <root>\\_venvs on the stand (default "
+                                       "<root>\\_venvs\\<slot>); any other place is refused")
     p_venv.add_argument("--timeout", type=int, default=3600)
     p_venv.set_defaults(fn=cmd_venv)
 
