@@ -35,19 +35,16 @@ in the same message cancels the edit authorization.
    agents until consensus, then fixes, then a final GPT-PM review. A new project gets this in full; an existing project gets
    one review of all documentation by a local agent (with fixes if needed) to establish where it stands and what is next.
 2. Implementation starts only after the documentation is approved, on the accepted plan and sprint scope. One PR per
-   sprint. Commit everything as work goes: before each commit and GPT-PM task approval, `functional-test-reviewer` and
-   `e2e-runner` write the task's functional/E2E tests from acceptance criteria and run them as many times as needed until
-   green (never auto-generated tests, see rule 4). At sprint end, after all sprint stories are coded and before the final
-   push, run a full re-run of all sprint tests authored by `functional-test-reviewer` and `e2e-runner` (fix every bug
-   found, then regression, round after round until green). Then only the reviewers this change needs (not all agents) run,
-   reach consensus, and every finding is fixed. Then the final GPT-PM round for overall sprint APPROVE, which accepts
-   the full sprint test re-run results and the agent review as evidence.
+   sprint. Commit everything as work goes, but ALL testing and checks run only when the sprint's stories are coded, before
+   the push (no automatic tests, see rule 4). Then `functional-test-reviewer` and `e2e-runner` write the functional tests
+   and acceptance criteria and execute them; fix every bug found, then regression, round after round until green. Then
+   only the reviewers this change needs (not all agents) run, reach consensus, and every finding is fixed. Then the final
+   GPT-PM round, which accepts the functional test results and the agent review as evidence.
 3. After each task commit, send that exact commit to GPT-PM. The final push, PR and merge require a separate
    GPT-PM APPROVE for the full sprint at the exact outgoing commit.
-4. CI, auto-generated Python test suites, `pytest`, `vitest`, `npm test`, `lint`, `typecheck`, `build`, and `verify`
-   scripts are never run and never used as evidence. GitHub workflows started by push, pull_request or schedule are
-   switched off; the harness refuses such a push. Tests authored and executed by `functional-test-reviewer` and
-   `e2e-runner` are explicitly permitted and required (before each commit and as a full sprint re-run at sprint end).
+4. CI, pytest suites and other automatic checks are never run and never used as evidence. GitHub workflows started by
+   push, pull_request or schedule are switched off; the harness refuses such a push. Prohibited: full npm test, vitest
+   suites, lint, typecheck, verify scripts.
 5. Unneeded governance is removed, but the history of every commit stays in git.
 6. Every commit carries a full record of what went in and why (`core/DECISION_LOG.md` entry, or another document that gives
    a new developer who knows nothing about the project the full picture).
@@ -102,17 +99,44 @@ Coder final reports use this format:
 - Risky tasks (money, access, data, concurrency, migrations) always answer: two concurrent
   requests, a retry, a crash half-way.
 - The agent that implements a change never approves it.
+- Hung subagents (operator 2026-12-11): every background agent or long job gets a time limit; check deadlines during
+  the turn; before ending a turn while one runs, schedule a check within min(time left, 1800 s)
+  (`ScheduleWakeup` or `Monitor`). On wake: inside the limit, schedule the next check; past it, `TaskStop`, record the cause, check its changes,
+  continue or rerun.
 
 ## Tests
-- Only `functional-test-reviewer`, `tdd-guide` and `e2e-runner` write and run tests.
+- Only `functional-test-reviewer`, `tdd-guide` and `e2e-runner` write and run tests. The gate lets the main
+  session run one named `python <test script>` to diagnose; that is never test evidence.
 - Tests come from acceptance criteria; expected values from spec examples or an independent
-  formula. `functional-test-reviewer` and `e2e-runner` write and run them before each commit and
-  GPT-PM task approval (as many runs as needed), plus a full re-run of all sprint tests at sprint end
-  for the overall sprint GPT-PM approval.
-- Prohibited: auto-generated Python test suites, `vitest` suites, `npm test`, `pytest` runs, `lint`,
-  `typecheck`, `build`, `verify` scripts, mutation runs, and CI. Tests authored and run by
-  `functional-test-reviewer` and `e2e-runner` are NOT prohibited (both focused and full sprint re-runs).
-  A request for a prohibited check is recorded as "prohibited by operator" and never blocks work.
+  formula. They run when the sprint's stories are coded (rule 2), on named test files only.
+- Prohibited: full test suites, vitest suites, pytest runs the operator banned, lint,
+  typecheck, verify scripts, mutation runs. A request for one is recorded as
+  "prohibited by operator" and never blocks work.
+
+## Test stand (operator 2026-12-26, every project)
+- The second laptop `Ivan` (i7-9750H 12 threads, 40 GB RAM, RTX 2060 6 GB) is the shared test stand for GPU and
+  CPU work of every project. Use it to run permitted named tests, benchmarks and training smoke runs in parallel
+  with work on the main machine; it is slower than the main machine (RTX 3080 Ti 16 GB), so the gain is
+  offloading, not single-run speed. Jobs that need more than 6 GB of GPU memory stay on the main machine.
+- One entry point: `python ~/.claude/tools/teststand.py status | sync <dir> | venv <dir> -r <requirements> |
+  run <dir> [--gpu] [--timeout S] -- <command>`. Settings are in `~/.claude/teststand.json`; SSH alias
+  `teststand`. The stand is reached over the local network only (cable 192.168.0.236, Wi-Fi 192.168.0.167; if
+  the router changes the address the tool finds the laptop by its name `Ivan` or its network-card address, and
+  the pinned host key must still match). Tailscale is not used for the stand. Every GPU run passes `--gpu`
+  (exclusive lock) and every run has a `--timeout`. The `TESTSTAND run=... exit=N` line with the log path is
+  the evidence.
+- The main machine's GPU (RTX 3080 Ti 16 GB) is open to permitted tests of every project too (operator
+  2026-12-26): `teststand.py run <dir> --local --gpu [--timeout S] -- <command>` runs the command here, in the
+  project folder, with one machine-wide GPU lock shared by all sessions, the same time limit and the same
+  evidence line. Pick `--local` for heavy or over-6-GB GPU work and the stand for everything that can run in
+  parallel. A project needs its own CUDA-enabled environment to use the GPU (of the current projects only
+  `AI_trading_assistance\venv` has CUDA PyTorch; its `venv312` has no PyTorch).
+- The stand does not change which checks are allowed: a prohibited check stays prohibited there too.
+- The ERP_MCP stack on that laptop (`D:\1c\mcp`, tasks `ERP_MCP_*`) is paused by default (operator
+  2026-12-26) and started only when a task needs it: `teststand.py erp-mcp resume`, then `teststand.py erp-mcp
+  pause` when the task is done; `erp-mcp status` shows the state. Never stop processes on the stand by name,
+  never touch the 1C client (`1cv8.exe`) or `C:\ai-worker`, keep everything else under `D:\teststand`. Ignored
+  files and secrets (`.env`) are not copied; no live-money or production credentials on the stand.
 
 ## Review and delivery
 - GPT-PM (skill `gpt-pm-gate`) reviews every commit of every task by exact SHA. Record each actual verdict,
@@ -176,10 +200,12 @@ Coder final reports use this format:
 - Operator-only: unrecoverable deletion, real money and live trading, force-push,
   `git reset --hard`, `git clean -f`, deleting remote branches, production data.
 - A scratch worktree lives under `D:\tmp\scratch_worktrees` and is removed after its branch is
-  merged. No permanent worktrees. Removing it is part of the process (operator 2026-11-15): the agent does it itself with
-  `git worktree remove --force <path>` and `git branch -d <merged sprint branch>`, never asks and is never blocked, also
-  when only ignored build output (`out/`, caches) is left in it. Removal still needs: the branch is merged (verified), no tracked or
-  unignored change is left in the tree, no process uses it, no junction inside points outside it. The main project branch
+  merged. No permanent worktrees. At task and sprint close (operator 2026-12-11) the agent runs
+  `python ~/.claude/hooks/scratch_cleanup.py <path>` for each scratch worktree it created that no open task needs; it
+  never asks and is never blocked. It takes only a clean, merged, unused worktree with no outside junction, of a closed sprint or of this session,
+  and deletes nothing: it moves it to the `_quarantine` subfolder, which only the operator empties.
+  Run `git branch -d <branch>` only when it answers `branch_released` true. Other scratch folders
+  stay untouched. A `refused` or `partial` result is reported, never worked around. The main project branch
   (`main`, `master`) is never deleted, locally or on the remote, with any flag; the hook refuses it.
 - Secrets stay in environment variables, never in config files or git.
 - Do not bypass hooks or permission denies; fix a broken hook instead.
