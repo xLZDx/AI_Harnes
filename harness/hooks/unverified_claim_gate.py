@@ -18,6 +18,10 @@ Block once with an exact explanation; the loop guard (`stop_hook_active`) lets t
 through.  Short replies (< MIN_CHARS), subagents and errors are never blocked.  Stdlib only; fails open.
 Kill switch: CLAUDE_UNVERIFIED_CLAIM_GATE=off.  Decisions are logged under _agentio.state_dir("citation_gate").
 
+Cost: the first run on a Claude log parses every line once (about 10 s for 300 MB); later runs hash the bytes already
+checked and parse only the new bytes (the result is kept under the hook state folder, see _agentio.indexed_log) and
+the current turn.
+
 One file for Claude Code and Codex.  Claude transcripts are read as before.  A Codex transcript is read through
 _agentio: tool calls often appear as one `exec` custom tool call, so the evidence is the text of every tool OUTPUT
 of the current turn, and a turn counts as "made a tool call" when it has a tool call or a tool output.
@@ -106,20 +110,72 @@ def _codex_turn_evidence(transcript: Path) -> tuple[int, str] | None:
     return max(calls, len(results)), norm("\n".join(results))
 
 
+def _new_check() -> dict:
+    return {"bad": False, "crash": ""}
+
+
+def _check_rows(state: dict, chunk: bytes) -> dict:
+    """`bad`: a line that is not utf-8 JSON. `crash`: why a parsed row makes the turn-start test fail (a row that is not
+    an object, or whose message is not one); only the error text, which names types, is kept."""
+    if state["bad"]:
+        return state
+    try:
+        rows = [json.loads(line) for line in chunk.decode("utf-8").splitlines() if line.strip()]
+    except ValueError:
+        state["bad"] = True
+        return state
+    if not state["crash"]:
+        try:
+            for row in rows:
+                _is_human_turn_start(row)
+        except AttributeError as exc:
+            state["crash"] = str(exc)
+    return state
+
+
+def _log_is_readable(transcript: Path, fh, end: int) -> bool:
+    """The gate judges only a log whose every line parses. Each byte is checked once (_agentio.indexed_log). A row the
+    gate cannot handle raises AttributeError, so that it is logged as a hook error."""
+    state, tail = _agentio.indexed_log("readable", transcript, fh, end, _new_check, _check_rows)
+    if tail:
+        state = _check_rows(dict(state), tail)  # the unfinished last line is checked every time, never cached
+    if state["bad"]:
+        return False
+    if state["crash"]:
+        raise AttributeError(state["crash"])
+    return True
+
+
+def _claude_turn_rows(transcript: Path) -> list[dict] | None:
+    """The rows after the last human turn start (after the first row when there is none); None = unreadable log."""
+    try:
+        with transcript.open("rb") as fh:
+            end = _agentio._file_end(fh)
+            if not _log_is_readable(transcript, fh, end):
+                return None
+            later: list[dict] = []
+            for raw in _agentio._reverse_lines(fh, end):
+                for line in reversed(raw.decode("utf-8").splitlines()):
+                    if not line.strip():
+                        continue
+                    rec = json.loads(line)
+                    if _is_human_turn_start(rec):
+                        return later[::-1]
+                    later.append(rec)
+    except (OSError, ValueError):
+        return None
+    return later[::-1][1:]
+
+
 def turn_evidence(transcript: Path, client: str = "claude") -> tuple[int, str] | None:
     """(tool call count, normalised concatenation of all tool results) for the current turn."""
     if client == "codex":
         return _codex_turn_evidence(transcript)
-    try:
-        records = [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines() if line.strip()]
-    except (OSError, ValueError):
+    records = _claude_turn_rows(transcript)
+    if records is None:
         return None
-    start = 0
-    for index, rec in enumerate(records):
-        if _is_human_turn_start(rec):
-            start = index
     calls, parts = 0, []
-    for rec in records[start + 1 :]:
+    for rec in records:
         content = (rec.get("message") or {}).get("content")
         if not isinstance(content, list):
             continue

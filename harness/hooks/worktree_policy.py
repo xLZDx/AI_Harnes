@@ -76,9 +76,9 @@ def parse_add(cmd, cwd):
     return None, True
 
 
-def git(args, cwd=None):
+def git(args, cwd=None, timeout=20):
     try:
-        r = subprocess.run(["git"] + args, cwd=cwd, capture_output=True, text=True, timeout=20)
+        r = subprocess.run(["git"] + args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
         return r.returncode, r.stdout.strip()
     except Exception:
         return 1, ""
@@ -121,26 +121,181 @@ def ledger_add(row):
         pass
 
 
-def default_ref(path):
-    rc, out = git(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], cwd=path)
-    if rc == 0 and out:
-        return out.replace("refs/remotes/", "")
-    for ref in ("origin/main", "origin/master", "main", "master"):
-        if git(["rev-parse", "--verify", "-q", ref], cwd=path)[0] == 0:
-            return ref
+# ---- which worktrees are merged ----------------------------------------------------------------------------------
+# HEAD, the refs and the creation commit are read from the git files; anything unusual is asked from git. Whether one
+# full commit sha is an ancestor of another never changes, so that answer is cached.
+TIME_BUDGET_S = 12.0  # well under the hook's 30 s limit, so the reminder is not lost
+ANCESTOR_CACHE = STATE / "ancestor.json"
+ANCESTOR_CACHE_KEPT = 1000
+SHA_RE = agentio.SHA_RE
+Unusual = agentio.GitUnusual
+read_text, git_dirs, ref_sha = agentio.read_git_file, agentio.git_dirs, agentio.git_ref_sha
+
+
+class OutOfTime(Exception):
+    pass
+
+
+def bounded_git(args, cwd, deadline):
+    left = deadline - time.monotonic()
+    if left < 0.2:
+        raise OutOfTime
+    rc, out = git(args, cwd=cwd, timeout=min(left, 20))
+    if rc != 0 and time.monotonic() >= deadline:
+        raise OutOfTime
+    return rc, out
+
+
+def created_at(gitdir):
+    """The commit the worktree was created at: the first entry of its own HEAD reflog; None when that is unknown."""
+    try:
+        with (gitdir / "logs" / "HEAD").open("rb") as fh:
+            parts = fh.readline().decode("ascii", "replace").split()
+    except OSError:
+        return None
+    if len(parts) < 2 or parts[0].strip("0") or not SHA_RE.fullmatch(parts[1]):
+        return None  # the creation entry has expired or the file is damaged
+    return parts[1]
+
+
+def read_state(path):
+    """(HEAD, creation commit or None, default branch commit, common git dir) from the files; None = nothing to merge."""
+    dirs = git_dirs(path)
+    if not dirs:
+        return None
+    gitdir, common = dirs
+    head = read_text(gitdir / "HEAD")
+    if head and head.startswith("ref: "):
+        head = ref_sha(common, head[5:])
+    elif not head or not SHA_RE.fullmatch(head):
+        raise Unusual
+    if not head:
+        return None
+    name = None
+    origin = read_text(common / "refs" / "remotes" / "origin" / "HEAD") or ""
+    if origin.startswith("ref: "):
+        name = origin[5:].replace("refs/remotes/", "")
+    for short in ([name] if name else ["origin/main", "origin/master", "main", "master"]):
+        if (gitdir / short).is_file() or (common / short).is_file():
+            raise Unusual
+        for prefix in ("refs/", "refs/tags/", "refs/heads/", "refs/remotes/"):
+            sha = ref_sha(common, prefix + short)
+            if sha:
+                return head, created_at(gitdir), sha, str(common)
     return None
 
 
-def merged_present(row):
-    """True if the scratch worktree still exists, has own commits, and its HEAD is already in the default branch."""
-    path = row.get("path")
-    if not path or not os.path.isdir(path):
-        return False
-    rc, head = git(["rev-parse", "HEAD"], cwd=path)
-    if rc != 0 or not head or head == row.get("start_head"):
-        return False
-    ref = default_ref(path)
-    return bool(ref) and git(["merge-base", "--is-ancestor", head, ref], cwd=path)[0] == 0
+def git_state(path, deadline):
+    """read_state() asked from git."""
+    rc, head = bounded_git(["rev-parse", "HEAD"], path, deadline)
+    if rc != 0 or not head:
+        return None
+    rc, ref = bounded_git(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], path, deadline)
+    names = [ref.replace("refs/remotes/", "")] if rc == 0 and ref else ["origin/main", "origin/master", "main", "master"]
+    sha = ""
+    for name in names:
+        rc, sha = bounded_git(["rev-parse", "--verify", "-q", name + "^{commit}"], path, deadline)
+        if rc == 0 and sha:
+            break
+        sha = ""
+    rc, dirs = bounded_git(["rev-parse", "--absolute-git-dir", "--git-common-dir"], path, deadline)
+    lines = dirs.splitlines()
+    if not sha or rc != 0 or len(lines) != 2:
+        return None
+    common = os.path.normpath(os.path.join(path, lines[1]))
+    return head, created_at(Path(lines[0])), sha, common
+
+
+def load_ancestors():
+    try:
+        data = json.loads(ANCESTOR_CACHE.read_text(encoding="utf-8"))
+        return {k: v for k, v in data.items() if isinstance(v, bool)}
+    except Exception:
+        return {}
+
+
+def ancestors(queries, deadline):
+    """{(common, head, base): bool} for the queries answered in time; at most one git process per (common, base)."""
+    cache = load_ancestors()
+    result, missing, new = {}, {}, {}
+    for common, head, base in queries:
+        hit = cache.get(f"{os.path.normcase(common)}|{head}|{base}")
+        if hit is None:
+            missing.setdefault((common, base), set()).add(head)
+        else:
+            result[(common, head, base)] = hit
+    for (common, base), heads in missing.items():
+        answers = {}
+        try:
+            heads = sorted(heads)
+            rc, out = bounded_git(["rev-list", *heads, "^" + base, "--"], common, deadline)
+            if rc == 0:
+                unmerged = set(out.split())
+                answers = {h: h not in unmerged for h in heads}
+            else:  # one unknown commit fails the whole list: ask one by one
+                for h in heads:
+                    rc = bounded_git(["merge-base", "--is-ancestor", h, base], common, deadline)[0]
+                    if rc in (0, 1) and time.monotonic() < deadline:
+                        answers[h] = rc == 0
+                    else:
+                        result[(common, h, base)] = False
+        except OutOfTime:
+            pass
+        for h, merged in answers.items():
+            result[(common, h, base)] = merged
+            if not os.path.exists(os.path.join(common, "shallow")):  # deepening a shallow clone changes answers
+                new[f"{os.path.normcase(common)}|{h}|{base}"] = merged
+    if new:
+        try:
+            merged_cache = {**load_ancestors(), **new}
+            agentio.atomic_write_text(ANCESTOR_CACHE, json.dumps(dict(list(merged_cache.items())[-ANCESTOR_CACHE_KEPT:])))
+        except OSError:
+            pass
+    return result
+
+
+def merged_rows(rows, on_stop, deadline):
+    """(rows whose worktree still exists, has own commits and is already in the default branch; paths left unchecked).
+    Own commits: HEAD differs from the commit the worktree was created at. When that is unknown the Stop event does not
+    call it merged, and the reminder compares with the HEAD recorded in the ledger."""
+    states, unchecked, candidates = {}, set(), []
+    for row in rows:
+        path = row.get("path")
+        if not path or not os.path.isdir(path):
+            continue
+        if path not in states:
+            try:
+                if time.monotonic() >= deadline:
+                    raise OutOfTime
+                try:
+                    states[path] = read_state(path)
+                except Unusual:
+                    states[path] = git_state(path, deadline)
+            except OutOfTime:
+                states[path] = None
+                unchecked.add(path)
+        if not states[path]:
+            continue
+        head, created, base, common = states[path]
+        if created is None:
+            if on_stop:
+                continue
+            created = row.get("start_head")
+        if head != created:
+            candidates.append((row, (common, head, base)))
+    answers = ancestors(dict.fromkeys(q for _, q in candidates), deadline)
+    unchecked.update(r["path"] for r, q in candidates if q not in answers)
+    return [r for r, q in candidates if answers.get(q)], unchecked
+
+
+def has_changes(path, deadline):
+    """Tracked or unignored changes in the worktree; True also when git cannot tell."""
+    try:
+        rc, out = bounded_git(["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"],
+                              path, deadline)
+    except OutOfTime:
+        return True
+    return rc != 0 or bool(out)
 
 
 def deny(msg):
@@ -184,7 +339,10 @@ def stop(data):
     if data.get("agent_type") or data.get("stop_hook_active"):
         return
     sid = str(data.get("session_id"))
-    due = [r["path"] for r in ledger_rows() if r.get("sid") == sid and merged_present(r)]
+    deadline = time.monotonic() + TIME_BUDGET_S
+    merged, _ = merged_rows([r for r in ledger_rows() if r.get("sid") == sid], True, deadline)
+    dirty = {p: has_changes(p, deadline) for p in dict.fromkeys(r["path"] for r in merged)}
+    due = [r["path"] for r in merged if not dirty[r["path"]]]
     if not due:
         return
     key = hashlib.sha1(((data.get("last_assistant_message") or "") + "|".join(due)).encode("utf-8", "replace")).hexdigest()[:16]
@@ -207,7 +365,10 @@ def stop(data):
 def prompt(data):
     notes = []
     now = datetime.now(timezone.utc)
-    for r in ledger_rows():
+    rows = ledger_rows()
+    merged, unchecked = merged_rows(rows, False, time.monotonic() + TIME_BUDGET_S)
+    merged_ids = {id(r) for r in merged}
+    for r in rows:
         path = r.get("path")
         if not path or not os.path.isdir(path):
             continue
@@ -215,13 +376,18 @@ def prompt(data):
             age_h = (now - datetime.fromisoformat(r["ts"])).total_seconds() / 3600
         except Exception:
             age_h = 0
-        if merged_present(r):
+        if id(r) in merged_ids:
             notes.append(f"{path} (merged, still present)")
         elif age_h > 24:
             notes.append(f"{path} (scratch worktree older than 24 h)")
-    if notes:
-        ctx = ("[Worktree policy] Scratch worktrees that must be removed after their merge: " + "; ".join(notes[:10]) +
-               ". Remove them after the CLAUDE.md section 9 checks.")
+    if notes or unchecked:
+        ctx = "[Worktree policy]"
+        if notes:
+            ctx += (" Scratch worktrees that must be removed after their merge: " + "; ".join(notes[:10]) +
+                    ". Remove them after the CLAUDE.md section 9 checks.")
+        if unchecked:
+            ctx += (f" Note: the merge check stopped at its {TIME_BUDGET_S:.0f} s time limit; "
+                    f"{len(unchecked)} folder(s) were not checked.")
         if SKIPPED_LINES:
             ctx += f" Note: {SKIPPED_LINES} corrupt ledger line(s) were skipped."
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}},

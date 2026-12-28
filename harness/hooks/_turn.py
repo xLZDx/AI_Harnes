@@ -8,16 +8,26 @@ Pure stdlib, never raises (an unreadable transcript yields an empty turn).
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 AUTOMATED = ("<task-notification>", "<system-reminder>", "[SYSTEM NOTIFICATION", "[Request interrupted", "Caveat:")
 TAIL_BYTES = 8_000_000
 
 
+_ROWS_MEMO: dict = {}
+
+
 def _rows(path: str) -> list[dict]:
+    """Rows of the tail of the log; one hook asks several times, so they are kept while the file is unchanged."""
     out: list[dict] = []
+    key = None
     try:
         with open(path, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            key = (str(path), st.st_size, st.st_mtime_ns)
+            if key in _ROWS_MEMO:
+                return _ROWS_MEMO[key]
             fh.seek(0, 2)
             size = fh.tell()
             fh.seek(max(0, size - TAIL_BYTES))
@@ -32,7 +42,8 @@ def _rows(path: str) -> list[dict]:
                 except ValueError:
                     pass
     except (OSError, TypeError):
-        pass
+        return out
+    _ROWS_MEMO[key] = out
     return out
 
 
