@@ -23,14 +23,14 @@ def test_build_on_copy_produces_claude_and_codex_layouts():
     assert not (src / "out").exists()
     res = _build(src)
     assert res.rc == 0, res.all
-    assert "21 agents, 24 skills, 5 commands" in res.out, res.out
+    assert "21 agents, 55 skills, 6 commands" in res.out, res.out
     c, x = src / "out" / "claude", src / "out" / "codex"
     assert (c / "CLAUDE.md").is_file() and (c / "CLAUDE.md").stat().st_size > 0
     assert len(list((c / "agents").glob("*.md"))) == 21
-    assert len([p for p in (c / "skills").iterdir() if (p / "SKILL.md").is_file()]) == 24
-    assert len(list((c / "commands").glob("*.md"))) == 5
+    assert len([p for p in (c / "skills").iterdir() if (p / "SKILL.md").is_file()]) == 55
+    assert len(list((c / "commands").glob("*.md"))) == 6
     assert (x / "AGENTS.md").is_file()
-    assert len(list((x / "prompts").glob("*.md"))) == 5
+    assert len(list((x / "prompts").glob("*.md"))) == 6
     agents_md = (x / "AGENTS.md").read_text(encoding="utf-8")
     assert "Agent roster" in agents_md
     for p in (c / "agents").glob("*.md"):
@@ -45,7 +45,7 @@ def test_real_out_matches_counts():
     c = h.SRC / "out" / "claude"
     assert c.exists(), "out/claude missing in real repo"
     assert len(list((c / "agents").glob("*.md"))) == 21
-    assert len(list((h.SRC / "out" / "codex" / "prompts").glob("*.md"))) == 5
+    assert len(list((h.SRC / "out" / "codex" / "prompts").glob("*.md"))) == 6
 
 
 def _bad(name, old, new, agent="code-reviewer"):

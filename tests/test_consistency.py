@@ -27,7 +27,7 @@ def test_procedures_define_commit_and_separate_sprint_review_scopes():
     gate = _text("harness/skills/gpt-pm-gate/SKILL.md")
     assert "HARNESS_REVIEW_SCOPE: COMMIT <task-id>" in gate
     assert "HARNESS_REVIEW_SCOPE: SPRINT <sprint-id>" in gate
-    assert "review-commit" in gate and "approve --sprint" in gate
+    assert "review-commit" in gate and "approve --target <main-or-master> --sprint" in gate
     assert re.search(r"different request|distinct correlated", gate, re.I)
 
     for rel in FILES:
