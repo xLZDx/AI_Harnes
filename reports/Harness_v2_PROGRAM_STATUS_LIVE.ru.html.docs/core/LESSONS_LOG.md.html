@@ -1028,4 +1028,8 @@ HK-TESTSTAND.1 | FAILURE | A stricter rule for which processes a pause may stop 
 HK-TESTSTAND.1 | SHORTCOMING | &quot;Only under the tool&#x27;s folder&quot; was taken for ownership: the first fix let one project change another project&#x27;s environment in the same folder. Layer: author; found by GPT-PM. Rule: containment answers &quot;where&quot;, ownership answers &quot;whose&quot;; a write path needs both, and the test must include a neighbour inside the allowed folder.
 
 HK-TESTSTAND.1 | SHORTCOMING | A gate fix that judged a runner payload as a joined line lost the quoting of words with spaces and removed empty words, which refused a permitted run and let two contrived ones through; the reviewer found all three. Layer: author and tester (no case with a spaced option value). Rule: when a command is rebuilt from words to be parsed again, rebuild it the way the program that runs it does, and test a value with a space and an empty value.
+
+HK-HOOK-GROUP.3 | SHORTCOMING | A ledger write asked git one question per process for facts that cannot change, under the ledger lock; ERP link-commit started 487 git processes and took 278 s. Layer: author. Rule: a command that walks history reads it in bulk once, and only answers about full object ids are remembered.
+
+HK-HOOK-GROUP.3 | SHORTCOMING | The &quot;old version&quot; copy used as the comparison baseline lacked harness/routing.json; its classifier swallowed the error and treated every commit as code, so the first equality runs compared against a broken baseline and matched anyway. Only an uncaught path showed it. Layer: author. Rule: check that a baseline copy runs cleanly, with its data files, before treating equal output as evidence.
 </pre></main></body></html>
