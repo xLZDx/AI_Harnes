@@ -25,9 +25,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from hook_launcher import launcher_args  # noqa: E402
-
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "harness"
 OUT = ROOT / "out"
@@ -458,7 +455,6 @@ def hook_config(client: str, hooks_dir: Path, python: str) -> dict:
         runner = str(hooks_dir / "run_hook.py")  # S7-T7: runs the hook in-process and records one metrics row
         args = ["-s", "-X", "utf8", runner, h["script"], f"--harness-client={client}"]
         if client == "claude":
-            args[3:3] = launcher_args(h["timeout"])  # survives a short refusal to read the hook files (B119)
             entry = {"type": "command", "command": python, "args": args,
                      "timeout": h["timeout"], "statusMessage": h["status"]}
         else:

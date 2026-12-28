@@ -978,4 +978,6 @@ HK-LAUNCHER.1 | FAILURE | The hook launcher blocked every session for 42 minutes
 B119 | SHORTCOMING | The cause was looked for in the antivirus exclusion only; the help page of the installed security product, which names a separate protection for the files of AI tools, was read after the launcher had been built and had failed. Layer: author. Rule: when a file is refused by something outside the project, read the feature list and the logs of the installed security product before building a work-around.
 
 B119 | SHORTCOMING | The first recount after a day skipped transcripts that had not changed for 12 hours and metric files that had been rotated, so its zero did not cover the night. Seen because the printed time of the last refusal had moved back. Layer: author. Rule: before trusting a zero, check that the counter still finds the known earlier cases and that its time line has no gaps.
+
+HK-LAUNCHER.1 | SHORTCOMING | A rule change ordered by the operator was put into the same branch as a risky work-around and so waited a day for it. Layer: author. Rule: deliver an ordered rule change on its own, not together with code that may be withdrawn.
 </pre></main></body></html>
