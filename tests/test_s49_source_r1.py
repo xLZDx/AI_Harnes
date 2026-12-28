@@ -335,5 +335,29 @@ def test_h4_one_word_payload_with_escaped_quotes_is_judged_as_a_command_line():
            r'python tools/teststand.py run D:/p -- "bash -c \"pytest\""'), EVERYONE, "would run a whole test suite")
 
 
+def test_k1_runner_named_run_with_a_spaced_option_value_stays_a_named_run():
+    named = through_runner('pytest tests/test_a.py -k "not slow"', 'pytest tests/test_a.py -m "not integration"')
+    check(named, TEST_AGENTS, None)
+    check(named, (MAIN, OTHER), "may be run only by")
+
+
+def test_k2_runner_empty_quoted_word_does_not_hide_a_directory():
+    check(through_runner('pytest -k "" tests/ tests/test_a.py'), EVERYONE, "would run a whole test suite")
+
+
+def test_k2_runner_empty_quoted_option_value_is_a_named_run():
+    named = through_runner('pytest -m "" tests/test_a.py')
+    check(named, TEST_AGENTS, None)
+    check(named, (MAIN, OTHER), "may be run only by")
+
+
+def test_k3_escaped_redirection_character_is_an_argument():
+    check((r"pytest tests/test_a.py --ignore \> tests/",), EVERYONE, "would run a whole test suite")
+
+
+def test_k4_runner_payload_with_cmd_and_a_quoted_command_is_refused():
+    check(through_runner('cmd /c "npm test"'), EVERYONE, "would run a whole test suite")
+
+
 if __name__ == "__main__":
     raise SystemExit(h.run_all(globals()))

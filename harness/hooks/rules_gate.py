@@ -240,7 +240,7 @@ def drop_redirects(seg: str) -> str:
             # a redirection written without a space after a word (`pytest>out.log`): the shell reads the word and
             # the redirection apart, so they are judged apart
             cut = re.search(r"\d*[<>]", raw).start() if re.fullmatch(r"\d+[<>].*", raw) else re.search(r"[<>]", raw).start()
-            if cut:
+            if cut and raw[cut - 1] not in "\\^":  # an escaped `>` is an argument, not a redirection
                 out.append(raw[:cut])
                 raws[i] = raw = raw[cut:]
         m = None if ('"' in raw or "'" in raw) else REDIRECT_RE.match(raw)
@@ -428,9 +428,16 @@ def runner_payload(args: list[str], cwd: str, depth: int) -> list[tuple]:
     # as the joined line, and every finding counts.
     # (the tokenizer leaves the backslash of an escaped quote at the end of a word: it is dropped with the quote)
     words = [a.replace('\\"', '"').replace("\\'", "'").strip("\"'").rstrip("\\") for a in payload]
-    words = [w for w in words if w]
-    found = classify(words, cwd, depth + 1, True) if len(words) > 1 else []
-    return found + [f for f in analyze(" ".join(words), cwd, depth + 1, True) if f not in found]
+    if len(words) == 1:
+        return analyze(words[0], cwd, depth + 1, True)  # one word is a whole command line
+    # In the joined line a word that is empty or holds a space keeps its quotes, as the runner writes it, so the
+    # value of an option stays one word; an operator given as its own word stays bare and splits the line.
+    # A word that ends in a backslash or holds an escaped quote is what the tokenizer leaves of ONE quoted command
+    # line with inner quotes: then the words are pieces of that line and are joined bare.
+    pieces = any(a.endswith("\\") or '\\"' in a or "\\'" in a for a in payload)
+    line = " ".join(w if pieces or (w and not re.search(r"\s", w)) else f'"{w}"' for w in words)
+    found = classify(words, cwd, depth + 1, True)
+    return found + [f for f in analyze(line, cwd, depth + 1, True) if f not in found]
 
 
 def classify(tokens: list[str], cwd: str, depth: int = 0, command_env: bool = False) -> list[tuple]:
