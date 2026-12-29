@@ -1118,4 +1118,6 @@ HK-TEST-SPEED.1 | SHORTCOMING | The task was linked to a commit that holds only 
 HK-TEST-SPEED.3 | FAILURE | A late duplicate of a stop event could move the end of a finished run and take a new snapshot, which would bind old tests to newer code. Root cause: elapsed time was taken as proof of further work. Layer: author; found by GPT-PM. Rule: evidence moves forward only on proof of progress (more tool calls in the transcript), never on a clock.
 
 HK-TEST-SPEED.3 | SHORTCOMING | A function returned the same empty list for &quot;no work left&quot; and for &quot;could not look&quot;, and the caller read both as finished. Layer: author; found by GPT-PM. Rule: a check that feeds evidence has three answers: yes, no and unknown; unknown is never the good one.
+
+HK-TEST-SPEED.3 | SHORTCOMING | The first fix for repeated stop events compared the state of the transcript, not the event itself, so a repeat during new work still passed. Layer: author; found by GPT-PM. Rule: to refuse a repeated event, store a mark of each counted event and compare with it; the current state of the world does not identify an event.
 </pre></main></body></html>

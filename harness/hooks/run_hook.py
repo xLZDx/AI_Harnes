@@ -33,7 +33,7 @@ try:  # from its source, never through an ordinary .pyc file, which can be older
     HookLoader = _cache.CachedLoader
 except Exception:  # without the cache every file is compiled again: slower, same result
     HookLoader = SourceFileLoader
-    sys.pycache_prefix = str(HERE / "__pycache__" / "none")  # no such folder: no .pyc file is found
+    sys.pycache_prefix = str(HERE / "__pycache__" / f"none-{os.getpid()}")  # no such folder: no .pyc file is found
     sys.dont_write_bytecode = True  # and none is written there
 BUDGET_S = 1.0  # hard limit for the runner's own bookkeeping after the hook result is already forwarded
 

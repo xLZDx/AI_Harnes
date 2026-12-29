@@ -661,14 +661,15 @@ def agent_progress(data: dict) -> tuple[int | None, list[str] | None]:
     """(number of tool calls in the agent's own transcript, ids of its background tasks that still run). None = not
     known: the caller must not take that for "no work left" or for "went on working".
 
-    The payload lists the running tasks of the whole session. A task is the agent's own when the result of a call that
+    The payload lists the tasks in flight of the whole session, whatever their status is called; an empty list is the
+    client's own answer that nothing runs, and then the transcript is not needed for the second value. A task is the agent's own when the result of a call that
     starts background work names it, or a result says "... background with ID: <id>" (a command moved to the background
     later). An id named in any other result has no certain owner."""
     tasks = data.get("background_tasks")
-    if tasks is not None and not (isinstance(tasks, list) and all(isinstance(t, dict) for t in tasks)):
+    if tasks is not None and not (isinstance(tasks, list) and all(
+            isinstance(t, dict) and isinstance(t.get("id"), str) and t["id"] for t in tasks)):
         return None, None
-    running = {str(t.get("id") or "") for t in tasks or [] if str(t.get("status") or "running").lower() in ("running", "pending")}
-    running -= {"", str(data.get("agent_id") or "")}
+    running = {t["id"] for t in tasks or []} - {str(data.get("agent_id") or "")}
     calls, starts, own, unclear = 0, set(), set(), False
     try:
         with open(str(data.get("agent_transcript_path") or ""), encoding="utf-8", errors="replace") as f:
@@ -719,6 +720,7 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
         snapshot = _product_diff_snapshot(snap_cwd, hook_deadline - LOCK_RESERVE_S)
 
         calls, waiting = agent_progress(data)
+        said = hashlib.sha256(str(data.get("last_assistant_message") or "").encode("utf-8", "replace")).hexdigest()[:16]
 
         def finish(e: dict) -> bool:
             if waiting:  # the agent goes on when its own background work ends: this is not the end of the run (B163)
@@ -731,6 +733,7 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
             e["stop"] = time.time()
             if calls is not None:
                 e["tool_calls"] = calls
+            e["ends"] = [*e.get("ends", []), said][-50:]  # which stops were counted, by the agent's closing message
             e["status"] = status
             if confirmed is not None:
                 e["confirmed"] = bool(confirmed)
@@ -840,10 +843,13 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
                 # otherwise take a later run's stop and the ledger would credit a run that never finished).
                 for e in d["agents"]:
                     if e.get("agent_id") == aid:
-                        # Only more tool calls prove that the agent went on after the recorded end. A repeated or late
-                        # stop has no more of them: it must not bind the finished run to a newer state of the code.
+                        # A later end needs both: more tool calls than at the recorded end (the agent went on) and a
+                        # closing message no counted stop had (this event is not a repeat of an old one that arrives
+                        # while the agent works again). Otherwise a repeat could bind old tests to newer code. Two
+                        # ends with the same words count once: the earlier end stays.
                         if e.get("stop") and not (e.get("status") == "completed" and calls is not None
-                                                  and type(e.get("tool_calls")) is int and calls > e["tool_calls"]):
+                                                  and type(e.get("tool_calls")) is int and calls > e["tool_calls"]
+                                                  and said not in e.get("ends", [])):
                             res["dup"] = True
                             return False
                         archived, valid = _history_find(e.get("agent_id") or "", e.get("tool_use_id") or "")
