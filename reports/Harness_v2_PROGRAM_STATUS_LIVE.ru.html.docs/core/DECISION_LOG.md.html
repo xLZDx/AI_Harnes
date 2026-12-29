@@ -1857,4 +1857,14 @@ The ledger reads only `VERDICT: REVISE` as a negative verdict, while the skill `
 HK-TEST-SPEED.3, answer to the review of f59ef27 (GPT-PM request bd80fb8f, REVISE). Taken: the marks of counted events are kept across a wait and are checked in every state, and waits are counted too. The mark covers the closing message and the list of tasks in flight, so a wait and an end with the same words stay different events. The two orders of the review (end A, wait B, repeat of A; wait A, end B, more work, repeat of A) now change nothing on the repeat.
 
 HK-TEST-SPEED.3, answer to the review of 998fc26 (GPT-PM request 1da0850f, REVISE). Taken: an event whose hook began before the last counted event was recorded is out of order and changes nothing, so an older end that is delivered late cannot finish a run that waits by now. The client waits for its hooks, so this order was not seen in practice. Limits: the time before the hook process starts is not covered, and the marks of the last 200 events are kept.
+
+## 2026-12-29 - HK-TEST-SPEED.1: places for heavy runs instead of a queue of one
+
+Measured first (functional-test-reviewer, worktree of 7e8e47a, 20 threads, other sessions at work, CPU before each run 22 to 35 %). Four files (test_ledger, test_s7_gaps, test_s13_audit, test_hooks_dual) one at a time 589 s, two at a time 367 s. The same four beside a second equal stream: 619 s and 636 s, so eight files took hardly longer than four. No case failed only under this load. Copies of test_s7_gaps at the same moment, copies per minute: 1 = 0.75, 2 = 1.53, 4 = 2.38, 6 = 3.51, 8 = 3.77; median seconds per copy 80, 79, 84, 98, 123; CPU 46, 51, 49, 70, 86 %.
+
+Decision: the estimate that one run after another is faster in total is wrong for these files, which mostly wait for process starts. A queue of one would nearly halve the throughput. `teststand.py run --local --heavy` therefore takes one of `heavy_slots` places, 6 by default: the eighth copy adds 7 % and makes each run 26 % slower. The criterion &quot;two runs never both hold the queue&quot; is kept as &quot;a place never has two holders and never more runs than places work at once&quot;; with `heavy_slots` 1 it is the old wording.
+
+A place is a file lock of the operating system, so a crashed owner frees it without a takeover; the takeover in steps is the open defect of the GPU lock (B121). Limits: the order of arrival is not kept; children of a killed runner go on without a place; the load of 2026-12-28, where two tests failed, was not rebuilt.
+
+Operator&#x27;s question on temporary files: the place decides the speed, not one common folder; see B168. The operator agreed to the deletion of test folders older than 3 days in `D:\tmp\harness_v2_tests`.
 </pre></main></body></html>

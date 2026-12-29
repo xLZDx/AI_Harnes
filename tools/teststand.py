@@ -20,6 +20,10 @@ What it does:
     PATH, streams the output, saves a local log and exits with the remote exit code;
   * --gpu takes an exclusive GPU lock on the stand so two GPU runs never overlap; a lock whose
     owner process is gone is taken over;
+  * run --local --heavy takes one of the places for heavy CPU runs on this machine (long test files, builds) and
+    waits when all are taken; a run without --heavy never waits. The number of places is "heavy_slots" in
+    teststand.json. A place is a file lock that Windows drops when its owner ends in any way, so a crashed owner
+    frees it. The order of arrival is not kept: a free place goes to whoever asks first;
   * --timeout kills only this run's own process tree on the stand (exit code 124).
 
 It never touches other processes on the stand and never copies ignored files or secret-named files.
@@ -30,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import errno
 import hashlib
 import io
 import ipaddress
@@ -611,17 +616,101 @@ def local_gpu_unlock() -> None:
         LOCAL_GPU_LOCK.rmdir()
 
 
-def run_local(project: Path, line: str, gpu: bool, gpu_wait: int, timeout: int) -> int:
-    """Run the command on this machine (its GPU is the stronger one) with the same lock, limit and evidence line."""
+LOCAL_HEAVY_DIR = Path.home() / ".claude" / "state" / "teststand_local_heavy"
+HEAVY_ENV = "TESTSTAND_HEAVY_RUN"  # run id of the heavy run that started this process
+HEAVY_SLOTS = 6  # default, measured on the main machine: more places add little and slow every run (B157, DECISION_LOG)
+HEAVY_POLL_SEC = 2
+HEAVY_MESSAGE_SEC = 60
+
+
+def heavy_slots(cfg: dict) -> int:
+    slots = cfg.get("heavy_slots", HEAVY_SLOTS)
+    if type(slots) is not int or not 1 <= slots <= 64:
+        fail(f"heavy_slots in {CONFIG_PATH} must be a whole number from 1 to 64, not {slots!r}")
+    return slots
+
+
+def heavy_owner(slot: int) -> dict:
+    """Who took this place last, for messages and nested runs only; the file lock alone decides who may run."""
+    try:
+        data = json.loads((LOCAL_HEAVY_DIR / f"{slot}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def heavy_take(slot: int):
+    """The open lock file of this place, whose closing frees it, or None when another process holds it."""
+    import msvcrt
+
+    handle = open(LOCAL_HEAVY_DIR / f"{slot}.lock", "a+b")  # not inheritable: a child process cannot keep the lock
+    try:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        return handle
+    except BaseException as exc:
+        handle.close()
+        if isinstance(exc, OSError) and exc.errno in (errno.EACCES, errno.EDEADLK, errno.EDEADLOCK):
+            return None
+        raise
+
+
+def heavy_lock(run_id: str, project: Path, wait: int, slots: int):
+    """Wait for a place among this machine's heavy runs. None for a run started inside a heavy run: it shares the
+    place of that run, because waiting for a second one could never end."""
+    LOCAL_HEAVY_DIR.mkdir(parents=True, exist_ok=True)
+    places, parent = range(1, slots + 1), os.environ.get(HEAVY_ENV)
+    if parent and any(heavy_owner(slot).get("run") == parent for slot in places):
+        return None
+    started, next_message = time.monotonic(), 0.0
+    while True:
+        for slot in places:
+            handle = heavy_take(slot)
+            if handle:
+                try:
+                    (LOCAL_HEAVY_DIR / f"{slot}.json").write_text(json.dumps(
+                        {"pid": os.getpid(), "run": run_id, "project": str(project),
+                         "since": time.strftime("%Y-%m-%d %H:%M:%S")}), encoding="utf-8")
+                except BaseException:
+                    handle.close()
+                    raise
+                return handle
+        waited = time.monotonic() - started
+        who = "; ".join(f"process {o.get('pid', 'unknown')}, {o.get('project', 'unknown project')}, "
+                        f"since {o.get('since', 'unknown')}" for o in map(heavy_owner, places))
+        if waited >= wait:
+            fail(f"all {slots} places for heavy runs are taken ({who}) after {waited:.0f} s; nothing was started. "
+                 "Retry later, raise --heavy-wait, or run on the stand (without --local)", 5)
+        if waited >= next_message:
+            print(f"teststand: waiting for one of {slots} places for heavy runs, {waited:.0f} of {wait} s ({who})",
+                  flush=True)
+            next_message = waited + HEAVY_MESSAGE_SEC
+        time.sleep(min(HEAVY_POLL_SEC, max(0.05, wait - waited)))
+
+
+def run_local(project: Path, line: str, gpu: bool, gpu_wait: int, timeout: int, heavy: int = 0,
+              heavy_wait: int = 1800) -> int:
+    """Run the command on this machine (its GPU is the stronger one) with the same lock, limit and evidence line.
+    heavy: number of places for heavy runs on this machine; 0 = this run does not take one."""
     run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(3).hex()
     log_dir = Path(tempfile.gettempdir()) / "teststand"
     log_dir.mkdir(exist_ok=True)
     log_path = log_dir / f"{run_id}.log"
-    if gpu:
-        local_gpu_lock(gpu_wait)
+    asked = time.time()
+    queue = heavy_lock(run_id, project, heavy_wait, heavy) if heavy else None  # always before the GPU lock: no deadlock
+    waited = f" queued={time.time() - asked:.1f}s" if heavy else ""
+    try:
+        if gpu:
+            local_gpu_lock(gpu_wait)
+    except BaseException:
+        if queue:
+            queue.close()
+        raise
     started, timed_out, code = time.time(), threading.Event(), 1
     try:
         env = dict(os.environ, PYTHONUNBUFFERED="1", TESTSTAND="local", TESTSTAND_RUN=run_id)
+        if queue:
+            env[HEAVY_ENV] = run_id
         proc = subprocess.Popen(line, shell=True, cwd=str(project), env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
@@ -650,11 +739,15 @@ def run_local(project: Path, line: str, gpu: bool, gpu_wait: int, timeout: int) 
         if timed_out.is_set():
             code = 124
     finally:
-        if gpu:
-            local_gpu_unlock()
+        try:
+            if gpu:
+                local_gpu_unlock()
+        finally:
+            if queue:
+                queue.close()
     note = " TIMEOUT" if timed_out.is_set() else ""
     print(f"\nTESTSTAND run={run_id} host={socket.gethostname()}@local exit={code}{note} "
-          f"elapsed={time.time() - started:.1f}s log={log_path}", flush=True)
+          f"elapsed={time.time() - started:.1f}s{waited} log={log_path}", flush=True)
     return code
 
 
@@ -737,8 +830,12 @@ def cmd_run(cfg: dict, args: argparse.Namespace) -> int:
     if not command:
         fail("no command given; put it after --")
     line = command[0] if len(command) == 1 else subprocess.list2cmdline(command)
+    if args.heavy and not args.local:
+        fail("--heavy takes a place for heavy runs on this machine and needs --local")
     if args.local:
-        return run_local(project_dir(args.project), line, args.gpu, args.gpu_wait, args.timeout)
+        return run_local(project_dir(args.project), line, args.gpu, args.gpu_wait, args.timeout,
+                         heavy_slots(cfg) if args.heavy else 0,
+                         args.heavy_wait)
     addr, project = resolve(cfg), project_dir(args.project)
     slot = slot_name(project) if args.no_sync else sync(cfg, addr, project, args.max_file_mb, args.plain)
     return run_remote(cfg, addr, slot, [line], venv_path(cfg, project, slot, args.venv), args.gpu,
@@ -778,6 +875,10 @@ def main() -> int:
     common(p_run)
     p_run.add_argument("--gpu", action="store_true", help="take the exclusive GPU lock for this run")
     p_run.add_argument("--gpu-wait", type=int, default=1800, help="seconds to wait for a busy GPU (default 1800)")
+    p_run.add_argument("--heavy", action="store_true",
+                       help="with --local: take one of this machine's places for heavy CPU runs, wait when all are taken")
+    p_run.add_argument("--heavy-wait", type=int, default=1800,
+                       help="seconds to wait for a place (default 1800); then exit 5 and nothing is started")
     p_run.add_argument("--timeout", type=int, default=1800, help="kill the run after this many seconds (default 1800)")
     p_run.add_argument("--venv", help="environment path on the stand to put first on PATH")
     p_run.add_argument("--local", action="store_true",

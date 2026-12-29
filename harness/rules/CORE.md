@@ -131,6 +131,10 @@ Coder final reports use this format:
   evidence line. Pick `--local` for heavy or over-6-GB GPU work and the stand for everything that can run in
   parallel. A project needs its own CUDA-enabled environment to use the GPU (of the current projects only
   `AI_trading_assistance\venv` has CUDA PyTorch; its `venv312` has no PyTorch).
+- A heavy CPU run on the main machine (a long named test file, a build) passes `--local --heavy`: at most
+  `heavy_slots` of them (6 by default, `~/.claude/teststand.json`) run at the same time across all sessions, the
+  next one waits with a message. One such run starts one stream of work, not its own pool. Short named runs need
+  no `--heavy`. Do not run test files one after another to spare the machine: measured, that is slower in total.
 - The stand does not change which checks are allowed: a prohibited check stays prohibited there too.
 - The ERP_MCP stack on that laptop (`D:\1c\mcp`, tasks `ERP_MCP_*`) is paused by default (operator
   2026-12-26) and started only when a task needs it: `teststand.py erp-mcp resume`, then `teststand.py erp-mcp

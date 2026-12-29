@@ -1122,3 +1122,5 @@ HK-TEST-SPEED.3 | SHORTCOMING | The first fix for repeated stop events compared 
 HK-TEST-SPEED.3 | SHORTCOMING | The check against repeated events ran only while the run had a recorded end, and the new waiting state removed that end, so the protection vanished with it. Layer: author; found by GPT-PM. Rule: when a state is added, walk every existing guard through it, and write the event orders as a table (event by state) before the code.
 
 HK-TEST-SPEED.3 | SUCCESS | Four short review rounds on one small state change found four real event orders that the author's own trials had not. Why it worked: each request asked for a concrete event order that still fails, and each answer came with a trial of exactly that order. Rule: for code that decides about evidence, ask the reviewer for a concrete order of events, not for an opinion.
+
+HK-TEST-SPEED.1 | SUCCESS | The measurement came before the commit and overturned the idea of the task: the finished queue of one was changed to a number of places. Rule: when a task rests on an estimate, its first criterion is the measurement, and the code follows the numbers.
