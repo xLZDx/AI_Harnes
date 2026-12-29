@@ -1174,3 +1174,5 @@ HK-GIT-LOAD.3 | SHORTCOMING | The test of a silent git ended the child of the fa
 HK-GIT-LOAD | SUCCESS | Tests, repetitions and the regression ran on the second laptop while the main machine stayed free, at the same speed per file. Rule: a tester gets the stand as the default place and names what has to run on the main machine and why.
 
 HK-GIT-LOAD | FAILURE | Fourteen agent runs were bound to the wrong commit, because the session had left the worktree of the sprint before it started them; six of them had to be repeated. Layer: coordinator. Rule: before the first agent of a sprint check that the working directory of the session is the worktree of the sprint, and look at head_at_start of the first run in the registry.
+
+HK-TEST-SPEED | SUCCESS | The last open question, whether the program works without its protection driver, was answered by measuring while it was in use. Rule: close a machine setting only after a measurement with the affected program running.
