@@ -518,12 +518,23 @@ def kill_run(cfg: dict, addr: str, run_id: str) -> None:
     ps(cfg, addr, f"""Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" | Where-Object {{ $_.CommandLine -like '*{run_id}.cmd*' }} | ForEach-Object {{ taskkill /T /F /PID $_.ProcessId }}""")
 
 
+def run_path(cfg: dict) -> list:
+    """Folders of the stand that every run gets on PATH (config key run_path), such as its portable git."""
+    folders = cfg.get("run_path", [])
+    if not isinstance(folders, list) or not all(isinstance(f, str) and re.fullmatch(r"[A-Za-z]:\\[A-Za-z0-9_ .()\\+-]+", f)
+                                                for f in folders):
+        fail("run_path in the config must be a list of plain absolute folders of the stand")
+    return folders
+
+
 def run_remote(cfg: dict, addr: str, slot: str, body: list, venv: str, gpu: bool, gpu_wait: int,
                timeout: int) -> int:
     run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(3).hex()
     runs = f"{cfg['root']}\\_runs"
     check_dest(cfg, addr, f"{cfg['root']}\\{slot}")  # the command runs in the slot, also with --no-sync
     lines = ["@echo off", "set PYTHONUNBUFFERED=1", "set TESTSTAND=1", f"set TESTSTAND_RUN={run_id}"]
+    if run_path(cfg):  # set before the environment, which stays first
+        lines.append(f'set "PATH={";".join(run_path(cfg))};%PATH%"')
     if venv:
         lines.append(f'if exist "{venv}\\Scripts\\python.exe" set "PATH={venv}\\Scripts;%PATH%"')
         lines.append(f'if exist "{venv}\\Scripts\\python.exe" set "VIRTUAL_ENV={venv}"')
@@ -537,13 +548,16 @@ def run_remote(cfg: dict, addr: str, slot: str, body: list, venv: str, gpu: bool
     started, timed_out = time.time(), threading.Event()
     code = 1
     try:
-        proc = subprocess.Popen(ssh_base(cfg, addr) + [f'"{runs}\\{run_id}.cmd"'], stdin=subprocess.DEVNULL,
+        script = f"{runs}\\{run_id}.cmd"  # quotes only when needed: the ssh of Git for Windows garbles them
+        proc = subprocess.Popen(ssh_base(cfg, addr) + [f'"{script}"' if re.search(r"[^A-Za-z0-9_:.\\-]", script) else script], stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
         def on_timeout() -> None:
             timed_out.set()
-            kill_run(cfg, addr, run_id)
-            proc.kill()
+            try:
+                kill_run(cfg, addr, run_id)
+            finally:  # also when the stand does not answer: the waiting read here must end
+                proc.kill()
 
         timer = threading.Timer(timeout, on_timeout)
         timer.daemon = True
@@ -715,8 +729,10 @@ def run_local(project: Path, line: str, gpu: bool, gpu_wait: int, timeout: int, 
         env = dict(os.environ, PYTHONUNBUFFERED="1", TESTSTAND="local", TESTSTAND_RUN=run_id)
         if queue:
             env[HEAVY_ENV] = run_id
+        # below normal, inherited by every child: the programs of the person at this machine come first
         proc = subprocess.Popen(line, shell=True, cwd=str(project), env=env, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
 
         def kill_tree() -> None:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=30)
@@ -840,6 +856,7 @@ def cmd_run(cfg: dict, args: argparse.Namespace) -> int:
         return run_local(project_dir(args.project), line, args.gpu, args.gpu_wait, args.timeout,
                          heavy_slots(cfg) if args.heavy else 0,
                          args.heavy_wait)
+    run_path(cfg)  # a bad value is refused before anything is copied
     addr, project = resolve(cfg), project_dir(args.project)
     slot = slot_name(project) if args.no_sync else sync(cfg, addr, project, args.max_file_mb, args.plain)
     return run_remote(cfg, addr, slot, [line], venv_path(cfg, project, slot, args.venv), args.gpu,
@@ -883,7 +900,8 @@ def main() -> int:
                        help="with --local: take one of this machine's places for heavy CPU runs, wait when all are taken")
     p_run.add_argument("--heavy-wait", type=int, default=1800,
                        help="seconds to wait for a place (default 1800); then exit 5 and nothing is started")
-    p_run.add_argument("--timeout", type=int, default=1800, help="kill the run after this many seconds (default 1800)")
+    p_run.add_argument("--timeout", type=int, default=1800, help="kill the run after this many seconds of the clock (default 1800); a local run has low "
+                            "priority and takes longer on a busy machine")
     p_run.add_argument("--venv", help="environment path on the stand to put first on PATH")
     p_run.add_argument("--local", action="store_true",
                        help="run on this machine (RTX 3080 Ti) instead of the stand; nothing is copied")

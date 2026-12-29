@@ -1142,3 +1142,33 @@ HK-TEST-SPEED.3 | SHORTCOMING | A test file held the fixed path of a scratch wor
 HK-TEST-SPEED | SUCCESS | The files that took 3 to 4 minutes take 25 to 42 s, mostly because their cases run at the same time; the first idea, fewer processes, gave only 14 to 47 %. Rule: before optimising the work of a slow test file, look at the idle processor; running the cases side by side is the larger and simpler gain.
 
 HK-TEST-SPEED | SHORTCOMING | The coordinator edited documents while two reviewers ran, and the installed registry marked their runs as "product changed", so they had to run again. Layer: coordinator. Rule: while an agent whose run must count is at work, no file of that worktree changes, not even a document.
+
+HK-TEST-SPEED | SHORTCOMING | An approval of the whole sprint could not be recorded, because one row of the reviewer's table began with "Reject" and the parser took it for a refusal; a second full review round was needed. Layer: ledger parser and the wording of the request. Rule: a review request says that no line except the verdict may begin with a verdict word, and asks for a short reply.
+
+HK-TEST-SPEED | SHORTCOMING | The first check after the installation sent `pytest` to a hook that does not judge it, and "allowed" looked like a broken gate. Layer: coordinator. Rule: a check of an installed gate uses an input that this gate must refuse and one that it must let pass.
+
+HK-TEST-SPEED | SUCCESS | Before the installation every target was compared with the source of the last merge, so it was known that no local edit would be lost, and one older file was recognised by its commit. Rule: compare the target with the old source before replacing it, not only with the new one afterwards.
+
+HK-TEST-SPEED | SHORTCOMING | The stand was recorded as having no Citrix, and the operator had to correct it; it is installed there with its protection stopped, which was the best comparison for the cause. Also a reinstall was advised although stopping one service was enough. Layer: coordinator. Rule: before writing that a program is absent on a machine, list its programs, services and drivers there; try the smallest reversible switch before advising a reinstall.
+
+HK-TEST-SPEED | SHORTCOMING | After the 5 s hangs were gone the cause was called solved, although each start was still 5 to 7 times slower than on the weaker machine; the injected library was found only after an hour of work on the tests. Layer: coordinator. Rule: after a fix compare the plain unit cost with a healthy machine, and list the modules inside a trivial process before rewriting the program that suffers.
+
+HK-TEST-SPEED | SUCCESS | Counting the git starts per case gave a lower limit for the run time, which showed at once that more workers could not reach the aim. Rule: before adding parallel work, divide the number of process starts by the starts per second of the machine.
+
+HK-TEST-SPEED | SHORTCOMING | The operator was asked to restart and used "shut down", which with fast startup restores the old kernel; the round was lost. Layer: coordinator. Rule: when a driver must go, ask for "Restart" by name and check the boot type (Kernel-Boot event 27) before measuring.
+
+HK-TEST-SPEED | SUCCESS | The same measuring scripts before and after the restart showed the share of the driver at once: 73 to 12 ms per start. Rule: keep the measuring script and run it unchanged on both sides of a change.
+
+HK-GIT-LOAD.1 | SHORTCOMING | To meet the time limit per test file the runner took every processor, and the operator, who was working at the machine, saw 100 % again and again. Layer: coordinator. Rule: a run that uses every processor has low priority from the start, and repeated measurements go to the second laptop.
+
+HK-GIT-LOAD.2 | SUCCESS | Before downloading a git for the stand its tools folder was listed, and one was there. Rule: list what a machine already has before installing.
+
+HK-GIT-LOAD.3 | SUCCESS | The git calls of every command were listed before anything was changed; that showed which questions one open process can answer and that the diff could stay as it was. Rule: list the calls of a full cycle first, then replace the frequent and simple ones only.
+
+HK-GIT-LOAD.3 | FAILURE | The first version asked the open process also what HEAD names; an answer of the right form but for another question could have bound evidence to the wrong commit. Layer: author; found by GPT-PM. Rule: a shared stream answers only questions whose answer can be checked against the question (a content hash, the same id); everything that can move is asked afresh.
+
+HK-GIT-LOAD.3 | SHORTCOMING | Two review rounds were needed, because the faster way was first used for every command, also for those that decide about a delivery. Layer: author. Rule: an optimisation of a gate starts with the frequent, low-risk commands and leaves the approval path as it is, unless its cost is measured and matters.
+
+HK-GIT-LOAD.3 | SHORTCOMING | The test of a silent git ended the child of the fake itself, so it could not see that ending only the direct process may leave the pipe open; three reviewers named the same gap. Layer: tests. Rule: a test of a time limit lets a grandchild keep the pipe, because that is the case in which the reader waits for ever.
+
+HK-GIT-LOAD | SUCCESS | Tests, repetitions and the regression ran on the second laptop while the main machine stayed free, at the same speed per file. Rule: a tester gets the stand as the default place and names what has to run on the main machine and why.

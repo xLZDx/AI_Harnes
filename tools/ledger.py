@@ -6,7 +6,8 @@ Kill switch for the push check: HARNESS_SKIP_APPROVAL=1 (recorded as an event, s
 
 Git answers that cannot change (a commit's parents and time, the diff between two trees, a commit's file list) are
 read in bulk and kept only while one command runs; nothing of them is written to disk. Refs, HEAD, the work tree,
-config and remotes are always asked. HARNESS_LEDGER_BULK=off asks git one question per process instead.
+config and remotes are always asked afresh. Full object ids are asked from one `git cat-file --batch-command` that is
+open only while a command runs. HARNESS_LEDGER_BULK=off asks git one question per process instead.
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import stat
 from contextlib import contextmanager
@@ -84,11 +86,131 @@ def _text(raw: bytes) -> str:
     return raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _raise(error: OSError):
+    raise error
+
+
+class _Session:
+    """One `git cat-file --batch-command` that stays open while a ledger command runs and answers its questions about
+    full object ids, instead of one git process per question. What a name such as HEAD points to is never asked here.
+    Any answer that is not exactly as expected, silence, and the end of the process close it for good: the caller gets
+    None and asks git in the old way."""
+
+    AT_ONCE = 50  # requests written before the answers are read: at most 50 * 74 bytes, less than the 4096 bytes an
+    #               empty pipe takes, so writing never waits for git
+    SILENCE_S = 10.0  # for one group of answers; then the process is ended, which ends the waiting read. Well below
+    #                    the 30 s another writer waits for the ledger lock
+    LARGEST = 10_000_000  # bytes of one commit
+    COMMITTER_RE = re.compile(rb"committer [^\n]*> ([0-9]{1,15}) [+-][0-9]{4}")
+
+    def __init__(self):
+        self.proc, self.closed = None, False
+
+    def ask(self, verb: str, names: list[str]) -> list[tuple[list[str], bytes]] | None:
+        """[(words of the answer line, content)] for `verb` (info or contents) of every name, in order."""
+        found, watch = [], None
+        try:
+            for at in range(0, len(names), self.AT_ONCE):
+                part = names[at:at + self.AT_ONCE]
+                if self.closed:
+                    return None
+                if self.proc is None:
+                    self.proc = subprocess.Popen(["git", "cat-file", "--batch-command"], stdin=subprocess.PIPE,
+                                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                                 env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"})
+                watch = threading.Timer(self.SILENCE_S, self._end, [self.proc])
+                watch.daemon = True
+                watch.start()
+                self.proc.stdin.write("".join(f"{verb} {n}\n" for n in part).encode("ascii"))
+                self.proc.stdin.flush()
+                for name in part:
+                    line = self.proc.stdout.readline()
+                    if not line.endswith(b"\n"):
+                        raise ValueError("the answer ended")
+                    words, content = line.decode("ascii").split(), b""
+                    if words != [name, "missing"] and not (len(words) == 3 and words[0] == name
+                                                           and re.fullmatch("[0-9]{1,18}", words[2])):
+                        raise ValueError("not an answer to this question")
+                    if verb == "contents" and len(words) == 3:
+                        if int(words[2]) > self.LARGEST:
+                            raise ValueError("too large")
+                        content = self.proc.stdout.read(int(words[2]) + 1)
+                        if len(content) != int(words[2]) + 1 or not content.endswith(b"\n"):
+                            raise ValueError("the content was cut")
+                        content = content[:-1]
+                    found.append((words, content))
+                watch.cancel()
+        except (OSError, ValueError):
+            self.close()
+            return None
+        finally:
+            if watch:
+                watch.cancel()
+        return found
+
+    def commits(self, ids: list[str]) -> dict[str, tuple[int, str, tuple[str, ...]]] | None:
+        """id -> (commit time, tree, parents). The content must hash to the id, so a changed or cut one is never used."""
+        rows = self._parse(ids, self.ask("contents", ids) or [])
+        if rows is None:
+            self.close()
+        return rows
+
+    def _parse(self, ids, answers) -> dict[str, tuple[int, str, tuple[str, ...]]] | None:
+        if len(answers) != len(ids):
+            return None
+        rows = {}
+        for i, (words, content) in zip(ids, answers):
+            digest = hashlib.new("sha1" if len(i) == 40 else "sha256", b"commit %d\0" % len(content) + content)
+            if words[:2] != [i, "commit"] or digest.hexdigest() != i:
+                return None
+            header = content.split(b"\n\n", 1)[0].split(b"\n")
+            parents = []
+            for line in header[1:]:
+                if not line.startswith(b"parent "):
+                    break
+                parents.append(line[7:].decode("ascii", "replace"))
+            when = [m for m in map(self.COMMITTER_RE.fullmatch, header) if m]
+            tree = header[0][5:].decode("ascii", "replace")
+            if (not header[0].startswith(b"tree ") or not _full(tree, *parents) or len(when) != 1
+                    or any(len(x) != len(i) for x in (tree, *parents))):
+                return None  # an unusual commit: git reads it
+            rows[i] = (int(when[0][1]), tree, tuple(parents))
+        return rows
+
+    @staticmethod
+    def _end(proc) -> None:
+        """End the process and what it started: `git` on PATH can be a launcher whose child holds the pipe."""
+        if os.name == "nt":
+            try:
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        proc.kill()
+
+    def close(self) -> None:
+        proc, self.proc, self.closed = self.proc, None, True
+        if proc is None:
+            return
+        try:
+            proc.stdin.close()  # git ends when its input ends
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self._end(proc)
+            proc.wait()
+        proc.stdout.close()
+
+
 class _Repo:
     """What one command has learned about one repository. `usable` is False when answers must not be remembered."""
 
     def __init__(self, common: Path):
         self.common = common
+        # none for a program that imports this file, and none for what decides about a delivery (WITHOUT_SESSION)
+        self.session = _Session() if _COMMAND and _COMMAND[0] not in WITHOUT_SESSION and git is _GIT else None
         self.usable = self._plain_history()
         self.commits: dict[str, tuple[int, str, tuple[str, ...]]] = {}  # id -> (commit time, tree, parents)
         self.present: dict[str, bool] = {}  # id -> it is a commit in this repository now
@@ -100,6 +222,17 @@ class _Repo:
             return False
         if (self.common / "shallow").exists() or (self.common / "info" / "grafts").exists():
             return False
+        if self.session and not any(k.startswith("GIT_REF") for k in os.environ):
+            try:  # the two places where git keeps refs as files; any file there, also a broken one, counts
+                if b"refstorage" not in (self.common / "config").read_bytes().lower() and not (self.common / "reftable").exists():
+                    packed, folder = self.common / "packed-refs", self.common / "refs" / "replace"
+                    if packed.exists() and b" refs/replace/" in packed.read_bytes():
+                        return False
+                    if not os.path.lexists(folder):
+                        return True
+                    return not any(names for _, _, names in os.walk(folder, onerror=_raise, followlinks=True))
+            except OSError:
+                pass  # ask git
         replaced = _git_bytes(["for-each-ref", "--count=1", "--format=%(objectname)", "refs/replace"])
         return replaced is not None and not replaced.strip()
 
@@ -110,8 +243,12 @@ class _Repo:
         ask = [i for i in dict.fromkeys(ids) if _full(i) and i not in self.present]
         if not ask:
             return
-        out = _git_bytes(["cat-file", "--batch-check"], "".join(i + "\n" for i in ask))
-        rows = [] if out is None or not out.endswith(b"\n") else [line.split() for line in _text(out).splitlines()]
+        answers = self.session.ask("info", ask) if self.session else None
+        if answers is not None:
+            rows = [words for words, _ in answers]
+        else:
+            out = _git_bytes(["cat-file", "--batch-check"], "".join(i + "\n" for i in ask))
+            rows = [] if out is None or not out.endswith(b"\n") else [line.split() for line in _text(out).splitlines()]
         if len(rows) != len(ask) or any(row[:1] != [i] for row, i in zip(rows, ask)):  # one answer per id, in order
             return
         self.present.update(dict.fromkeys(ask, False))  # forgotten when the lock is taken (_under_lock)
@@ -119,11 +256,30 @@ class _Repo:
             if len(parts) == 3 and parts[1] == "commit":
                 self.present[parts[0]] = True
         missing = [i for i in ask if self.present.get(i) and i not in self.commits]
-        if missing:
+        if missing and not self._walk_history(missing):
             # what is already in the graph (and still exists) has its whole history there, so it need not be read again
             known = [i for i, ok in self.present.items() if ok and i in self.commits]
             if not self._read_history(missing, known):
                 self._read_history(missing, [])
+
+    WALK_LIMIT = 64  # commits read one by one through the session; a longer history is one rev-list
+
+    def _walk_history(self, wanted: list[str]) -> bool:
+        """Read `wanted` and every ancestor not in the graph yet through the open session. False: nothing was added."""
+        rows, level = {}, list(wanted)
+        while level and self.session:
+            if len(rows) + len(level) > self.WALK_LIMIT:
+                return False
+            found = self.session.commits(level)
+            if found is None:
+                return False
+            rows.update(found)
+            level = [p for p in dict.fromkeys(p for row in found.values() for p in row[2])
+                     if p not in rows and p not in self.commits]
+        if level:
+            return False
+        self.commits = {**self.commits, **rows}
+        return True
 
     def _read_history(self, wanted: list[str], known: list[str]) -> bool:
         out = _git_bytes(["rev-list", "--no-commit-header", "--format=%H %ct %T %P", "--ignore-missing", "--stdin"],
@@ -295,6 +451,11 @@ def _list_sections(out: str, shas: list[str]) -> dict[str, list[str]] | None:
 _REPOS: dict[tuple, _Repo] = {}
 _COMMON: dict[tuple, Path] = {}
 _DIGESTS: dict[tuple[str, str], str] = {}
+# Commands that record or check an approval: whether an object is there now and whether history is replaced is asked from
+# new git processes, as before.
+WITHOUT_SESSION = ("approve", "check-approval", "delivery-scope", "record-supersession", "review-commit", "sprint-close")
+_GIT = git  # to notice a replaced git(): its answers must not be passed by
+_COMMAND: list = []  # not empty while main() runs: only then a git process may stay open
 _SEED: list = []  # the ledger last loaded: its commit ids are read in bulk
 
 
@@ -330,6 +491,9 @@ def _repo() -> _Repo | None:
 
 
 def _reset_memo() -> None:
+    for repo in _REPOS.values():
+        if repo.session:
+            repo.session.close()
     for store in (_REPOS, _COMMON, _DIGESTS, _CLASSIFIED):
         store.clear()
 
@@ -2081,9 +2245,11 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     fn = globals()["c_" + a.cmd.replace("-", "_")]
     _reset_memo()
+    _COMMAND.append(a.cmd)
     try:
         return _run(a, fn)
     finally:
+        _COMMAND.clear()
         _reset_memo()
 
 
