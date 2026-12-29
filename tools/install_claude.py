@@ -202,6 +202,10 @@ def _dropped_files(home: Path, payloads: list[tuple[Path, Path]]) -> tuple[list[
     """Home-relative files of agents and skills the manifest lists as dropped, and the linked items left in place."""
     manifest = json.loads((ROOT / "harness" / "manifest.json").read_text(encoding="utf-8-sig"))
     shipped = {rel.parts[:2] for _, rel in payloads}
+    bad = [repr(n) for key in ("dropped_agents", "dropped_skills") for n in manifest.get(key, [])
+           if not isinstance(n, str) or not re.fullmatch(r"[A-Za-z0-9][\w.-]*", n)]
+    if bad:  # it would point outside agents/ or skills/
+        raise ValueError("harness/manifest.json: not a plain name: " + ", ".join(bad))
     files, linked = [], []
     items = ([Path("agents") / f"{n}.md" for n in manifest.get("dropped_agents", [])]
              + [Path("skills") / n for n in manifest.get("dropped_skills", [])])

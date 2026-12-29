@@ -141,6 +141,27 @@ def restore_script(home: Path, snap: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _skill_conflicts(source: Path, home: Path) -> list[str]:
+    """Places where writing the shipped skills file by file would leave the home through a link or hit a file where a
+    folder belongs (or the reverse)."""
+    bad = []
+    for src in (source / "skills").rglob("*"):
+        if "__pycache__" in src.parts:
+            continue
+        dst = home / src.relative_to(source)
+        if dst.is_symlink() or dst.is_junction():
+            bad.append(f"{dst} is a link")
+        elif dst.exists() and dst.is_dir() != src.is_dir():
+            bad.append(f"{dst} is a {'folder' if dst.is_dir() else 'file'}")
+    return bad
+
+
+def _bad_names(manifest: dict) -> list[str]:
+    """Dropped entries that are not one plain file or folder name: they would point outside agents/ or skills/."""
+    return [repr(n) for key in ("dropped_agents", "dropped_skills") for n in manifest.get(key, [])
+            if not isinstance(n, str) or not re.fullmatch(r"[A-Za-z0-9][\w.-]*", n)]
+
+
 def _complete(source: Path) -> list[str]:
     bad = []
     for name, ok in (("AGENTS.md", (source / "AGENTS.md").is_file()),
@@ -173,6 +194,10 @@ def install(home: Path, snap: Path, source: Path) -> int:
         old_cfg = json.loads(hp.read_text(encoding="utf-8-sig")) if hp.is_file() else {"hooks": {}}
         merged = merge_hooks(old_cfg, new_cfg)
         manifest = json.loads((ROOT / "harness" / "manifest.json").read_text(encoding="utf-8-sig"))
+        if _bad_names(manifest):
+            raise ValueError("harness/manifest.json: not a plain name: " + ", ".join(_bad_names(manifest)))
+        if _skill_conflicts(source, home):
+            raise ValueError("; ".join(_skill_conflicts(source, home)))
     except (ValueError, OSError) as e:
         print(f"install stopped before any change: {e}")
         return 1
@@ -211,9 +236,7 @@ def install(home: Path, snap: Path, source: Path) -> int:
             _copy_file(p, home / "agents" / p.name)
         (home / "skills").mkdir(exist_ok=True)
         for d in (source / "skills").iterdir():
-            if d.is_dir():
-                if (home / "skills" / d.name).is_dir():
-                    shutil.rmtree(home / "skills" / d.name, onexc=_rm_readonly)
+            if d.is_dir():  # file by file: the operator's own files inside a shipped skill folder stay
                 _copy_tree(d, home / "skills" / d.name)
         for name in manifest.get("dropped_skills", []):
             p = home / "skills" / name

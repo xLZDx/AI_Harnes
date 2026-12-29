@@ -1069,13 +1069,27 @@ def _antigravity_command(command: str) -> str:
     return " ".join(out)
 
 
-def _registrations(cfg: object, client: str) -> set[tuple[str, str, str]]:
-    """(event, matcher, command) of every hook entry of a settings.json / hooks.json. Claude and Codex keep the events
-    under "hooks", Antigravity under named groups. Entries of an unexpected shape are not registrations."""
+def _antigravity_targets(cfg: object, config: Path) -> str | None:
+    """What the normalised comparison leaves out: every registered adapter and its rules file must exist, inside config."""
+    for command in re.findall(r'"command":\s*("(?:[^"\\]|\\.)*")', json.dumps(cfg)):
+        tokens = [t.strip("\"'") for t in re.findall(r'"[^"]*"|\'[^\']*\'|\S+', json.loads(command))]
+        targets = [t for t in tokens if t.replace("\\", "/").endswith("/antigravity_adapter.py")]
+        if targets:
+            targets += [b for a, b in zip(tokens, tokens[1:]) if a == "--rules-file"]
+        for t in targets:
+            if not Path(t).is_file() or config.resolve() not in Path(t).resolve().parents:
+                return f"a registered hook points to {t}, which is missing or outside {config}"
+    return None
+
+
+def _registrations(cfg: object, client: str) -> Counter:
+    """(event, matcher, command, type, timeout) of every hook entry of a settings.json / hooks.json, with its count.
+    Claude and Codex keep the events under "hooks", Antigravity under named groups. Entries of an unexpected shape are
+    not registrations."""
     if not isinstance(cfg, dict):
-        return set()
+        return Counter()
     tables = list(cfg.values()) if client == "antigravity" else [cfg.get("hooks")]
-    found = set()
+    found = Counter()
     for table in tables:
         for event, groups in (table.items() if isinstance(table, dict) else ()):
             for group in groups if isinstance(groups, list) else ():
@@ -1090,7 +1104,8 @@ def _registrations(cfg: object, client: str) -> set[tuple[str, str, str]]:
                     else:
                         command = json.dumps([h.get(k) for k in ("command", "args", "commandWindows")],
                                              ensure_ascii=False)
-                    found.add((event, str(group.get("matcher") or ""), command))
+                    found[(event, str(group.get("matcher") or ""), command,
+                           f"type {h.get('type')}, timeout {h.get('timeout')}")] += 1
     return found
 
 
@@ -1104,11 +1119,24 @@ def _registration(client: str, built: Path, installed: Path) -> dict:
         cfg = json.loads(installed.read_text(encoding="utf-8-sig"))
         have = _registrations(cfg, client)
         if isinstance(cfg, dict) and cfg.get("disableAllHooks") is True:
-            have, error = set(), f"{installed} sets disableAllHooks: no registered hook runs"
+            have, error = Counter(), f"{installed} sets disableAllHooks: no registered hook runs"
+        elif client == "antigravity" and (error := _antigravity_targets(cfg, installed.parent)):
+            have = Counter()
     except (OSError, ValueError) as e:
-        have, error = set(), f"{installed} is missing, unreadable or not JSON ({type(e).__name__})"
-    missing = [f"{event} [{matcher}] {command}" for event, matcher, command in sorted(source - have)]
-    return {"source": len(source), "same": len(source & have), "missing": missing, "error": error}
+        have, error = Counter(), f"{installed} is missing, unreadable or not JSON ({type(e).__name__})"
+    text = lambda entry: "{} [{}] {} ({})".format(*entry)
+    return {"source": sum(source.values()), "same": sum((source & have).values()), "error": error,
+            "missing": [text(e) for e in sorted((source - have).elements())],
+            "repeated": [text(e) for e in sorted(source) if have[e] > source[e]]}
+
+
+def _still_installed(client: str, dst: Path, src: Path) -> list[str]:
+    """Agents and skills the manifest lists as dropped that are still in the home (an installation moves them out)."""
+    manifest = json.loads((HARNESS / "harness" / "manifest.json").read_text(encoding="utf-8-sig"))
+    ext = ".md" if client == "claude" else ".toml"
+    items = [f"agents/{n}{ext}" for n in manifest.get("dropped_agents", [])]
+    items += [f"skills/{n}" for n in manifest.get("dropped_skills", [])]
+    return [i for i in items if os.path.lexists(dst / i) and not (src / i).exists()]
 
 
 def audit_installed(build: Path, home: Path) -> dict:
@@ -1141,6 +1169,8 @@ def audit_installed(build: Path, home: Path) -> dict:
             out[client]["registration"] = _registration(client, src / "settings.hooks.json", dst / "settings.json")
         elif client == "codex":
             out[client]["registration"] = _registration(client, src / "hooks.json", dst / "hooks.json")
+        if client != "cline":
+            out[client]["dropped"] = _still_installed(client, dst, src)
     config = home / ".gemini" / "config"
     out["antigravity"] = _antigravity(build, config) if config.is_dir() else {"status": "absent"}
     if "status" not in out["antigravity"]:
@@ -1149,7 +1179,7 @@ def audit_installed(build: Path, home: Path) -> dict:
         if "status" not in r:
             stale = any(g["differs"] or g["missing"] for g in r["groups"].values()) \
                 or any(c["state"] != "equal" for c in r["rules_copies"]) \
-                or bool(r.get("registration", {}).get("missing"))
+                or any(r.get("registration", {}).get(k) for k in ("missing", "repeated")) or bool(r.get("dropped"))
             r["status"] = "stale" if stale else "current"
     return out
 
@@ -1169,7 +1199,9 @@ def render_installed(result: dict) -> str:
             lines.append(f"  registration: source {g['source']}, same {g['same']}, missing {len(g['missing'])}")
             if g["error"]:
                 lines.append(f"    {g['error']}")
-            lines += [f"    missing: {m}" for m in g["missing"]]
+            lines += [f"    {k}: {m}" for k in ("missing", "repeated") for m in g[k]]
+        if r.get("dropped"):
+            lines.append("  dropped from the harness but still installed: " + ", ".join(r["dropped"]))
         for c in r.get("rules_copies", []):
             size = "unreadable" if c["size"] is None else f"{c['size']} bytes"
             lines.append(f"  rules copy {c['state']} ({size}): {c['path']}")

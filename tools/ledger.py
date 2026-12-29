@@ -1482,8 +1482,8 @@ RECORDABLE = ("APPROVE", "PARTIAL_APPROVE", "REVISE", "BLOCKED")
 # next to an APPROVE each of these refuses the reply
 NEGATIVE_LINE = re.compile(r"^[\s#>]*(?:VERDICT\s*:\s*)?(?:REVISE|REQUEST[_ ]CHANGES|MODIFY|REJECT|RESEND\b|NOT\s+APPROVED"
                            r"|CHANGES[_ ]REQUESTED(?!\s*:\s*(?:none|no|nil|n/a|nothing|0)\s*[.!]?\s*$))", re.I)
-# The reader as it was before the other verdicts existed (commit 94feff8), on the undecorated lines. A reply approves
-# only if this reader approves it too, so nothing it refused can open delivery now, whatever the newer rules say.
+# The reader as it was before the other verdicts existed (commit 94feff8), read on the reply as it arrived (its
+# refusals on the cleaned lines as well). A reply approves only if this reader approves it too, so nothing it refused can open delivery now, whatever the newer rules say.
 OLD_APPROVE = re.compile(r"^[\s*#>_]*(?:VERDICT\s*:\s*)?APPROVE[D]?[\s*_.]*$", re.I)
 OLD_NEGATIVE = re.compile(r"^[\s*#>_]*(?:VERDICT\s*:\s*)?(?:REVISE|REQUEST[_ ]CHANGES|MODIFY|REJECT|RESEND\b|NOT APPROVED)", re.I)
 OLD_BLOCKED = re.compile(r"^[\s*#>_]*VERDICT\s*:\s*(?:RESEND|BLOCKED)[\s*_.]*$", re.I)
