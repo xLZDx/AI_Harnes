@@ -1134,3 +1134,5 @@ HK-TEST-SPEED.2 | SHORTCOMING | A test agent waited 17 minutes on an order to sp
 HK-TEST-SPEED.2 | SUCCESS | Medians of process starts looked normal while the total was 20 times too long; looking at the outliers showed a fixed 5 s wait, and a kernel trace named the place. Rule: when throughput and median disagree, print the slowest items first; a round number of seconds is a timeout.
 
 HK-TEST-SPEED.2 | FAILURE | A parallel test runner could print "0 failing" for a case whose process never started, because the failure was recorded only after a successful start. It was older than the sprint and was found by GPT-PM while the file was being changed. Rule: a runner counts results against the list of cases it was given; whatever has no result is a failure.
+
+HK-TEST-SPEED.2 | FAILURE | To save time, two audit cases got a home whose gate always fails, although they also asserted the exit code 1; that assertion could no longer fail. Layer: author; found by the silent-failure-hunter. Rule: before a fixture is made cheaper, read every assertion of the case and ask which of them the new fixture satisfies by itself.

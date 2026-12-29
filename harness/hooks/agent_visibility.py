@@ -439,7 +439,7 @@ def _load_project_route(top_root: Path, main_root: Path | None = None):
                 sys.path.insert(0, str(cand))
             try:
                 import route
-                return route, route.load_rules(top_root)
+                return route, route.load_rules(main_root or top_root)  # the root the ledger reads the rules from
             except Exception:
                 return None, None
     return None, None
@@ -853,9 +853,13 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
                         # ends with the same words and tasks count once: the earlier end stays.
                         # An event whose hook began before the last counted one was recorded is out of order: it says
                         # nothing about the state after that one.
-                        if mark in e.get("events", []) or began <= e.get("event_at", 0) or e.get("stop") and not (
-                                e.get("status") == "completed" and calls is not None
-                                and type(e.get("tool_calls")) is int and calls > e["tool_calls"]):
+                        # Only within a minute, far above the time a hook may take: a clock that was set back must not
+                        # drop every later stop. An end recorded without evidence and without a known number of calls
+                        # (the transcript could not be read) gives way to a later event that has one.
+                        known = type(e.get("tool_calls")) is int
+                        went_on = calls is not None and (calls > e["tool_calls"] if known else e.get("snapshot_ok") is False)
+                        if (mark in e.get("events", []) or 0 <= e.get("event_at", 0) - began < 60
+                                or e.get("stop") and not (e.get("status") == "completed" and went_on)):
                             res["dup"] = True
                             return False
                         archived, valid = _history_find(e.get("agent_id") or "", e.get("tool_use_id") or "")
@@ -926,7 +930,7 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
         elif not res["ran"]:  # B37b: the state lock was not taken, nothing was recorded
             _emit(f"[agent STOP] {name} | stop was not recorded: the state is busy", client)
         elif res.get("waiting"):
-            _emit(f"[agent WAIT] {name} | waits for its own background work ({', '.join(waiting)[:80]}), not finished",
+            _emit(f"[agent WAIT] {name} | waits for its own background work ({', '.join(waiting)[:80]}), not finished until it ends",
                   client)
         elif res["dup"]:
             _emit(f"[agent STOP] {name} | duplicate stop ignored", client)

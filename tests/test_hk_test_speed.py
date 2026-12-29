@@ -412,6 +412,11 @@ def test_parallel_runner_fails_every_case_that_cannot_be_started():
     assert "FAIL test_good (the runner: " in r.out and "FAIL test_other (the runner: " in r.out, r.all
 
 
+def test_a_file_without_a_selected_case_is_a_failure():
+    r = _parallel([])
+    assert r.rc == 1 and "no case selected" in r.out and "OK: " not in r.out, r.all
+
+
 def test_a_single_case_never_reads_like_the_whole_file():
     r = _parallel(["test_good", "test_two_results"], env={"HV2_CASE": "test_good"})
     assert r.rc == 0 and "SINGLE CASE test_good: passed" in r.out and "OK: " not in r.out, r.all

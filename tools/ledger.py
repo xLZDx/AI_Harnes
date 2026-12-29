@@ -1099,7 +1099,7 @@ def _unfinished_runs(entries: list, role: str, project: str, since: float) -> st
         if (isinstance(start, (int, float)) and start >= since - 5 and not e.get("stop")
                 and str(e.get("type", "")).lower() == role.lower()
                 and os.path.normcase(str(e.get("project") or "")) == project):
-            waits = ", waits for its own background work" if e.get("waiting_since") else ""
+            waits = ", waits for its own background work, which the agent must end" if e.get("waiting_since") else ""
             found.append(f"{str(e.get('agent_id') or 'unknown id')[:20]} started "
                          f"{time.strftime('%H:%M:%S', time.localtime(start))}{waits}")
     return f"(without a recorded end: {'; '.join(found[-3:])}) " if found else ""

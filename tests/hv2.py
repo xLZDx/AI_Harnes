@@ -602,6 +602,9 @@ def run_all(g, workers=1):
     fails = 0
     names = [n for n in g if n.startswith("test_")]
     os.environ.pop("HV2_TMP", None)
+    if not names:
+        print("FAILED: no case selected, nothing was run")
+        return 1
     single = os.environ.pop(CASE_ENV, "")  # removed: a case that starts another test file must not pass it on
     if single:
         if single not in names:

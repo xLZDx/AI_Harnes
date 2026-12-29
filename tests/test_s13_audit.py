@@ -57,7 +57,7 @@ def _handler(cmd, timeout=20):
 
 
 # rules_gate=False: for cases that judge only project cells or the form of the output; the live probes of the real gate
-# (some 30 processes per audit) have their own cases
+# (some 30 processes per audit) have their own cases. Never for a case that asserts the exit code: this home alone fails it
 def _claude_home(rules_gate=True, full=True, rules_block=True, pre_cmds=None):
     home = hv2.fresh("home")
     cmds = pre_cmds if pre_cmds is not None else ([_hook_cmd("rules_gate.py")] if rules_gate else [_noop_cmd()])
@@ -193,7 +193,7 @@ def test_current_project_cells_ok():
 
 
 def test_stale_tools_fail_with_reason_naming_file():
-    root, home = hv2.fresh("root"), _claude_home(rules_gate=False)
+    root, home = hv2.fresh("root"), _claude_home()
     _mk_project(root, "p", tools="stale")
     rc, c = _cells(root, home, "p")
     assert c["tools_current"]["status"] == "FAIL" and "ledger.py" in c["tools_current"]["detail"], c["tools_current"]
@@ -209,7 +209,7 @@ def test_missing_tools_fail():
 
 
 def test_missing_prepush_fails_prepush_and_hooks_path():
-    root, home = hv2.fresh("root"), _claude_home(rules_gate=False)
+    root, home = hv2.fresh("root"), _claude_home()
     _mk_project(root, "p", prepush="none")
     rc, c = _cells(root, home, "p")
     assert c["prepush_current"]["status"] == "FAIL" and "missing" in c["prepush_current"]["detail"], c["prepush_current"]
