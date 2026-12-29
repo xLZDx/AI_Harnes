@@ -75,7 +75,7 @@ No existing safeguard is removed before a comparison shows that its replacement 
    core and sections on demand; the skill list pruned by measured use.
 2. Tokens and their cost recorded per task and role from the client logs, shown in the report.
 3. Adversarial tests for the evidence chain, and protection of the ledger, the registry, the message log and the hook
-   settings against writes by the working agent.
+   settings against writes by the working agent, enforced outside what that agent can write or switch off.
 4. A runner command that executes named test files and writes command, exit code, the exact tree and hashes to the
    ledger. The run must stay independent of the implementer: started for the tester role or by the gate, never taken
    from the implementer's own report. A list of expected failures that only a reviewed commit can change.
