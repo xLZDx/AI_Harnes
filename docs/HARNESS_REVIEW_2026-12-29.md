@@ -52,6 +52,12 @@ Projects below D:\Repo: 32 repositories, 19 with a ledger. The push gate is inst
 remote have none. 7 project rule files say that a merge or push waits for the operator, 6 tell the agent to run whole
 test suites, 2 name the abolished GO token; these were found by a search for key phrases, not by reading every file.
 
+Limits of this comparison: it shows which files differ (build of the source at 54b180d, line ends normalised,
+`__pycache__` and cache files left out), not which rules a client really loads and enforces at run time. The hook
+registrations in the settings of Claude Code and Codex were compared too and equal the build, apart from hooks of
+other tools. Why the clients drifted apart was not established. Of the 8 repositories without a push gate, one has
+no remote.
+
 ## Facts that follow from the numbers
 
 1. A test or a review counts only when a Claude Code or Codex agent with the right role ran. Antigravity and Cline
