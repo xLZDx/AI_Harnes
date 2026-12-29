@@ -1492,7 +1492,7 @@ BARE_NEGATIVE = re.compile(r"(?:REVISE|REJECT(?:ED)?|MODIFY|RESEND|BLOCKED|REQUE
 BLOCKER_WITH_CONTENT = re.compile(r"^[\s#>]*(?:BLOCKER|BLOCKED)\s*[:\-\u2013\u2014]\s*"
                                   r"(?![(\[]?\s*(?:none|no|nil|n/a|nothing|\u043d\u0435\u0442|0)\s*[)\]]?\s*[.!]?\s*$|[-\u2013\u2014]?\s*$)\S", re.I)
 # upper case only, and only with what makes it a statement: "Blocked items: none" and "BLOCKED is recorded as ..." are prose
-SHOUTED_REFUSAL = re.compile(r"^[\s#>]*(?:BLOCKED(?:\s+because\b|\s*[(.])|PARTIAL(?:LY)?[_ ]APPROV[A-Z]*\s*[:\-\u2013\u2014(])")
+SHOUTED_REFUSAL = re.compile(r"^[\s#>]*(?:BLOCKED(?:\s+because\b|\s*[(.])|(?i:PARTIAL(?:LY)?[_ ]APPROV[A-Z]*)\s*[:\-\u2013\u2014(])")
 QUALIFIED_APPROVE = re.compile(r"^[\s#>]*(?:(?:FINAL[_ ])?VERDICT\s*:\s*)?APPROVED?[_ ]WITH\b", re.I)
 
 

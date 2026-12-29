@@ -172,6 +172,11 @@ def _home():
     dst = h.fresh("sc")
     shutil.copytree(src, dst, dirs_exist_ok=True)
     hooks = dst / ".gemini" / "config" / "hooks.json"
+    text = hooks.read_text(encoding="utf-8")
+    recorded = set(re.findall(r'([A-Za-z]:/[^"\\ ]+?)/\.gemini/config/', text))
+    assert len(recorded) == 1, ("the Antigravity registration names another layout", recorded)
+    hooks.write_text(text.replace(recorded.pop() + "/.gemini/", dst.as_posix() + "/.gemini/"), encoding="utf-8",
+                     newline="\n")
     return dst, hooks
 
 

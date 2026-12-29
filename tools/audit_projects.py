@@ -1073,12 +1073,17 @@ def _antigravity_targets(cfg: object, config: Path) -> str | None:
     """What the normalised comparison leaves out: every registered adapter and its rules file must exist, inside config."""
     for command in re.findall(r'"command":\s*("(?:[^"\\]|\\.)*")', json.dumps(cfg)):
         tokens = [t.strip("\"'") for t in re.findall(r'"[^"]*"|\'[^\']*\'|\S+', json.loads(command))]
-        targets = [t for t in tokens if t.replace("\\", "/").endswith("/antigravity_adapter.py")]
+        targets = [t for t in tokens if t.replace("\\", "/").rsplit("/", 1)[-1] == "antigravity_adapter.py"]
         if targets:
-            targets += [b for a, b in zip(tokens, tokens[1:]) if a == "--rules-file"]
+            if not (Path(tokens[0]).is_file() or shutil.which(tokens[0])):
+                return f"a registered hook starts {tokens[0]}, which is not there"
+            rules = [b for a, b in zip(tokens, tokens[1:]) if a == "--rules-file"]
+            targets += rules
         for t in targets:
             if not Path(t).is_file() or config.resolve() not in Path(t).resolve().parents:
                 return f"a registered hook points to {t}, which is missing or outside {config}"
+        if targets and any(Path(r).resolve().parent != Path(targets[0]).resolve().parent for r in rules):
+            return f"a registered hook reads {rules[0]}, not the rules file beside its adapter"
     return None
 
 
@@ -1125,13 +1130,20 @@ def _registration(client: str, built: Path, installed: Path) -> dict:
     except (OSError, ValueError) as e:
         have, error = Counter(), f"{installed} is missing, unreadable or not JSON ({type(e).__name__})"
     text = lambda entry: "{} [{}] {} ({})".format(*entry)
+
+    def calls(entries: Counter) -> Counter:  # the same call twice is a repeat, whatever type or timeout it has
+        out = Counter()
+        for entry, n in entries.items():
+            out[entry[:3]] += n
+        return out
     return {"source": sum(source.values()), "same": sum((source & have).values()), "error": error,
             "missing": [text(e) for e in sorted((source - have).elements())],
-            "repeated": [text(e) for e in sorted(source) if have[e] > source[e]]}
+            "repeated": ["{} [{}] {}".format(*c) for c in sorted(calls(source)) if calls(have)[c] > calls(source)[c]]}
 
 
 def _still_installed(client: str, dst: Path, src: Path) -> list[str]:
-    """Agents and skills the manifest lists as dropped that are still in the home (an installation moves them out)."""
+    """Agents and skills the manifest lists as dropped that are still in the home. An installation moves them out, but
+    leaves one that is or holds a link: that one is the operator's to remove."""
     manifest = json.loads((HARNESS / "harness" / "manifest.json").read_text(encoding="utf-8-sig"))
     ext = ".md" if client == "claude" else ".toml"
     items = [f"agents/{n}{ext}" for n in manifest.get("dropped_agents", [])]

@@ -145,7 +145,7 @@ def _skill_conflicts(source: Path, home: Path) -> list[str]:
     """Places where writing the shipped skills file by file would leave the home through a link or hit a file where a
     folder belongs (or the reverse)."""
     bad = []
-    for src in (source / "skills").rglob("*"):
+    for src in (source / "skills", *(source / "skills").rglob("*")):
         if "__pycache__" in src.parts:
             continue
         dst = home / src.relative_to(source)
@@ -154,6 +154,16 @@ def _skill_conflicts(source: Path, home: Path) -> list[str]:
         elif dst.exists() and dst.is_dir() != src.is_dir():
             bad.append(f"{dst} is a {'folder' if dst.is_dir() else 'file'}")
     return bad
+
+
+def _holds_link(path: Path) -> bool:
+    """A link, or a folder with a link or junction anywhere inside. A folder that cannot be listed raises."""
+    def stop(error: OSError):
+        raise error
+    if path.is_symlink() or path.is_junction() or not path.is_dir():
+        return path.is_symlink() or path.is_junction()
+    return any((Path(folder) / n).is_symlink() or (Path(folder) / n).is_junction()
+               for folder, dirs, names in os.walk(path, onerror=stop) for n in (*dirs, *names))
 
 
 def _bad_names(manifest: dict) -> list[str]:
@@ -198,6 +208,7 @@ def install(home: Path, snap: Path, source: Path) -> int:
             raise ValueError("harness/manifest.json: not a plain name: " + ", ".join(_bad_names(manifest)))
         if _skill_conflicts(source, home):
             raise ValueError("; ".join(_skill_conflicts(source, home)))
+        linked_skills = {n for n in manifest.get("dropped_skills", []) if _holds_link(home / "skills" / n)}
     except (ValueError, OSError) as e:
         print(f"install stopped before any change: {e}")
         return 1
@@ -242,8 +253,7 @@ def install(home: Path, snap: Path, source: Path) -> int:
             p = home / "skills" / name
             if (source / "skills" / name).exists():
                 continue
-            if p.is_symlink() or p.is_junction() or (p.is_dir() and any(
-                    q.is_symlink() or q.is_junction() for q in p.rglob("*"))):
+            if name in linked_skills:
                 linked.append(f"skills/{name}")  # a link, or a folder with a link inside: left in place
             elif p.is_dir():
                 _move_out(p, snap / "moved-out" / "skills" / name)

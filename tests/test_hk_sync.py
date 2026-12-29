@@ -168,6 +168,11 @@ def test_approve_and_push_are_refused_for_a_changed_base():
                         if r["direction"] == "outbound" and r["reviewRequestId"] == rid).split("\n", 1)[1]
     _refuse(d, d.reply("SPRINT S1", head, stale_marker), "HARNESS_DELIVERY_BASE")  # reviewed on the old base
     ok(d.ledger(*_approve_args(d, _sprint_reply(d))))
+    ok(d.push())  # approved for this base: the push goes through, so the refusal below is caused by the new base
+    d.publish_on_target("again.md", "moved again\n")
+    refused(d.push(), "main changed on origin")
+    ok(h.git(d.repo, "fetch", "-q", "origin"))
+    refused(d.push(), "not a fast-forward of protected main")  # still refused once the move is fetched
 
 
 def _side_commit(d, rel, content):
