@@ -1753,16 +1753,18 @@ def unreviewed_tasks(sprint: dict, base: str | None = None) -> list[str]:
     the only review a task commit gets before the sprint review. Exempt: a blocked task with no product-code commit
     outside the published `base` (no base: every commit is outgoing), and a trivial task (also by its routed risk) whose
     commits are all docs-only or tests-only."""
-    published = set(git("rev-list", base).splitlines()) if base else set()
-    pending = []
+    pending, published = [], None
     for t in sprint.get("tasks", []):
-        code = [c for c in t.get("commits") or [] if not _docs_or_tests_only(c)]
-        if t.get("blocked"):
-            if all(c in published for c in code):
+        # git is asked only for the two exemptions: an ordinary task needs nothing but its review record
+        trivial = t.get("risk") == "trivial" and (t.get("routing") or {}).get("risk") in (None, "trivial")
+        if t.get("blocked") or trivial:
+            code = [c for c in t.get("commits") or [] if not _docs_or_tests_only(c)]
+            if code and t.get("blocked"):
+                if published is None:
+                    published = set(git("rev-list", base).splitlines()) if base else set()
+                code = [c for c in code if c not in published]
+            if not code:
                 continue
-        elif (t.get("risk") == "trivial" and not code
-              and (t.get("routing") or {}).get("risk") in (None, "trivial")):
-            continue
         r = t.get("review")
         if not isinstance(r, dict) or r.get("result") != "accepted" or not _evidence_fresh(t, r.get("task_commit")):
             pending.append(t["id"])
