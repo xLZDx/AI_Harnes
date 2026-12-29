@@ -94,7 +94,7 @@ def test_run_path_folders_go_on_path_before_the_environment_and_nothing_changes_
     with_, _ = stand_run({"run_path": ["D:\\stand\\git\\cmd", "D:\\with space\\x"]})
     added = ['set "PATH=D:\\stand\\git\\cmd;D:\\with space\\x;%PATH%"']  # in the order of the config
     keep = lambda lines: [x for x in lines if "TESTSTAND_RUN" not in x]
-    assert keep(with_[:6]) + with_[6:] != plain
+    assert keep(with_) != keep(plain)
     assert [x for x in keep(with_) if x not in added] == keep(plain) == keep(empty), (plain, with_)
     at = [with_.index(x) for x in added]
     assert at == sorted(at) and at[-1] < min(i for i, x in enumerate(with_) if "Scripts" in x), with_
@@ -118,9 +118,28 @@ def test_a_bad_run_path_is_refused_before_anything_is_sent():
     assert not sent, sent
 
 
-def test_the_remote_command_is_quoted_only_when_its_path_has_a_space():
+def test_a_bad_run_path_is_refused_before_the_project_is_copied():
+    mod, did = c.load_module(h.TOOLS / "teststand.py", "gl_teststand_early"), []
+    mod.load_config = lambda: {"root": "D:\\s", "run_path": ["D:\\a%X%"], "name": "n"}
+    mod.resolve = lambda cfg: did.append("resolve") or "a"
+    mod.sync = lambda *a: did.append("sync") or "slot"
+    old, sys.argv = sys.argv, ["teststand.py", "run", str(h.fresh("gl_early")), "--plain", "--", "x"]
+    try:
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            mod.main()
+    except SystemExit as e:
+        assert e.code not in (0, None) and not did, (e.code, did)
+    else:
+        raise AssertionError("accepted")
+    finally:
+        sys.argv = old
+
+
+def test_the_remote_command_is_quoted_only_when_its_path_needs_it():
     _, bare = stand_run({})
     _, spaced = stand_run({}, root="D:\\my stand")
+    _, joined = stand_run({}, root="D:\\R&D")
+    assert joined[0] == joined[-1] == '"', joined
     assert '"' not in bare and bare.startswith("D:\\stand\\_runs\\") and bare.endswith(".cmd"), bare
     assert spaced[0] == spaced[-1] == '"' and spaced[1:-1].startswith("D:\\my stand\\_runs\\"), spaced
 
@@ -377,7 +396,7 @@ def test_verify_link_commit_and_approve_start_few_git_processes():
     b.pm_rows(c.rid(3), c1, "SPRINT S1", scope)
     measure("approve", "approve", "--sprint", "S1", "--target", "main", "--request-id", c.rid(3))
     print("git starts (open process, single calls):", got)
-    limits = {"verify": 4, "link-commit": 5, "approve": 12}  # approve asks afresh by design and only loses two ranges
+    limits = {"verify": 4, "link-commit": 5, "approve": 14}  # approve asks everything afresh by design
     assert all(got[k][0] <= v for k, v in limits.items()), (got, limits)
     log = b.parent / "delivery.log"
     where = ("check-approval", "--remote", "origin", "--url", "../origin.git")
@@ -388,6 +407,12 @@ def test_verify_link_commit_and_approve_start_few_git_processes():
         log.write_text("")
         b.ok(*args, inp=inp, env=c.fake_env(log))
         assert log.read_text() and "--batch-command" not in log.read_text(), (args[0], "used the open process")
+    for args, rc in ((("record-supersession", "S1-T1", "--old", c1, "--replacement", c1, "--target", "main",
+                       "--request-id", c.rid(9)), 1), (("sprint-close", "S1"), 0)):
+        log.write_text("")
+        r = b.run(*args, env=c.fake_env(log))
+        assert (r.rc != 0) is (rc != 0) and "Traceback" not in r.err, (args[0], r.all)
+        assert "--batch-command" not in log.read_text(), (args[0], "used the open process")
 
 
 @contextlib.contextmanager

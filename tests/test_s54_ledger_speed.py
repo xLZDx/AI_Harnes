@@ -362,6 +362,8 @@ class P { static int Main(string[] args) {
       var request = latin.GetString(ask).TrimEnd('\n').Split(' ');
       // "silentN": N answers, then nothing for a long time
       if (kind.StartsWith("silent") && count == int.Parse(kind.Substring(6))) {
+        // a child that keeps the pipe to the ledger open, as the real git behind a launcher would
+        var q = new ProcessStartInfo("cmd.exe", "/c ping -n 40 127.0.0.1 >nul"); q.UseShellExecute = false; Process.Start(q);
         Note(kind); p.Kill(); p.WaitForExit(); System.Threading.Thread.Sleep(40000); return 1; }
       var head = latin.GetString(Line(from)); var body = "";
       var words = head.TrimEnd('\n').Split(' '); int size;

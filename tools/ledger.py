@@ -98,7 +98,8 @@ class _Session:
 
     AT_ONCE = 50  # requests written before the answers are read: at most 50 * 74 bytes, less than the 4096 bytes an
     #               empty pipe takes, so writing never waits for git
-    SILENCE_S = 60.0  # then the process is ended, which ends the waiting read
+    SILENCE_S = 10.0  # for one group of answers; then the process is ended, which ends the waiting read. Well below
+    #                    the 30 s another writer waits for the ledger lock
     LARGEST = 10_000_000  # bytes of one commit
     COMMITTER_RE = re.compile(rb"committer [^\n]*> ([0-9]{1,15}) [+-][0-9]{4}")
 
@@ -117,10 +118,9 @@ class _Session:
                     self.proc = subprocess.Popen(["git", "cat-file", "--batch-command"], stdin=subprocess.PIPE,
                                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                                  env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"})
-                if watch is None:
-                    watch = threading.Timer(self.SILENCE_S, self.proc.kill)
-                    watch.daemon = True
-                    watch.start()
+                watch = threading.Timer(self.SILENCE_S, self._end, [self.proc])
+                watch.daemon = True
+                watch.start()
                 self.proc.stdin.write("".join(f"{verb} {n}\n" for n in part).encode("ascii"))
                 self.proc.stdin.flush()
                 for name in part:
@@ -139,6 +139,7 @@ class _Session:
                             raise ValueError("the content was cut")
                         content = content[:-1]
                     found.append((words, content))
+                watch.cancel()
         except (OSError, ValueError):
             self.close()
             return None
@@ -176,6 +177,17 @@ class _Session:
             rows[i] = (int(when[0][1]), tree, tuple(parents))
         return rows
 
+    @staticmethod
+    def _end(proc) -> None:
+        """End the process and what it started: `git` on PATH can be a launcher whose child holds the pipe."""
+        if os.name == "nt":
+            try:
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        proc.kill()
+
     def close(self) -> None:
         proc, self.proc, self.closed = self.proc, None, True
         if proc is None:
@@ -187,7 +199,7 @@ class _Session:
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            self._end(proc)
             proc.wait()
         proc.stdout.close()
 
@@ -268,18 +280,6 @@ class _Repo:
             return False
         self.commits = {**self.commits, **rows}
         return True
-
-    def reachable(self, i: str) -> set[str] | None:
-        """`git rev-list i` as a set for an existing commit, else None (ask git)."""
-        if not self.commit(i):
-            return None
-        seen, stack = {i}, [i]
-        while stack:
-            for p in self.commits[stack.pop()][2]:
-                if p not in seen:
-                    seen.add(p)
-                    stack.append(p)
-        return seen
 
     def _read_history(self, wanted: list[str], known: list[str]) -> bool:
         out = _git_bytes(["rev-list", "--no-commit-header", "--format=%H %ct %T %P", "--ignore-missing", "--stdin"],
@@ -488,11 +488,6 @@ def _repo() -> _Repo | None:
         _REPOS[key] = repo
     repo = _REPOS[key]
     return repo if repo.usable else None
-
-
-def _reachable(i: str | None) -> set[str] | None:
-    repo = _repo() if _full(i) else None
-    return repo.reachable(i) if repo else None
 
 
 def _reset_memo() -> None:
@@ -1554,10 +1549,7 @@ def protected_delivery_base(target: str, tip: str, advertised: str | None = None
 
 
 def outgoing_commits(tip: str, base: str | None) -> set[str] | None:
-    if not base:
-        return None
-    after, before = _reachable(tip), _reachable(base)
-    return set(git("rev-list", f"{base}..{tip}").splitlines()) if after is None or before is None else after - before
+    return set(git("rev-list", f"{base}..{tip}").splitlines()) if base else None
 
 
 def origin_push_url() -> str:
@@ -1740,10 +1732,7 @@ def sprint_receipt_error(sprint: dict, outgoing_head: str, project: str, sprint_
                          base: str | None = None, target: str | None = None) -> str | None:
     """Revalidate every commit review and ensure all sprint commits lead to outgoing_head."""
     used = set()
-    published = set()
-    if base:
-        known = _reachable(base)
-        published = set(git("rev-list", base).splitlines()) if known is None else known
+    published = set(git("rev-list", base).splitlines()) if base else set()
     for task in sprint["tasks"]:
         recorded = task.get("commits", [])
         commits = [sha for sha in recorded if sha not in published]

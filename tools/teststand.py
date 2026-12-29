@@ -521,7 +521,7 @@ def kill_run(cfg: dict, addr: str, run_id: str) -> None:
 def run_path(cfg: dict) -> list:
     """Folders of the stand that every run gets on PATH (config key run_path), such as its portable git."""
     folders = cfg.get("run_path", [])
-    if not isinstance(folders, list) or not all(isinstance(f, str) and re.fullmatch(r"[A-Za-z]:\\[\w .\\+-]+", f)
+    if not isinstance(folders, list) or not all(isinstance(f, str) and re.fullmatch(r"[A-Za-z]:\\[A-Za-z0-9_ .()\\+-]+", f)
                                                 for f in folders):
         fail("run_path in the config must be a list of plain absolute folders of the stand")
     return folders
@@ -549,13 +549,15 @@ def run_remote(cfg: dict, addr: str, slot: str, body: list, venv: str, gpu: bool
     code = 1
     try:
         script = f"{runs}\\{run_id}.cmd"  # quotes only when needed: the ssh of Git for Windows garbles them
-        proc = subprocess.Popen(ssh_base(cfg, addr) + [f'"{script}"' if " " in script else script], stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen(ssh_base(cfg, addr) + [f'"{script}"' if re.search(r"[^A-Za-z0-9_:.\\-]", script) else script], stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
         def on_timeout() -> None:
             timed_out.set()
-            kill_run(cfg, addr, run_id)
-            proc.kill()
+            try:
+                kill_run(cfg, addr, run_id)
+            finally:  # also when the stand does not answer: the waiting read here must end
+                proc.kill()
 
         timer = threading.Timer(timeout, on_timeout)
         timer.daemon = True
@@ -854,6 +856,7 @@ def cmd_run(cfg: dict, args: argparse.Namespace) -> int:
         return run_local(project_dir(args.project), line, args.gpu, args.gpu_wait, args.timeout,
                          heavy_slots(cfg) if args.heavy else 0,
                          args.heavy_wait)
+    run_path(cfg)  # a bad value is refused before anything is copied
     addr, project = resolve(cfg), project_dir(args.project)
     slot = slot_name(project) if args.no_sync else sync(cfg, addr, project, args.max_file_mb, args.plain)
     return run_remote(cfg, addr, slot, [line], venv_path(cfg, project, slot, args.venv), args.gpu,
@@ -897,7 +900,8 @@ def main() -> int:
                        help="with --local: take one of this machine's places for heavy CPU runs, wait when all are taken")
     p_run.add_argument("--heavy-wait", type=int, default=1800,
                        help="seconds to wait for a place (default 1800); then exit 5 and nothing is started")
-    p_run.add_argument("--timeout", type=int, default=1800, help="kill the run after this many seconds (default 1800)")
+    p_run.add_argument("--timeout", type=int, default=1800, help="kill the run after this many seconds of the clock (default 1800); a local run has low "
+                            "priority and takes longer on a busy machine")
     p_run.add_argument("--venv", help="environment path on the stand to put first on PATH")
     p_run.add_argument("--local", action="store_true",
                        help="run on this machine (RTX 3080 Ti) instead of the stand; nothing is copied")

@@ -1168,3 +1168,5 @@ HK-GIT-LOAD.3 | SUCCESS | The git calls of every command were listed before anyt
 HK-GIT-LOAD.3 | FAILURE | The first version asked the open process also what HEAD names; an answer of the right form but for another question could have bound evidence to the wrong commit. Layer: author; found by GPT-PM. Rule: a shared stream answers only questions whose answer can be checked against the question (a content hash, the same id); everything that can move is asked afresh.
 
 HK-GIT-LOAD.3 | SHORTCOMING | Two review rounds were needed, because the faster way was first used for every command, also for those that decide about a delivery. Layer: author. Rule: an optimisation of a gate starts with the frequent, low-risk commands and leaves the approval path as it is, unless its cost is measured and matters.
+
+HK-GIT-LOAD.3 | SHORTCOMING | The test of a silent git ended the child of the fake itself, so it could not see that ending only the direct process may leave the pipe open; three reviewers named the same gap. Layer: tests. Rule: a test of a time limit lets a grandchild keep the pipe, because that is the case in which the reader waits for ever.
