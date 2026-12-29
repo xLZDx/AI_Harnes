@@ -3,13 +3,13 @@
 Plain Python, no pytest: `python -u tests/test_s54_ledger_speed.py [name-filter]`. The cases named in DAMAGE_AND_GAPS
 (changed git output, changes before the lock) run in test_s54_ledger_damage.py, so that each file stays short. Independent tests run at the same
 time in their own processes (hv2.run_all). Every repository, ledger, hook state,
-PM Bridge log lives under the hv2 temp folder. The baseline tool is `git archive f2ec681` in a temp folder.
+PM Bridge log lives under the hv2 temp folder. The baseline tool is tests/data/ledger_f2ec681.tar.gz (`git archive` of that
+commit), so the file also runs where the project has no history; where it has, the copy is compared with the commit.
 """
 import contextlib
 import copy
 import hashlib
 import importlib.util
-import io
 import json
 import os
 import re
@@ -59,10 +59,13 @@ def for_the_run(name, build):
 
 def baseline():
     def fill(dst):
-        raw = subprocess.run(["git", "archive", BASELINE, "tools", "harness"], cwd=str(h.SRC), capture_output=True,
-                             check=True).stdout
-        with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
-            tar.extractall(dst)
+        with tarfile.open(Path(__file__).resolve().parent / "data" / f"ledger_{BASELINE}.tar.gz") as tar:
+            tar.extractall(dst, filter="data")
+        if (h.SRC / ".git").exists():
+            for name in ("tools/ledger.py", "tools/route.py", "harness/routing.json"):
+                want = subprocess.run(["git", "show", f"{BASELINE}:{name}"], cwd=str(h.SRC), capture_output=True,
+                                      check=True).stdout
+                assert (dst / name).read_bytes().replace(b"\r\n", b"\n") == want.replace(b"\r\n", b"\n"), name
     return once("base", lambda: for_the_run("s54_base", fill) / "tools" / "ledger.py")
 
 

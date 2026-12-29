@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import faulthandler
 import functools
 import hashlib
@@ -30,6 +31,25 @@ PY = sys.executable
 SRC = Path(__file__).resolve().parent.parent
 TOOLS = SRC / "tools"
 TMP_ROOT = Path(r"D:\tmp\harness_v2_tests")
+if os.environ.get("TESTSTAND") == "1":  # on the second laptop everything stays inside the folder of the stand
+    TMP_ROOT = SRC.parent / "_tmp" / "harness_v2_tests"
+
+
+
+def _low_priority() -> bool:
+    """A test run uses every processor. Below normal priority the programs of the person at the machine come first;
+    Windows gives the same class to every child. False when it cannot be set: the run goes on as before."""
+    if os.name != "nt":
+        return False
+    try:
+        return bool(ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), subprocess.BELOW_NORMAL_PRIORITY_CLASS))
+    except (OSError, AttributeError):
+        return False
+
+
+_low_priority()
+
+
 # One folder per run, with a short name (installer paths come close to the 260 characters of Windows). In one common folder with 100,000 entries every install took 5 s longer, because
 # the installer lists each folder above its target. The parallel mode hands the folder on to its case processes.
 def _run_folder() -> Path:

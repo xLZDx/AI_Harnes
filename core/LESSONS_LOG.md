@@ -1158,3 +1158,7 @@ HK-TEST-SPEED | SUCCESS | Counting the git starts per case gave a lower limit fo
 HK-TEST-SPEED | SHORTCOMING | The operator was asked to restart and used "shut down", which with fast startup restores the old kernel; the round was lost. Layer: coordinator. Rule: when a driver must go, ask for "Restart" by name and check the boot type (Kernel-Boot event 27) before measuring.
 
 HK-TEST-SPEED | SUCCESS | The same measuring scripts before and after the restart showed the share of the driver at once: 73 to 12 ms per start. Rule: keep the measuring script and run it unchanged on both sides of a change.
+
+HK-GIT-LOAD.1 | SHORTCOMING | To meet the time limit per test file the runner took every processor, and the operator, who was working at the machine, saw 100 % again and again. Layer: coordinator. Rule: a run that uses every processor has low priority from the start, and repeated measurements go to the second laptop.
+
+HK-GIT-LOAD.2 | SUCCESS | Before downloading a git for the stand its tools folder was listed, and one was there. Rule: list what a machine already has before installing.

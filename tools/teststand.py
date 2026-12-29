@@ -518,12 +518,22 @@ def kill_run(cfg: dict, addr: str, run_id: str) -> None:
     ps(cfg, addr, f"""Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" | Where-Object {{ $_.CommandLine -like '*{run_id}.cmd*' }} | ForEach-Object {{ taskkill /T /F /PID $_.ProcessId }}""")
 
 
+def run_path(cfg: dict) -> list:
+    """Folders of the stand that every run gets on PATH (config key run_path), such as its portable git."""
+    folders = cfg.get("run_path", [])
+    if not isinstance(folders, list) or not all(isinstance(f, str) and re.fullmatch(r"[A-Za-z]:\\[\w .\\+-]+", f)
+                                                for f in folders):
+        fail("run_path in the config must be a list of plain absolute folders of the stand")
+    return folders
+
+
 def run_remote(cfg: dict, addr: str, slot: str, body: list, venv: str, gpu: bool, gpu_wait: int,
                timeout: int) -> int:
     run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(3).hex()
     runs = f"{cfg['root']}\\_runs"
     check_dest(cfg, addr, f"{cfg['root']}\\{slot}")  # the command runs in the slot, also with --no-sync
     lines = ["@echo off", "set PYTHONUNBUFFERED=1", "set TESTSTAND=1", f"set TESTSTAND_RUN={run_id}"]
+    lines += [f'set "PATH={folder};%PATH%"' for folder in run_path(cfg)]  # before the environment, which stays first
     if venv:
         lines.append(f'if exist "{venv}\\Scripts\\python.exe" set "PATH={venv}\\Scripts;%PATH%"')
         lines.append(f'if exist "{venv}\\Scripts\\python.exe" set "VIRTUAL_ENV={venv}"')
@@ -537,7 +547,8 @@ def run_remote(cfg: dict, addr: str, slot: str, body: list, venv: str, gpu: bool
     started, timed_out = time.time(), threading.Event()
     code = 1
     try:
-        proc = subprocess.Popen(ssh_base(cfg, addr) + [f'"{runs}\\{run_id}.cmd"'], stdin=subprocess.DEVNULL,
+        script = f"{runs}\\{run_id}.cmd"  # quotes only when needed: the ssh of Git for Windows garbles them
+        proc = subprocess.Popen(ssh_base(cfg, addr) + [f'"{script}"' if " " in script else script], stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
         def on_timeout() -> None:
@@ -715,8 +726,10 @@ def run_local(project: Path, line: str, gpu: bool, gpu_wait: int, timeout: int, 
         env = dict(os.environ, PYTHONUNBUFFERED="1", TESTSTAND="local", TESTSTAND_RUN=run_id)
         if queue:
             env[HEAVY_ENV] = run_id
+        # below normal, inherited by every child: the programs of the person at this machine come first
         proc = subprocess.Popen(line, shell=True, cwd=str(project), env=env, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
 
         def kill_tree() -> None:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=30)
