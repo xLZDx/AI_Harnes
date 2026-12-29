@@ -654,31 +654,47 @@ def touch(data: dict) -> None:
         pass
 
 
-RESTOP_AFTER_S = 2  # a second stop of the same agent this long after the recorded one is a later end, not a duplicate
+LAUNCH_TOOLS = ("Agent", "Task", "Monitor", "Workflow")
 
 
-def own_background_work(data: dict) -> list[str]:
-    """Ids of running background tasks that THIS agent started. The payload lists the tasks of the whole session, so an
-    id counts only when a tool result in the agent's own transcript announced it. Unreadable: no claim, empty list."""
+def agent_progress(data: dict) -> tuple[int | None, list[str] | None]:
+    """(number of tool calls in the agent's own transcript, ids of its background tasks that still run). None = not
+    known: the caller must not take that for "no work left" or for "went on working".
+
+    The payload lists the running tasks of the whole session. A task is the agent's own when the result of a call that
+    starts background work names it, or a result says "... background with ID: <id>" (a command moved to the background
+    later). An id named in any other result has no certain owner."""
+    tasks = data.get("background_tasks")
+    if tasks is not None and not (isinstance(tasks, list) and all(isinstance(t, dict) for t in tasks)):
+        return None, None
+    running = {str(t.get("id") or "") for t in tasks or [] if str(t.get("status") or "running").lower() in ("running", "pending")}
+    running -= {"", str(data.get("agent_id") or "")}
+    calls, starts, own, unclear = 0, set(), set(), False
     try:
-        running = {str(t.get("id") or "") for t in data.get("background_tasks") or []
-                   if isinstance(t, dict) and str(t.get("status") or "running").lower() in ("running", "pending")}
-        running -= {"", str(data.get("agent_id") or "")}
-        path = Path(str(data.get("agent_transcript_path") or ""))
-        if not running or not path.is_file():
-            return []
-        announced = re.compile(r"(?:\bID: ?|\btask |\bagentId: ?)(" + "|".join(map(re.escape, sorted(running))) + r")\b")
-        found = set()
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with open(str(data.get("agent_transcript_path") or ""), encoding="utf-8", errors="replace") as f:
             for line in f:
-                if '"tool_result"' not in line or not any(i in line for i in running):
+                if '"tool_use"' not in line and '"tool_result"' not in line:
                     continue
-                for block in (json.loads(line).get("message") or {}).get("content") or []:
-                    if isinstance(block, dict) and block.get("type") == "tool_result":
-                        found.update(announced.findall(json.dumps(block.get("content"), ensure_ascii=False)))
-        return sorted(found)
+                content = (json.loads(line).get("message") or {}).get("content")
+                for block in content if isinstance(content, list) else []:
+                    if not isinstance(block, dict):
+                        continue
+                    if block.get("type") == "tool_use":
+                        calls += 1
+                        if block.get("name") in LAUNCH_TOOLS or (block.get("input") or {}).get("run_in_background"):
+                            starts.add(block.get("id"))
+                    elif block.get("type") == "tool_result":
+                        text = json.dumps(block.get("content"), ensure_ascii=False)
+                        for i in running:
+                            if not re.search(rf"\b{re.escape(i)}\b", text):
+                                continue
+                            if block.get("tool_use_id") in starts or re.search(rf"background with ID: {re.escape(i)}\b", text):
+                                own.add(i)
+                            else:
+                                unclear = True
     except Exception:
-        return []
+        return None, None if running else []
+    return calls, sorted(own) if own else None if unclear else []
 
 
 def announce_stop(data: dict, client: str, status: str = "completed", confirmed: bool | None = None) -> None:
@@ -702,7 +718,7 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
                 snap_cwd = ""
         snapshot = _product_diff_snapshot(snap_cwd, hook_deadline - LOCK_RESERVE_S)
 
-        waiting = own_background_work(data)
+        calls, waiting = agent_progress(data)
 
         def finish(e: dict) -> bool:
             if waiting:  # the agent goes on when its own background work ends: this is not the end of the run (B163)
@@ -713,6 +729,8 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
                 return True
             e.pop("waiting_since", None)
             e["stop"] = time.time()
+            if calls is not None:
+                e["tool_calls"] = calls
             e["status"] = status
             if confirmed is not None:
                 e["confirmed"] = bool(confirmed)
@@ -727,6 +745,7 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
             e["snapshot_version"] = FINGERPRINT_VERSION
             e["snapshot_ok"] = bool(
                 e.get("head_at_start") and e.get("product_diff_hash_at_start") and head_sha and prod_hash
+                and waiting is not None  # unknown background work: the end is recorded, but it is no evidence
             )
             if ((e.get("product_diff_hash_at_start") and prod_hash
                     and e.get("product_diff_hash_at_start") != prod_hash)
@@ -821,7 +840,10 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
                 # otherwise take a later run's stop and the ledger would credit a run that never finished).
                 for e in d["agents"]:
                     if e.get("agent_id") == aid:
-                        if e.get("stop") and (e.get("status") != "completed" or time.time() - e["stop"] < RESTOP_AFTER_S):
+                        # Only more tool calls prove that the agent went on after the recorded end. A repeated or late
+                        # stop has no more of them: it must not bind the finished run to a newer state of the code.
+                        if e.get("stop") and not (e.get("status") == "completed" and calls is not None
+                                                  and type(e.get("tool_calls")) is int and calls > e["tool_calls"]):
                             res["dup"] = True
                             return False
                         archived, valid = _history_find(e.get("agent_id") or "", e.get("tool_use_id") or "")

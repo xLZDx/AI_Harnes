@@ -1114,4 +1114,8 @@ HK-HOOK-GROUP | SUCCESS | The installation was rehearsed on a copy with every st
 HK-TEST-SPEED.3 | FAILURE | A first measurement of the hook cache used `python -I` while the hooks are registered without it; `-I` ignores PYTHONDONTWRITEBYTECODE, so the result &quot;no gain&quot; was wrong. Layer: author; found by checking the registered command before believing the number. Rule: copy the start options of a measurement from the installed settings, not from habit.
 
 HK-TEST-SPEED.1 | SHORTCOMING | The task was linked to a commit that holds only documents, so the ledger showed it as implemented without any code. Layer: coordinator. Rule: the commit that opens a sprint carries no `Task:` line of a task whose code does not exist yet.
+
+HK-TEST-SPEED.3 | FAILURE | A late duplicate of a stop event could move the end of a finished run and take a new snapshot, which would bind old tests to newer code. Root cause: elapsed time was taken as proof of further work. Layer: author; found by GPT-PM. Rule: evidence moves forward only on proof of progress (more tool calls in the transcript), never on a clock.
+
+HK-TEST-SPEED.3 | SHORTCOMING | A function returned the same empty list for &quot;no work left&quot; and for &quot;could not look&quot;, and the caller read both as finished. Layer: author; found by GPT-PM. Rule: a check that feeds evidence has three answers: yes, no and unknown; unknown is never the good one.
 </pre></main></body></html>

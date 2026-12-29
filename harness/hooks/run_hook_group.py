@@ -71,15 +71,15 @@ from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-try:
-    import _hook_cache
-    _hook_cache.install(HERE)
-    HookLoader = _hook_cache.CachedLoader
+try:  # from its source, never through an ordinary .pyc file, which can be older than the source
+    _cache = types.ModuleType("_hook_cache")
+    exec(compile((HERE / "_hook_cache.py").read_bytes(), str(HERE / "_hook_cache.py"), "exec"), _cache.__dict__)
+    _cache.install(HERE)
+    HookLoader = _cache.CachedLoader
 except Exception:  # without the cache every file is compiled again: slower, same result
     HookLoader = SourceFileLoader
-finally:
-    sys.path.remove(str(HERE))
+    sys.pycache_prefix = str(HERE / "__pycache__" / "none")  # no such folder: no .pyc file is found
+    sys.dont_write_bytecode = True  # and none is written there
 HERE_KEY = os.path.normcase(str(HERE)) + os.sep
 RUNNERS = ("run_hook.py", "run_hook_group.py")
 DEFAULT_BUDGET_S = 240.0
