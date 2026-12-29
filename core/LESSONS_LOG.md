@@ -1118,3 +1118,5 @@ HK-TEST-SPEED.3 | FAILURE | A late duplicate of a stop event could move the end 
 HK-TEST-SPEED.3 | SHORTCOMING | A function returned the same empty list for "no work left" and for "could not look", and the caller read both as finished. Layer: author; found by GPT-PM. Rule: a check that feeds evidence has three answers: yes, no and unknown; unknown is never the good one.
 
 HK-TEST-SPEED.3 | SHORTCOMING | The first fix for repeated stop events compared the state of the transcript, not the event itself, so a repeat during new work still passed. Layer: author; found by GPT-PM. Rule: to refuse a repeated event, store a mark of each counted event and compare with it; the current state of the world does not identify an event.
+
+HK-TEST-SPEED.3 | SHORTCOMING | The check against repeated events ran only while the run had a recorded end, and the new waiting state removed that end, so the protection vanished with it. Layer: author; found by GPT-PM. Rule: when a state is added, walk every existing guard through it, and write the event orders as a table (event by state) before the code.

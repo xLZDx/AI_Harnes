@@ -720,9 +720,14 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
         snapshot = _product_diff_snapshot(snap_cwd, hook_deadline - LOCK_RESERVE_S)
 
         calls, waiting = agent_progress(data)
-        said = hashlib.sha256(str(data.get("last_assistant_message") or "").encode("utf-8", "replace")).hexdigest()[:16]
+        # the mark of this event: a repeat has the same closing message and the same tasks in flight
+        mark = hashlib.sha256(json.dumps([data.get("last_assistant_message"), data.get("background_tasks")], sort_keys=True,
+                                         default=str).encode("utf-8", "replace")).hexdigest()[:16]
 
         def finish(e: dict) -> bool:
+            e["events"] = [*e.get("events", []), mark][-200:]  # counted stops and waits, also across a wait
+            if calls is not None:
+                e["tool_calls"] = calls
             if waiting:  # the agent goes on when its own background work ends: this is not the end of the run (B163)
                 e["waiting_since"], e["activity"], e["status"] = time.time(), time.time(), "started"
                 for key in ("stop", "snapshot_ok", "head_at_stop", "product_diff_hash"):  # an earlier stop was no end
@@ -731,9 +736,6 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
                 return True
             e.pop("waiting_since", None)
             e["stop"] = time.time()
-            if calls is not None:
-                e["tool_calls"] = calls
-            e["ends"] = [*e.get("ends", []), said][-50:]  # which stops were counted, by the agent's closing message
             e["status"] = status
             if confirmed is not None:
                 e["confirmed"] = bool(confirmed)
@@ -843,13 +845,13 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
                 # otherwise take a later run's stop and the ledger would credit a run that never finished).
                 for e in d["agents"]:
                     if e.get("agent_id") == aid:
-                        # A later end needs both: more tool calls than at the recorded end (the agent went on) and a
-                        # closing message no counted stop had (this event is not a repeat of an old one that arrives
-                        # while the agent works again). Otherwise a repeat could bind old tests to newer code. Two
-                        # ends with the same words count once: the earlier end stays.
-                        if e.get("stop") and not (e.get("status") == "completed" and calls is not None
-                                                  and type(e.get("tool_calls")) is int and calls > e["tool_calls"]
-                                                  and said not in e.get("ends", [])):
+                        # An event that was counted before changes nothing, whatever happened since: a late repeat
+                        # must not end a run that waits or works again, nor bind old tests to newer code. A new event
+                        # moves a recorded end only with more tool calls than at that end (the agent went on). Two
+                        # ends with the same words and tasks count once: the earlier end stays.
+                        if mark in e.get("events", []) or e.get("stop") and not (
+                                e.get("status") == "completed" and calls is not None
+                                and type(e.get("tool_calls")) is int and calls > e["tool_calls"]):
                             res["dup"] = True
                             return False
                         archived, valid = _history_find(e.get("agent_id") or "", e.get("tool_use_id") or "")
