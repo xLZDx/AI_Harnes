@@ -30,6 +30,8 @@ _s.loader.exec_module(h)
 
 NEW = Path(os.environ.get("S54_LEDGER") or h.TOOLS / "ledger.py")  # S54_LEDGER: a mutated temp copy
 BASELINE = "f2ec681"
+BASELINE_FILES = ("harness/routing.json", "tools/ledger.py", "tools/route.py")
+BASELINE_SHA256 = "695ced0c5740a65a4861e991657eb8ae947351cd89792c9512f6c97c5c566d3c"
 TESTER, REVIEWER = "functional-test-reviewer", "code-reviewer"
 EMPTY = hashlib.sha256(b"").hexdigest()
 T0 = int(time.time()) - 3600
@@ -59,10 +61,13 @@ def for_the_run(name, build):
 
 def baseline():
     def fill(dst):
-        with tarfile.open(Path(__file__).resolve().parent / "data" / f"ledger_{BASELINE}.tar.gz") as tar:
+        stored = Path(__file__).resolve().parent / "data" / f"ledger_{BASELINE}.tar.gz"
+        assert hashlib.sha256(stored.read_bytes()).hexdigest() == BASELINE_SHA256, "the stored baseline was changed"
+        with tarfile.open(stored) as tar:
+            assert sorted(m.name for m in tar.getmembers() if m.isfile()) == sorted(BASELINE_FILES)
             tar.extractall(dst, filter="data")
         if (h.SRC / ".git").exists():
-            for name in ("tools/ledger.py", "tools/route.py", "harness/routing.json"):
+            for name in BASELINE_FILES:
                 want = subprocess.run(["git", "show", f"{BASELINE}:{name}"], cwd=str(h.SRC), capture_output=True,
                                       check=True).stdout
                 assert (dst / name).read_bytes().replace(b"\r\n", b"\n") == want.replace(b"\r\n", b"\n"), name
@@ -315,6 +320,12 @@ class P { static int Main(string[] args) {
   s.UseShellExecute = false;
   var mode = Environment.GetEnvironmentVariable("FAKE_GIT_MANGLE");
   bool bulk = Array.IndexOf(args, "--stdin") >= 0 || Array.IndexOf(args, "--batch-check") >= 0;
+  // the open process: "s-KIND" damages its answers line by line; "refused:MODE" makes it fail at once, so that the
+  // single and bulk calls are used and MODE damages those
+  if (mode != null && Array.IndexOf(args, "--batch-command") >= 0) {
+    if (mode.StartsWith("refused:")) return 128;
+    if (mode.StartsWith("s-")) return Session(s, mode.Substring(2)); }
+  if (mode != null && mode.StartsWith("refused:")) mode = mode.Substring(8);
   if (mode != null && mode.Contains("@")) {  // "cut@subcommand": only that bulk call
     var at = mode.Split('@'); mode = at[0]; bulk = bulk && Array.IndexOf(args, at[1]) >= 0; }
   if (string.IsNullOrEmpty(mode) || !bulk) { var q = Process.Start(s); q.WaitForExit(); return q.ExitCode; }
@@ -333,6 +344,47 @@ class P { static int Main(string[] args) {
   if (o != t) File.AppendAllText(Environment.GetEnvironmentVariable("FAKE_GIT_LOG"), "MANGLED " + string.Join(" ", args) + "\n");
   var b = latin.GetBytes(o); var so = Console.OpenStandardOutput(); so.Write(b, 0, b.Length); so.Flush();
   return p.ExitCode; }
+  static byte[] Line(Stream f) {  // one line with its end; shorter or empty at the end of the stream
+    var m = new MemoryStream(); int c;
+    while ((c = f.ReadByte()) >= 0) { m.WriteByte((byte)c); if (c == '\n') break; }
+    return m.ToArray(); }
+  static void Note(string kind) {
+    File.AppendAllText(Environment.GetEnvironmentVariable("FAKE_GIT_LOG"), "MANGLED session " + kind + "\n"); }
+  static int Session(ProcessStartInfo s, string kind) {
+    s.RedirectStandardInput = true; s.RedirectStandardOutput = true;
+    var p = Process.Start(s); var latin = System.Text.Encoding.GetEncoding(28591);
+    var me = Console.OpenStandardInput(); var so = Console.OpenStandardOutput();
+    var to = p.StandardInput.BaseStream; var from = p.StandardOutput.BaseStream;
+    int count = 0; bool noted = false;
+    while (true) {
+      var ask = Line(me); if (ask.Length == 0) break;
+      to.Write(ask, 0, ask.Length); to.Flush();
+      var request = latin.GetString(ask).TrimEnd('\n').Split(' ');
+      // "silentN": N answers, then nothing for a long time
+      if (kind.StartsWith("silent") && count == int.Parse(kind.Substring(6))) {
+        Note(kind); p.Kill(); p.WaitForExit(); System.Threading.Thread.Sleep(40000); return 1; }
+      var head = latin.GetString(Line(from)); var body = "";
+      var words = head.TrimEnd('\n').Split(' '); int size;
+      if (request[0] == "contents" && words.Length == 3 && int.TryParse(words[2], out size)) {
+        var buf = new byte[size + 1]; int got = 0, n;
+        while (got < buf.Length && (n = from.Read(buf, got, buf.Length - got)) > 0) got += n;
+        body = latin.GetString(buf, 0, got); }
+      var answer = head + body; var was = answer; count++;
+      if (kind == "wrongid") answer = (head[0] == '0' ? "1" : "0") + answer.Substring(1);
+      else if (kind == "missing") answer = request[1] + " missing\n";
+      else if (kind == "garbage") answer = "garbage\n";
+      else if (kind == "cut") answer = answer.Substring(0, answer.Length / 2);
+      else if (kind == "noparent" && body.Length > 0) {
+        int at = body.IndexOf("\nparent ");
+        if (at >= 0) {
+          var less = body.Remove(at + 1, body.IndexOf('\n', at + 1) - at);
+          answer = words[0] + " " + words[1] + " " + (less.Length - 1) + "\n" + less; } }
+      if (answer != was && !noted) { Note(kind); noted = true; }
+      var b = latin.GetBytes(answer); so.Write(b, 0, b.Length); so.Flush();
+      bool die = kind == "cut" || (kind.StartsWith("die") && count == int.Parse(kind.Substring(3)));
+      if (die) { if (!noted) Note(kind); p.Kill(); p.WaitForExit(); return 1; }
+    }
+    to.Close(); p.WaitForExit(); return p.ExitCode; }
   static string Cut(string t, int n) {  // drop the last path (raw -z) or the last line
     if (t.Contains("\0")) {
       var m = System.Text.RegularExpressions.Regex.Matches(t, "(?<![^\\0\\n]):[0-7]{6} ");
@@ -384,13 +436,13 @@ def in_the_gap(box, args, during, ledger_change=None):
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         size, since, end = -1, time.time(), time.time() + 25
         # the read-ahead must have started, then stay quiet: a slow gap between two git starts is not the lock
-        while not ("--batch-check" in log.read_text() and time.time() - since > 2.0):
+        while not ("--batch-command" in log.read_text() and time.time() - since > 2.0):
             assert proc.poll() is None, "the command did not wait for the lock"
             assert time.time() < end, "no read-ahead happened before the lock"
             if log.stat().st_size != size:
                 size, since = log.stat().st_size, time.time()
             time.sleep(0.1)
-        assert "--batch-check" in log.read_text(), "no read-ahead happened before the lock"
+        assert "--batch-command" in log.read_text(), "no read-ahead happened before the lock"
         during()
         if ledger_change is not None:
             (sync / "change.json").write_text(json.dumps(ledger_change))
@@ -579,18 +631,26 @@ def _case_stray():
 
 
 
+SESSION_DAMAGE = ("s-cut", "s-wrongid", "s-noparent", "s-missing", "s-garbage", "s-die1", "s-die3")
+
+
 def _cut_case(name, case):
     b, args, passed = case
-    wrong, mangled = [], 0
-    modes = ("", "empty", "half", "nofirst", "garbage", "lastitem", "half@diff-tree", "lastitem@diff-tree",
-             "lastitem@rev-list", "half@cat-file",
-             "lastsection", "lasttwo", "lastsection@diff-tree", "lasttwo@diff-tree")
+    wrong, mangled, damaged = [], 0, set()
+    refused = tuple("refused:" + m for m in ("empty", "half", "nofirst", "garbage", "lastitem", "lastitem@rev-list",
+                                             "half@cat-file", "lastsection", "lasttwo"))
+    delivery = args[0] == "approve"  # decides about a delivery: never uses the open process
+    if delivery:
+        refused = tuple(m.removeprefix("refused:") for m in refused)
+    modes = ("", *refused, "half@diff-tree", "lastitem@diff-tree", "lastsection@diff-tree", "lasttwo@diff-tree",
+             *(() if delivery else ("s-pass", *SESSION_DAMAGE)))
     twins = [b.twin(i) for i in range(len(modes))]  # every mode starts from the same ledger
     log = b.parent / "git.log"
     log.write_text("")
     r = b.run(*args, env={**fake_env(log), "HARNESS_LEDGER_BULK": "off"})
     assert not passed(b, r), (name, "single calls do not refuse, the case is empty", r.all)
-    assert not [l for l in log.read_text().splitlines() if "--stdin" in l or "--batch-check" in l], "off used bulk"
+    assert not [l for l in log.read_text().splitlines()
+                if any(w in l for w in ("--stdin", "--batch-check", "--batch-command"))], "off used bulk"
 
     def one(twin, mode):
         log = twin.ledger_file.with_name("git.log")
@@ -600,13 +660,21 @@ def _cut_case(name, case):
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(one, twins, modes))
     for twin, mode, (r, text) in zip(twins, modes, results):
-        if mode:
-            mangled += "MANGLED" in text
-        else:
-            assert "--stdin" in text or "--batch-check" in text, (name, "no bulk call at all")
+        assert not delivery or "--batch-command" not in text, (name, mode, "used the open process")
+        if not mode and delivery:
+            assert "--batch-check" in text and "--stdin" in text, (name, "no bulk call at all")
+        elif not mode:
+            assert "--batch-command" in text, (name, "the open process was not used")
+        elif mode == "s-pass":  # the control of the fake: forwarded unchanged, the open process still serves
+            assert "--batch-command" in text and "--batch-check" not in text, (name, "the proxy broke the session", text)
+        elif "MANGLED" in text:
+            mangled += 1
+            damaged.add(mode)
         if passed(twin, r) or "Traceback" in r.err:
             wrong.append((name, mode or "unchanged", r.rc, r.err.strip()[-120:]))
-    assert mangled >= 8, (name, "the output was hardly ever changed", mangled)
+    assert mangled >= (8 if delivery else 12), (name, "the output was hardly ever changed", mangled, sorted(damaged))
+    unused = [m for m in SESSION_DAMAGE if m not in damaged and not delivery]
+    assert not unused, (name, "answers of the open process were never damaged in these modes", unused)
     assert not wrong, ("passed although single calls refuse", wrong)
 
 

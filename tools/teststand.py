@@ -533,7 +533,8 @@ def run_remote(cfg: dict, addr: str, slot: str, body: list, venv: str, gpu: bool
     runs = f"{cfg['root']}\\_runs"
     check_dest(cfg, addr, f"{cfg['root']}\\{slot}")  # the command runs in the slot, also with --no-sync
     lines = ["@echo off", "set PYTHONUNBUFFERED=1", "set TESTSTAND=1", f"set TESTSTAND_RUN={run_id}"]
-    lines += [f'set "PATH={folder};%PATH%"' for folder in run_path(cfg)]  # before the environment, which stays first
+    if run_path(cfg):  # set before the environment, which stays first
+        lines.append(f'set "PATH={";".join(run_path(cfg))};%PATH%"')
     if venv:
         lines.append(f'if exist "{venv}\\Scripts\\python.exe" set "PATH={venv}\\Scripts;%PATH%"')
         lines.append(f'if exist "{venv}\\Scripts\\python.exe" set "VIRTUAL_ENV={venv}"')

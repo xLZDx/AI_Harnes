@@ -1166,3 +1166,5 @@ HK-GIT-LOAD.2 | SUCCESS | Before downloading a git for the stand its tools folde
 HK-GIT-LOAD.3 | SUCCESS | The git calls of every command were listed before anything was changed; that showed which questions one open process can answer and that the diff could stay as it was. Rule: list the calls of a full cycle first, then replace the frequent and simple ones only.
 
 HK-GIT-LOAD.3 | FAILURE | The first version asked the open process also what HEAD names; an answer of the right form but for another question could have bound evidence to the wrong commit. Layer: author; found by GPT-PM. Rule: a shared stream answers only questions whose answer can be checked against the question (a content hash, the same id); everything that can move is asked afresh.
+
+HK-GIT-LOAD.3 | SHORTCOMING | Two review rounds were needed, because the faster way was first used for every command, also for those that decide about a delivery. Layer: author. Rule: an optimisation of a gate starts with the frequent, low-risk commands and leaves the approval path as it is, unless its cost is measured and matters.

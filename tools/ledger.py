@@ -197,7 +197,8 @@ class _Repo:
 
     def __init__(self, common: Path):
         self.common = common
-        self.session = _Session() if _COMMAND and git is _GIT else None  # none for a program that imports this file
+        # none for a program that imports this file, and none for what decides about a delivery (WITHOUT_SESSION)
+        self.session = _Session() if _COMMAND and _COMMAND[0] not in WITHOUT_SESSION and git is _GIT else None
         self.usable = self._plain_history()
         self.commits: dict[str, tuple[int, str, tuple[str, ...]]] = {}  # id -> (commit time, tree, parents)
         self.present: dict[str, bool] = {}  # id -> it is a commit in this repository now
@@ -450,6 +451,9 @@ def _list_sections(out: str, shas: list[str]) -> dict[str, list[str]] | None:
 _REPOS: dict[tuple, _Repo] = {}
 _COMMON: dict[tuple, Path] = {}
 _DIGESTS: dict[tuple[str, str], str] = {}
+# Commands that record or check an approval: whether an object is there now and whether history is replaced is asked from
+# new git processes, as before.
+WITHOUT_SESSION = ("approve", "check-approval", "delivery-scope", "record-supersession", "review-commit", "sprint-close")
 _GIT = git  # to notice a replaced git(): its answers must not be passed by
 _COMMAND: list = []  # not empty while main() runs: only then a git process may stay open
 _SEED: list = []  # the ledger last loaded: its commit ids are read in bulk
@@ -563,9 +567,6 @@ def head() -> str:
 
 
 def resolve(rev: str) -> str:
-    repo = _repo() if _full(rev) else None
-    if repo and repo.session and repo.commit(rev):  # a full id of an existing commit names itself
-        return rev
     return git("rev-parse", "--verify", f"{rev}^{{commit}}")
 
 
