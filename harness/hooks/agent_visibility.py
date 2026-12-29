@@ -430,9 +430,10 @@ def _archive_stale(d: dict, now: float) -> None:
 FINGERPRINT_VERSION = 5  # path, mode and git blob id; must equal ledger.FINGERPRINT_VERSION
 
 
-def _load_project_route(top_root: Path):
-    """Load the project's own route.py and rules (including .harness/profile.json), else None."""
-    for cand in (top_root / ".harness-tools", Path(__file__).resolve().parents[2] / "tools"):
+def _load_project_route(top_root: Path, main_root: Path | None = None):
+    """Load the project's own route.py and rules (including .harness/profile.json), else None. A linked worktree has no
+    .harness-tools of its own: main_root is the main checkout, whose route.py the ledger uses too (B164)."""
+    for cand in (top_root / ".harness-tools", *([main_root / ".harness-tools"] if main_root else []), Path(__file__).resolve().parents[2] / "tools"):
         if (cand / "route.py").is_file():
             if str(cand) not in sys.path:
                 sys.path.insert(0, str(cand))
@@ -486,7 +487,11 @@ def _product_diff_snapshot(cwd: str, deadline: float | None = None) -> tuple[str
                 else:
                     modes[rel] = "100755" if file_mode and fp.lstat().st_mode & 0o111 else "100644"
 
-        route, rules = _load_project_route(top_root)
+        main_root = None
+        if not (top_root / ".harness-tools" / "route.py").is_file():
+            common = Path(top_root, run(top_root, "rev-parse", "--git-common-dir").strip())
+            main_root = common.resolve().parent if common.name == ".git" else None
+        route, rules = _load_project_route(top_root, main_root)
         classify = getattr(route, "safe_non_code_path", None) if rules is not None else None
         after: dict[str, tuple[str, str]] = {}
         regular = []
@@ -649,6 +654,33 @@ def touch(data: dict) -> None:
         pass
 
 
+RESTOP_AFTER_S = 2  # a second stop of the same agent this long after the recorded one is a later end, not a duplicate
+
+
+def own_background_work(data: dict) -> list[str]:
+    """Ids of running background tasks that THIS agent started. The payload lists the tasks of the whole session, so an
+    id counts only when a tool result in the agent's own transcript announced it. Unreadable: no claim, empty list."""
+    try:
+        running = {str(t.get("id") or "") for t in data.get("background_tasks") or []
+                   if isinstance(t, dict) and str(t.get("status") or "running").lower() in ("running", "pending")}
+        running -= {"", str(data.get("agent_id") or "")}
+        path = Path(str(data.get("agent_transcript_path") or ""))
+        if not running or not path.is_file():
+            return []
+        announced = re.compile(r"(?:\bID: ?|\btask |\bagentId: ?)(" + "|".join(map(re.escape, sorted(running))) + r")\b")
+        found = set()
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"tool_result"' not in line or not any(i in line for i in running):
+                    continue
+                for block in (json.loads(line).get("message") or {}).get("content") or []:
+                    if isinstance(block, dict) and block.get("type") == "tool_result":
+                        found.update(announced.findall(json.dumps(block.get("content"), ensure_ascii=False)))
+        return sorted(found)
+    except Exception:
+        return []
+
+
 def announce_stop(data: dict, client: str, status: str = "completed", confirmed: bool | None = None) -> None:
     try:
         name = str(data.get("agent_type") or "agent").strip()[:60]
@@ -670,7 +702,16 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
                 snap_cwd = ""
         snapshot = _product_diff_snapshot(snap_cwd, hook_deadline - LOCK_RESERVE_S)
 
+        waiting = own_background_work(data)
+
         def finish(e: dict) -> bool:
+            if waiting:  # the agent goes on when its own background work ends: this is not the end of the run (B163)
+                e["waiting_since"], e["activity"], e["status"] = time.time(), time.time(), "started"
+                for key in ("stop", "snapshot_ok", "head_at_stop", "product_diff_hash"):  # an earlier stop was no end
+                    e.pop(key, None)
+                res["waiting"] = True
+                return True
+            e.pop("waiting_since", None)
             e["stop"] = time.time()
             e["status"] = status
             if confirmed is not None:
@@ -780,7 +821,7 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
                 # otherwise take a later run's stop and the ledger would credit a run that never finished).
                 for e in d["agents"]:
                     if e.get("agent_id") == aid:
-                        if e.get("stop"):
+                        if e.get("stop") and (e.get("status") != "completed" or time.time() - e["stop"] < RESTOP_AFTER_S):
                             res["dup"] = True
                             return False
                         archived, valid = _history_find(e.get("agent_id") or "", e.get("tool_use_id") or "")
@@ -850,6 +891,9 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
                   + ("the agent id was never recorded" if res.get("unrecorded") else "no agent id"), client)
         elif not res["ran"]:  # B37b: the state lock was not taken, nothing was recorded
             _emit(f"[agent STOP] {name} | stop was not recorded: the state is busy", client)
+        elif res.get("waiting"):
+            _emit(f"[agent WAIT] {name} | waits for its own background work ({', '.join(waiting)[:80]}), not finished",
+                  client)
         elif res["dup"]:
             _emit(f"[agent STOP] {name} | duplicate stop ignored", client)
         elif res.get("too_old"):

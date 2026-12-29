@@ -1833,4 +1833,16 @@ Installation, on the operator&#x27;s order, in five steps, each with a backup un
 Not installed: `rules_gate.py` and `_pm_approval.py`, ledgers of the other projects, and the groups for Stop and UserPromptSubmit (B153).
 
 Sprint HK-TEST-SPEED holds the operator&#x27;s ideas for faster test runs as three tasks (B157, B158, B159 with B163, B164 and B166). B160 stays the operator&#x27;s own step.
+
+## 2026-12-29 - HK-TEST-SPEED.3: code cache of the hooks, true end of an agent run
+
+Source of PYTHONDONTWRITEBYTECODE (B159a). It is 1 in every Claude Code process started by the desktop app and absent in the app&#x27;s own main process, in the user and machine environment and in all settings files. So it comes with the start of Claude Code by the app. Whether the app or the Claude Code program sets it is not proven: the app&#x27;s files are not readable, and the program only contains the name. The hooks are registered without `-I`, so the variable reaches them.
+
+Decision: an own cache, `harness/hooks/_hook_cache.py`, for the files of the hooks folder. An entry counts only with the sha256 of the source, path and Python version and the sha256 of its own content; everything else means compile the source. Rejected: switching the variable off, because ordinary bytecode is matched by time and size (a changed source of equal size and time is answered by old code) and a damaged file can end a hook with exit code 1, which the client reads as a pass; hash-based .pyc files, because they do not protect their own content.
+
+Measured with the start options of production, 12 starts each, median: one check 186 ms before and 155 ms after; a group of three checks 304 ms before and 197 ms after. A first measurement with `python -I` showed no gain and was wrong: `-I` ignores the variable, so the old hooks had bytecode there.
+
+End of a run (B163). SubagentStop lists the background tasks of the whole session. A task counts as the agent&#x27;s own only when a tool result in the agent&#x27;s transcript announced its id; then the stop is recorded as waiting, not as an end. A later stop of the same agent, at least 2 s after the recorded one, moves the end and takes a new snapshot; before, it was dropped as a duplicate. The ledger names runs without a recorded end when it refuses a verify. Limit: an agent that leaves its own server running never counts as finished, so a tester must stop what it started.
+
+One classifier (B164). In a worktree without `.harness-tools` the registry now loads `route.py` of the main checkout, the same file the ledger uses. The generated report copies were already outside the product files in `route.py`.
 </pre></main></body></html>

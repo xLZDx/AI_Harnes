@@ -1108,3 +1108,7 @@ HK-HOOK-GROUP | FAILURE | A verify record was written while a second test run wa
 HK-HOOK-GROUP | SHORTCOMING | A `cd` in one command moved the session folder out of the worktree while an evidence run was going on. Layer: coordinator. Rule: never use `cd` during an evidence run; pass full paths.
 
 HK-HOOK-GROUP | SUCCESS | The installation was rehearsed on a copy with every step, every undo and a locked file, and each live step was compared with the settings before it; five steps went in without an error in live sessions. Rule: rehearse a change of live hooks on a copy, including the way back.
+
+HK-TEST-SPEED.3 | FAILURE | A first measurement of the hook cache used `python -I` while the hooks are registered without it; `-I` ignores PYTHONDONTWRITEBYTECODE, so the result "no gain" was wrong. Layer: author; found by checking the registered command before believing the number. Rule: copy the start options of a measurement from the installed settings, not from habit.
+
+HK-TEST-SPEED.1 | SHORTCOMING | The task was linked to a commit that holds only documents, so the ledger showed it as implemented without any code. Layer: coordinator. Rule: the commit that opens a sprint carries no `Task:` line of a task whose code does not exist yet.

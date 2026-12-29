@@ -1091,6 +1091,20 @@ def _prefetch_run_diffs(cur: str, roles: list[str], entries: list) -> None:
         _reset_memo()
 
 
+def _unfinished_runs(entries: list, role: str, project: str, since: float) -> str:
+    """Name the runs without a recorded end, so a missed stop is reported and not only refused (B163)."""
+    found = []
+    for e in entries:
+        start = e.get("start") if isinstance(e, dict) else None
+        if (isinstance(start, (int, float)) and start >= since - 5 and not e.get("stop")
+                and str(e.get("type", "")).lower() == role.lower()
+                and os.path.normcase(str(e.get("project") or "")) == project):
+            waits = ", waits for its own background work" if e.get("waiting_since") else ""
+            found.append(f"{str(e.get('agent_id') or 'unknown id')[:20]} started "
+                         f"{time.strftime('%H:%M:%S', time.localtime(start))}{waits}")
+    return f"(without a recorded end: {'; '.join(found[-3:])}) " if found else ""
+
+
 def require_agent_run(role: str, task_commit: str, what: str, min_start: float | None = None,
                       field: str = "start") -> float:
     """A pass/accepted result needs a finished run of that agent role that started after the task's last commit, as
@@ -1148,6 +1162,7 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
             continue
     if not runs:
         sys.exit(f"ledger: no confirmed finished {role} agent run bound to {task_commit[:12]} is recorded; {what} needs one "
+                 + _unfinished_runs(agent_entries, role, here, since) +
                  "(Claude Code or Codex lifecycle hooks record confirmed START/STOP; Antigravity/Cline runs are unconfirmed). "
                  "Run that agent in a supported client, then record the result.")
     return max(float(r[field]) for r in runs)
