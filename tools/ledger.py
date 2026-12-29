@@ -1647,7 +1647,7 @@ def unrecorded_code_commits(delta: set[str], candidates: list[dict]) -> list[str
 
 def unpublished_closed_sprints(data: dict, delta: set[str] | None) -> list[str]:
     """Closed sprints that recorded an outgoing code commit. Closing a sprint does not end its delivery duties, so such
-    a commit is delivered only after `reopen`, with the sprint's own receipts, regression and approval."""
+    a commit is delivered only after `reopen`, with the sprint's own regression and approval."""
     return [s["id"] for s in data["sprints"] if s.get("state") == "closed" and delta
             and any(sha in delta and commit_code_paths(sha) for t in s["tasks"] for sha in t.get("commits", []))]
 
@@ -1730,16 +1730,11 @@ def c_record_supersession(a, d):
 
 def sprint_receipt_error(sprint: dict, outgoing_head: str, project: str, sprint_request_id: str,
                          base: str | None = None, target: str | None = None) -> str | None:
-    """Revalidate every commit review and ensure all sprint commits lead to outgoing_head."""
+    """Ensure every sprint commit outside the published base leads to outgoing_head or is validly superseded."""
     used = set()
     published = set(git("rev-list", base).splitlines()) if base else set()
     for task in sprint["tasks"]:
-        recorded = task.get("commits", [])
-        commits = [sha for sha in recorded if sha not in published]
-        if recorded and recorded[-1] not in commits:
-            # Reachability establishes the delivery range, not the task's review status.
-            commits.append(recorded[-1])
-        for sha in commits:
+        for sha in [sha for sha in task.get("commits", []) if sha not in published]:
             if not is_ancestor(sha, outgoing_head):
                 record = task.get("commit_supersessions", {}).get(sha, {}).get(outgoing_head)
                 if not isinstance(record, dict):
@@ -1751,21 +1746,8 @@ def sprint_receipt_error(sprint: dict, outgoing_head: str, project: str, sprint_
                     return f"invalid supersession for {task['id']} {sha[:12]}: {why or 'reply changed'}"
                 rid = record["request_id"]
                 if rid in used or rid == sprint_request_id:
-                    return "commit, supersession and sprint approvals must use distinct request IDs"
+                    return "supersession and sprint approvals must use distinct request IDs"
                 used.add(rid)
-                continue
-            receipt = task.get("commit_reviews", {}).get(sha)
-            if not receipt:
-                return f"missing commit review receipt for {task['id']} {sha[:12]}"
-            rid = receipt.get("request_id", "")
-            if rid in used or rid == sprint_request_id:
-                return "commit and sprint approvals must use distinct request IDs"
-            used.add(rid)
-            reply, why, verdict = find_pm_review(rid, sha, project, f"COMMIT {task['id']}", ("APPROVE", "REVISE"))
-            if not reply or reply != receipt.get("reply_id") or verdict != receipt.get("verdict"):
-                return f"invalid commit review receipt for {task['id']} {sha[:12]}: {why or 'reply/verdict changed'}"
-            if sha == task.get("commits", [])[-1] and verdict != "APPROVE":
-                return f"latest commit of {task['id']} is still marked {verdict}; review the correction before sprint approval"
     return None
 
 
@@ -2224,8 +2206,8 @@ def main(argv=None) -> int:
     x = sub.add_parser("sprint-regression"); x.add_argument("id", help="sprint ID"); x.add_argument("--head"); x.add_argument("--by", required=True, help="test agent role(s), comma separated"); x.add_argument("--covered-tasks", default="", help="comma-separated non-blocked task IDs covered"); x.add_argument("--evidence", required=True)
     x = sub.add_parser("review"); x.add_argument("id"); x.add_argument("--result", choices=["accepted", "changes"], required=True); x.add_argument("--findings", type=int, default=0); x.add_argument("--by", help="reviewer role(s) that ran, comma separated (required for accepted)")
     x = sub.add_parser("tokens"); x.add_argument("id"); x.add_argument("--code", type=int, default=0); x.add_argument("--tests", type=int, default=0); x.add_argument("--docs", type=int, default=0)
-    x = sub.add_parser("review-commit"); x.add_argument("id", help="task ID"); x.add_argument("--head", required=True, help="commit hash to review"); x.add_argument("--request-id", required=True, help="scoped PM Bridge review request UUID")
-    x = sub.add_parser("approve"); x.add_argument("--head"); x.add_argument("--target", choices=["main", "master"], help="protected destination of the outgoing range"); x.add_argument("--sprint", help="sprint ID; requires commit review receipts and a distinct full-sprint APPROVE"); x.add_argument("--request-id", required=True, help="PM Bridge review request id whose GPT-PM reply is APPROVE for this HEAD"); x.add_argument("--evidence", default="", help="optional note")
+    x = sub.add_parser("review-commit", help="optional record of a GPT-PM review of one task commit; delivery does not require it"); x.add_argument("id", help="task ID"); x.add_argument("--head", required=True, help="commit hash to review"); x.add_argument("--request-id", required=True, help="scoped PM Bridge review request UUID")
+    x = sub.add_parser("approve"); x.add_argument("--head"); x.add_argument("--target", choices=["main", "master"], help="protected destination of the outgoing range"); x.add_argument("--sprint", help="sprint ID; requires a distinct full-sprint APPROVE"); x.add_argument("--request-id", required=True, help="PM Bridge review request id whose GPT-PM reply is APPROVE for this HEAD"); x.add_argument("--evidence", default="", help="optional note")
     x = sub.add_parser("check-approval")
     x.add_argument("--remote", help="remote name provided by Git pre-push")
     x.add_argument("--url", help="remote URL provided by Git pre-push")
