@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import base64
 from collections import Counter
+import hashlib
 import json
 import os
 import platform
@@ -952,13 +953,158 @@ def render(rows: list[dict]) -> str:
     return "\n".join(out)
 
 
+# ---- installed-state drift of the four clients (--clients), read-only --------------------------------------------
+# The installers copy bytes, so files are compared by sha256 of their bytes with no line-ending or path normalisation.
+# One derived file: Antigravity's runtime CORE.md is the built rules/harness.md without its front matter block.
+
+CLIENT_HEADER = ("Installed clients vs build: sha256 of file bytes; skills are counted per file (skill/path); "
+                 "extra = installed but not in the build (never a failure).")
+
+
+def _files(root: Path, pattern: str = "**/*") -> dict[str, Path]:
+    if not root.is_dir():
+        return {}
+    return {p.relative_to(root).as_posix(): p for p in root.glob(pattern)
+            if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"}
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _read(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def _group(source: dict[str, bytes], installed: dict[str, Path], extra: dict[str, Path] | None = None) -> dict:
+    """Compare built contents with installed files; `extra` is where to look for files the build does not have."""
+    out: dict = {"source": len(source), "same": [], "differs": [], "missing": [],
+                 "extra": sorted(set(installed if extra is None else extra) - set(source))}
+    for name, data in sorted(source.items()):
+        path = installed.get(name)
+        if path is None or not path.is_file():
+            out["missing"].append(name)
+            continue
+        have = _read(path)  # an unreadable file is not proven current: it counts as differs
+        out["same" if have is not None and _digest(have) == _digest(data) else "differs"].append(name)
+    out["same"] = len(out["same"])
+    return out
+
+
+def _tree(src: Path, dst: Path, pattern: str = "**/*") -> dict:
+    return _group({n: p.read_bytes() for n, p in _files(src, pattern).items()}, _files(dst, pattern))
+
+
+def _rules(data: bytes, dst: Path) -> dict:
+    return _group({dst.name: data}, {dst.name: dst} if dst.is_file() else {}, {})
+
+
+def _copy_state(path: Path, accepted: tuple[bytes, ...]) -> dict:
+    data = _read(path)
+    state = "equal" if data is not None and data in accepted else "differs"
+    return {"path": str(path), "state": state, "size": None if data is None else len(data)}
+
+
+def _antigravity(build: Path, config: Path) -> dict:
+    src = build / "antigravity" / ".agents"
+    framed = (src / "rules" / "harness.md").read_bytes()
+    core = re.sub(rb"\A---\n.*?\n---\n\n", b"", framed, count=1, flags=re.S)
+    text = (_read(config / "hooks.json") or b"").decode("utf-8", "replace").replace("\\\\", "/").replace("\\", "/")
+    found = sorted(set(re.findall(r"harness-v2-antigravity(?:-versions/v-[\w.-]+)?(?=/antigravity_adapter\.py)", text)))
+    hooks = {n: p.read_bytes() for n, p in _files(src / "harness-hooks").items()}
+    skills = {n: p.read_bytes() for n, p in _files(src / "skills").items()}
+    groups: dict[str, dict] = {}
+    for rel in found or [None]:  # no active folder named by hooks.json: everything is missing
+        active = config / rel if rel else None
+        tag = f" [{rel.rsplit('/', 1)[-1]}]" if len(found) > 1 else ""
+        top = _files(active, "*") if active else {}
+        installed_hooks = {n: p for n, p in top.items() if n != "CORE.md"}
+        groups["hooks" + tag] = _group(hooks, installed_hooks)
+        groups["skills" + tag] = _group(skills, _files(active / "skills") if active else {})
+        groups["rules" + tag] = _group({"CORE.md": core}, {"CORE.md": top["CORE.md"]} if "CORE.md" in top else {}, {})
+    copies = []
+    legacy = config / "harness-v2-antigravity" / "CORE.md"
+    if legacy.is_file() and "harness-v2-antigravity" not in found:
+        copies.append(_copy_state(legacy, (core,)))
+    plugin = config / "plugins" / "harness-v2" / "rules" / "AGENTS.md"
+    if plugin.is_file():
+        copies.append(_copy_state(plugin, (framed, core)))
+    return {"groups": groups, "rules_copies": copies,
+            "active": [str(config / r) for r in found] or ["none named by hooks.json"]}
+
+
+def audit_installed(build: Path, home: Path) -> dict:
+    """Per client: the groups of built files against the installed ones. Raises ValueError on an incomplete build."""
+    ag = build / "antigravity" / ".agents"
+    required = {"claude": ("hooks", "agents", "skills", "commands", "CLAUDE.md"),
+                "codex": ("hooks", "agents", "skills", "prompts", "AGENTS.md"),
+                "cline": ("skills", "rules/harness-v2.md")}
+    paths = [build / c / n for c, names in required.items() for n in names]
+    paths += [ag / "harness-hooks", ag / "skills", ag / "rules" / "harness.md"]
+    bad = [str(p) for p in paths if not (p.is_file() if p.suffix == ".md" else bool(_files(p)))]
+    if bad:  # an empty source group would compare as clean
+        raise ValueError("build output incomplete (run tools/build.py): " + ", ".join(bad))
+    out: dict[str, dict] = {}
+    layouts = {"claude": (home / ".claude", ("agents", "commands"), "CLAUDE.md"),
+               "codex": (home / ".codex", ("agents", "prompts"), "AGENTS.md"),
+               "cline": (home / ".cline", (), "rules/harness-v2.md")}
+    for client, (dst, flat, rules) in layouts.items():
+        if not dst.is_dir():
+            out[client] = {"status": "absent"}
+            continue
+        src = build / client
+        groups = {} if client == "cline" else {"hooks": _tree(src / "hooks", dst / "hooks")}
+        groups.update({g: _tree(src / g, dst / g, "*") for g in flat})
+        groups["skills"] = _tree(src / "skills", dst / "skills")
+        groups["rules"] = _rules((src / rules).read_bytes(), dst / rules)
+        out[client] = {"groups": groups, "rules_copies": []}
+    config = home / ".gemini" / "config"
+    out["antigravity"] = _antigravity(build, config) if config.is_dir() else {"status": "absent"}
+    for r in out.values():
+        if "status" not in r:
+            stale = any(g["differs"] or g["missing"] for g in r["groups"].values()) \
+                or any(c["state"] != "equal" for c in r["rules_copies"])
+            r["status"] = "stale" if stale else "current"
+    return out
+
+
+def render_installed(result: dict) -> str:
+    lines = [CLIENT_HEADER]
+    for client, r in result.items():
+        lines.append(f"\n{client}: {r['status']}")
+        if "active" in r:
+            lines.append("  active runtime: " + ", ".join(r["active"]))
+        for name, g in r.get("groups", {}).items():
+            lines.append(f"  {name}: source {g['source']}, same {g['same']}, differs {len(g['differs'])}, "
+                         f"missing {len(g['missing'])}, extra {len(g['extra'])}")
+            lines += [f"    {k}: {', '.join(g[k])}" for k in ("differs", "missing") if g[k]]
+        for c in r.get("rules_copies", []):
+            size = "unreadable" if c["size"] is None else f"{c['size']} bytes"
+            lines.append(f"  rules copy {c['state']} ({size}): {c['path']}")
+    return "\n".join(lines)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root", default=r"D:\Repo")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--no-github", action="store_true")
     ap.add_argument("--project", help="audit one row by name (project dir name, claude-home or codex-home)")
+    ap.add_argument("--clients", action="store_true", help="compare the installed clients with a build (only this)")
+    ap.add_argument("--build", type=Path, default=HARNESS / "out", help="with --clients: tools/build.py output")
+    ap.add_argument("--home", type=Path, default=HOME, help="with --clients: user home holding the installs")
     a = ap.parse_args(argv)
+    if a.clients:
+        try:
+            result = audit_installed(a.build.resolve(), a.home.resolve())
+        except (ValueError, OSError) as e:
+            print(f"audit_projects: {e}", file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2) if a.json else render_installed(result))
+        return 1 if any(r["status"] == "stale" for r in result.values()) else 0
     names = {a.project.lower()} if a.project else None
     rows = []
     projects = [d for d in discover(Path(a.root)) if names is None or d.name.lower() in names]

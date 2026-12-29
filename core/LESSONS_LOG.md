@@ -1194,3 +1194,5 @@ Installed state | SHORTCOMING | The Codex installer moved 8 custom agents of the
 HK-SYNC.1 | SHORTCOMING | The per-commit GPT review of 2026-12-01 cost 173 verdicts in a week and the operator took it back after four weeks; nobody had measured what the commit reviews found that the sprint review would not. Layer: process design. Rule: a new mandatory review step is introduced with a count that will show after two weeks whether it finds what the existing steps miss, and is removed if it does not.
 
 HK-SYNC.2 | SUCCESS | The implementer tried both installers on temporary homes with one own file, one stale file and one dropped file each, never on the real homes. Rule: an installer is tried on a prepared temporary home that holds one file of every kind it must keep, replace and move.
+
+HK-SYNC.3 | SUCCESS | The first run of the new check found what the hand-made comparison had missed: the commands plan and close of Claude Code and the legacy Antigravity rules copy differ from the build. Rule: replace a one-off comparison script by the tool as soon as it exists and rerun the claim with the tool.
