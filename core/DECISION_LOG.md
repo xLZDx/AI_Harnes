@@ -1940,3 +1940,5 @@ Installed from the merge commit, each file equal to the last merge before and to
 The first verify and the first two rounds of reviewers could not be recorded: the session stood in the main checkout, so the registry bound their runs to its commit. They were repeated from the worktree of the sprint.
 
 B169 closed (2026-12-29): with a Citrix session open (wfica32 and the Desktop Viewer run, the operator confirms that it works) `appprotectionsvc`, `ctxapinject` and `ctxapdriver` stay STOPPED, no Citrix library is in a new process, a trivial program takes 14 ms and 0 of 320 starts took more than 1.5 s. A reinstall is not needed. A Citrix update can set the start types back; the sign is a process start of 60 ms and more, the check is `sc.exe query ctxapinject`.
+
+Harness review (2026-12-29, operator's order): measurements, findings and six proposals are in docs/HARNESS_REVIEW_2026-12-29.md; the Russian report was given to the operator. Nothing was changed in the product. Decided by the agent: the seeded-defect benchmark was not run, because it starts paid model runs. The proposals that change the operator's rules wait for the operator (B182).
