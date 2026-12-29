@@ -192,4 +192,4 @@ def test_c3_paired_stop_line_still_has_duration():
 
 
 if __name__ == "__main__":
-    sys.exit(h.run_all(globals()))
+    sys.exit(h.run_all(globals(), workers=16))

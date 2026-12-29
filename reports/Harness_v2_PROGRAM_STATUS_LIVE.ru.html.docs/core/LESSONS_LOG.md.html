@@ -1104,4 +1104,44 @@ HK-HOOK-GROUP.3 | SHORTCOMING | A parser checked that each part of a bulk answer
 HK-HOOK-GROUP | SHORTCOMING | A complete run did not count as evidence, because the tester corrected a test file while it ran. Layer: coordinator and tester. Rule: test files are finished before an evidence run starts; the run itself edits nothing.
 
 HK-HOOK-GROUP | SHORTCOMING | A decision entry said that a gate no longer hides a module that cannot be loaded, but one of its two helper imports was still inside the catch-all. Layer: author; found by the code-reviewer. Rule: before writing &quot;no longer&quot;, list every import of the gate and check each one.
+
+HK-HOOK-GROUP | FAILURE | A verify record was written while a second test run was already marked as finished, so it was bound to the wrong run and the regression had to be repeated. Layer: coordinator, and the registry that closes a run at its first stop. Rule: write the verify record before the regression starts, and let a tester run its batches in the foreground.
+
+HK-HOOK-GROUP | SHORTCOMING | A `cd` in one command moved the session folder out of the worktree while an evidence run was going on. Layer: coordinator. Rule: never use `cd` during an evidence run; pass full paths.
+
+HK-HOOK-GROUP | SUCCESS | The installation was rehearsed on a copy with every step, every undo and a locked file, and each live step was compared with the settings before it; five steps went in without an error in live sessions. Rule: rehearse a change of live hooks on a copy, including the way back.
+
+HK-TEST-SPEED.3 | FAILURE | A first measurement of the hook cache used `python -I` while the hooks are registered without it; `-I` ignores PYTHONDONTWRITEBYTECODE, so the result &quot;no gain&quot; was wrong. Layer: author; found by checking the registered command before believing the number. Rule: copy the start options of a measurement from the installed settings, not from habit.
+
+HK-TEST-SPEED.1 | SHORTCOMING | The task was linked to a commit that holds only documents, so the ledger showed it as implemented without any code. Layer: coordinator. Rule: the commit that opens a sprint carries no `Task:` line of a task whose code does not exist yet.
+
+HK-TEST-SPEED.3 | FAILURE | A late duplicate of a stop event could move the end of a finished run and take a new snapshot, which would bind old tests to newer code. Root cause: elapsed time was taken as proof of further work. Layer: author; found by GPT-PM. Rule: evidence moves forward only on proof of progress (more tool calls in the transcript), never on a clock.
+
+HK-TEST-SPEED.3 | SHORTCOMING | A function returned the same empty list for &quot;no work left&quot; and for &quot;could not look&quot;, and the caller read both as finished. Layer: author; found by GPT-PM. Rule: a check that feeds evidence has three answers: yes, no and unknown; unknown is never the good one.
+
+HK-TEST-SPEED.3 | SHORTCOMING | The first fix for repeated stop events compared the state of the transcript, not the event itself, so a repeat during new work still passed. Layer: author; found by GPT-PM. Rule: to refuse a repeated event, store a mark of each counted event and compare with it; the current state of the world does not identify an event.
+
+HK-TEST-SPEED.3 | SHORTCOMING | The check against repeated events ran only while the run had a recorded end, and the new waiting state removed that end, so the protection vanished with it. Layer: author; found by GPT-PM. Rule: when a state is added, walk every existing guard through it, and write the event orders as a table (event by state) before the code.
+
+HK-TEST-SPEED.3 | SUCCESS | Four short review rounds on one small state change found four real event orders that the author&#x27;s own trials had not. Why it worked: each request asked for a concrete event order that still fails, and each answer came with a trial of exactly that order. Rule: for code that decides about evidence, ask the reviewer for a concrete order of events, not for an opinion.
+
+HK-TEST-SPEED.1 | SUCCESS | The measurement came before the commit and overturned the idea of the task: the finished queue of one was changed to a number of places. Rule: when a task rests on an estimate, its first criterion is the measurement, and the code follows the numbers.
+
+HK-TEST-SPEED.1 | SHORTCOMING | A note of an ended run was accepted as proof that the run still holds its place. Layer: author; found by GPT-PM. Rule: a side file describes a lock and never proves it; ask the lock itself.
+
+HK-TEST-SPEED.2 | FAILURE | The operator was told that one common temp folder does not slow anything, after a test of reading and writing only; the installer lists its parent folders and lost 5 s per run there. Layer: coordinator. Rule: a claim &quot;X does not matter&quot; names the operations that were measured, and nothing beyond them.
+
+HK-TEST-SPEED.2 | SHORTCOMING | A test agent waited 17 minutes on an order to spare another measurement and then ran every file twice. Layer: coordinator. Rule: give a test agent a limit in minutes and the numbers that exist already, and never an idle wait.
+
+HK-TEST-SPEED.2 | SUCCESS | Medians of process starts looked normal while the total was 20 times too long; looking at the outliers showed a fixed 5 s wait, and a kernel trace named the place. Rule: when throughput and median disagree, print the slowest items first; a round number of seconds is a timeout.
+
+HK-TEST-SPEED.2 | FAILURE | A parallel test runner could print &quot;0 failing&quot; for a case whose process never started, because the failure was recorded only after a successful start. It was older than the sprint and was found by GPT-PM while the file was being changed. Rule: a runner counts results against the list of cases it was given; whatever has no result is a failure.
+
+HK-TEST-SPEED.2 | FAILURE | To save time, two audit cases got a home whose gate always fails, although they also asserted the exit code 1; that assertion could no longer fail. Layer: author; found by the silent-failure-hunter. Rule: before a fixture is made cheaper, read every assertion of the case and ask which of them the new fixture satisfies by itself.
+
+HK-TEST-SPEED.3 | SHORTCOMING | A test file held the fixed path of a scratch worktree; after the worktree was removed all its 12 cases failed for that reason only, unnoticed, because nobody ran the file. Layer: author of the file and every later run list. Rule: a test finds the code relative to its own file; a fixed scratch path in tests/ is a defect.
+
+HK-TEST-SPEED | SUCCESS | The files that took 3 to 4 minutes take 25 to 42 s, mostly because their cases run at the same time; the first idea, fewer processes, gave only 14 to 47 %. Rule: before optimising the work of a slow test file, look at the idle processor; running the cases side by side is the larger and simpler gain.
+
+HK-TEST-SPEED | SHORTCOMING | The coordinator edited documents while two reviewers ran, and the installed registry marked their runs as &quot;product changed&quot;, so they had to run again. Layer: coordinator. Rule: while an agent whose run must count is at work, no file of that worktree changes, not even a document.
 </pre></main></body></html>

@@ -6,8 +6,10 @@ Run: C:\\Python314\\python.exe -I tests/test_s13_audit.py"""
 import contextlib
 import io
 import json
+import re
 import shutil
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -54,6 +56,8 @@ def _handler(cmd, timeout=20):
     return {"type": "command", "command": cmd, "commandWindows": cmd, "timeout": timeout}
 
 
+# rules_gate=False: for cases that judge only project cells or the form of the output; the live probes of the real gate
+# (some 30 processes per audit) have their own cases. Never for a case that asserts the exit code: this home alone fails it
 def _claude_home(rules_gate=True, full=True, rules_block=True, pre_cmds=None):
     home = hv2.fresh("home")
     cmds = pre_cmds if pre_cmds is not None else ([_hook_cmd("rules_gate.py")] if rules_gate else [_noop_cmd()])
@@ -94,12 +98,9 @@ def _codex_home(trusted=True, rules_block=True):
 def _mk_project(root, name, current=True, tools="current", prepush="current", workflow="dispatch", ledger="plan", hooks_path=True):
     p = root / name
     p.mkdir(parents=True)
-    hv2.git(p, "init", "-q", "-b", "main")
-    hv2.git(p, "config", "user.name", "t")
-    hv2.git(p, "config", "user.email", "t@t")
-    _w(p / "README.md", "hello\n")
-    hv2.git(p, "add", "README.md")
-    assert hv2.git(p, "commit", "-q", "-m", "init").rc == 0
+    hv2.new_repo(p)  # init -b main, user t, README.md "hello", commit "init"
+    cfg = p / ".git" / "config"  # this fixture never set core.autocrlf, the template does
+    cfg.write_bytes(re.sub(rb"[ \t]*autocrlf = false\r?\n", b"", cfg.read_bytes()))
     t = p / ".harness-tools"
     t.mkdir()
     if tools != "none":
@@ -162,6 +163,12 @@ def _audit(root, home, *args, project=None, codex_records=None):
     return rc, out.getvalue(), err.getvalue()
 
 
+def _audits(*jobs):
+    """The same audits, each in its own process at the same time (the audit keeps its settings in module globals)."""
+    with ProcessPoolExecutor(len(jobs)) as ex:
+        return [f.result() for f in [ex.submit(_audit, *job) for job in jobs]]
+
+
 def _cells(root, home, name, **kw):
     rc, out, _ = _audit(root, home, "--json", project=name, **kw)
     rows = {r["project"]: r["cells"] for r in json.loads(out)}
@@ -195,7 +202,7 @@ def test_stale_tools_fail_with_reason_naming_file():
 
 
 def test_missing_tools_fail():
-    root, home = hv2.fresh("root"), _claude_home()
+    root, home = hv2.fresh("root"), _claude_home(rules_gate=False)
     _mk_project(root, "p", tools="none")
     _, c = _cells(root, home, "p")
     assert c["tools_current"]["status"] == "FAIL" and "missing" in c["tools_current"]["detail"], c["tools_current"]
@@ -211,7 +218,7 @@ def test_missing_prepush_fails_prepush_and_hooks_path():
 
 
 def test_stale_prepush_fails():
-    root, home = hv2.fresh("root"), _claude_home()
+    root, home = hv2.fresh("root"), _claude_home(rules_gate=False)
     _mk_project(root, "p", prepush="stale")
     _, c = _cells(root, home, "p")
     assert c["prepush_current"]["status"] == "FAIL" and "differs" in c["prepush_current"]["detail"], c["prepush_current"]
@@ -219,7 +226,7 @@ def test_stale_prepush_fails():
 
 
 def test_hooks_path_unset_and_wrong_target_fail():
-    root, home = hv2.fresh("root"), _claude_home()
+    root, home = hv2.fresh("root"), _claude_home(rules_gate=False)
     _mk_project(root, "unset", hooks_path=False)
     p = _mk_project(root, "wrong")
     hv2.git(p, "config", "core.hooksPath", ".githooks")
@@ -229,17 +236,34 @@ def test_hooks_path_unset_and_wrong_target_fail():
     assert c2["hooks_path"]["status"] == "FAIL" and ".githooks" in c2["hooks_path"]["detail"], c2["hooks_path"]
 
 
-def test_auto_trigger_workflows_fail_each_event():
-    root, home = hv2.fresh("root"), _claude_home()
-    cases = {"push": "name: x\non: push\njobs: {}\n",
-             "pull_request": "name: x\non:\n  pull_request:\n    branches: [main]\njobs: {}\n",
-             "schedule": "name: x\non:\n  schedule:\n    - cron: '0 0 * * *'\njobs: {}\n",
-             "push-mixed": "name: x\non: [workflow_dispatch, push]\njobs: {}\n"}
-    for i, (ev, text) in enumerate(cases.items()):
-        _mk_project(root, f"w{i}", workflow=text)
-        _, c = _cells(root, home, f"w{i}")
-        assert c["ci_local"]["status"] == "FAIL" and "ci.yml" in c["ci_local"]["detail"], (ev, c["ci_local"])
-        assert ev.split("-")[0] in c["ci_local"]["detail"], (ev, c["ci_local"])
+AUTO_TRIGGERS = {"push": "name: x\non: push\njobs: {}\n",
+                 "pull_request": "name: x\non:\n  pull_request:\n    branches: [main]\njobs: {}\n",
+                 "schedule": "name: x\non:\n  schedule:\n    - cron: '0 0 * * *'\njobs: {}\n",
+                 "push-mixed": "name: x\non: [workflow_dispatch, push]\njobs: {}\n"}
+
+
+def _auto_trigger(ev):
+    root, home = hv2.fresh("root"), _claude_home(rules_gate=False)
+    _mk_project(root, "w", workflow=AUTO_TRIGGERS[ev])
+    _, c = _cells(root, home, "w")
+    assert c["ci_local"]["status"] == "FAIL" and "ci.yml" in c["ci_local"]["detail"], (ev, c["ci_local"])
+    assert ev.split("-")[0] in c["ci_local"]["detail"], (ev, c["ci_local"])
+
+
+def test_auto_trigger_push_workflow_fails():
+    _auto_trigger("push")
+
+
+def test_auto_trigger_pull_request_workflow_fails():
+    _auto_trigger("pull_request")
+
+
+def test_auto_trigger_schedule_workflow_fails():
+    _auto_trigger("schedule")
+
+
+def test_auto_trigger_push_in_a_list_fails():
+    _auto_trigger("push-mixed")
 
 
 def test_no_workflows_is_na_not_fail():
@@ -251,7 +275,7 @@ def test_no_workflows_is_na_not_fail():
 
 
 def test_empty_ledger_with_plan_fails_and_synced_ledger_ok():
-    root, home = hv2.fresh("root"), _claude_home()
+    root, home = hv2.fresh("root"), _claude_home(rules_gate=False)
     _mk_project(root, "empty", ledger="empty")
     _mk_project(root, "whole")
     _, ce = _cells(root, home, "empty")
@@ -430,11 +454,10 @@ def _table_names(text):
 
 
 def test_json_parses_and_matches_table_rows_and_cells():
-    root, home = hv2.fresh("root"), _claude_home()
+    root, home = hv2.fresh("root"), _claude_home(rules_gate=False)
     _mk_project(root, "alpha")
     _mk_project(root, "beta", tools="stale")
-    _, table, _ = _audit(root, home)
-    _, js, _ = _audit(root, home, "--json")
+    (_, table, _), (_, js, _) = _audits((root, home), (root, home, "--json"))
     data = json.loads(js)
     names = [r["project"] for r in data]
     assert names == _table_names(table) == ["alpha", "beta", "claude-home", "codex-home"], (names, _table_names(table))
@@ -461,7 +484,7 @@ def test_project_limits_to_one_row_case_insensitive_and_unknown_is_rc2():
 
 
 def test_discovery_skips_virtual_marketing_company_and_non_harness_dirs():
-    root, home = hv2.fresh("root"), _claude_home()
+    root, home = hv2.fresh("root"), _claude_home(rules_gate=False)
     _mk_project(root, "alpha")
     _mk_project(root, "Virtual_marketing_company")
     (root / "plain_dir").mkdir()
@@ -476,4 +499,4 @@ def test_discovery_skips_virtual_marketing_company_and_non_harness_dirs():
 
 
 if __name__ == "__main__":
-    sys.exit(hv2.run_all(globals()))
+    sys.exit(hv2.run_all(globals(), workers=16))

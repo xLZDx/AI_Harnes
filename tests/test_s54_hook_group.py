@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
@@ -396,7 +397,7 @@ def test_c6_one_metrics_row_per_check_with_run_hook_fields_and_codes():
 @lru_cache(None)
 def builds():
     """(home, new out/claude+codex, old out/claude+codex), both built with the same fake home."""
-    root = hv2.fresh("hk-build")
+    root = hv2.fresh("b")
     new_src = hv2.copy_source("hk-new")
     old_src = hv2.fresh("hk-old") / "src"
     old_src.mkdir()
@@ -498,7 +499,8 @@ def install(src, claude_home, snap, root):
                "--source", str(src)], root, timeout=200)
 
 
-def test_c5_install_replaces_singles_keeps_foreign_is_idempotent_and_restores():
+def _c5_home():
+    """A home with the old build installed and foreign hooks beside it, plus what both C5 cases compare with."""
     userhome, new, old = builds()
     root = userhome.parent
     home = userhome / ".claude"
@@ -517,11 +519,15 @@ def test_c5_install_replaces_singles_keeps_foreign_is_idempotent_and_restores():
     original = json.dumps({"permissions": {"allow": ["Bash(ls)"]}, "hooks": merged}, indent=4).encode("utf-8")
     (home / "settings.json").write_bytes(original)
     (home / "CLAUDE.md").write_text("mine")  # restore.ps1 fails without one, also on f2ec681
+    return root, home, new, old, old_cfg, new_cfg, original, {PRE: [af, wrap], POST: [post]}
+
+
+def test_c5_install_replaces_singles_keeps_foreign_is_idempotent_and_restores():
+    root, home, new, old, old_cfg, new_cfg, original, extra = _c5_home()
     p = install(new / "claude", home, root / "snap1", root)
     assert p.rc == 0, p
     got = read_json(home / "settings.json")
     assert got["permissions"] == {"allow": ["Bash(ls)"]}
-    extra = {PRE: [af, wrap], POST: [post]}
     for event in set(new_cfg) | set(got["hooks"]):
         assert got["hooks"].get(event) == new_cfg.get(event, []) + extra.get(event, []), (event, got["hooks"].get(event))
     for e in [h for ev in (PRE, POST, FAIL) for g in new_cfg[ev] for h in g["hooks"]]:
@@ -534,7 +540,7 @@ def test_c5_install_replaces_singles_keeps_foreign_is_idempotent_and_restores():
                timeout=200)
         assert r.rc == 0, r
         assert (home / "settings.json").read_bytes() == (first if snap == "snap2" else original), snap
-    # rollback to the old build with the current installer: the groups are recognised and replaced
+    # rollback to the old build with the current installer, in the same home: the groups are recognised and replaced
     p3 = install(new / "claude", home, root / "snap3", root)
     p4 = install(old / "claude", home, root / "snap4", root)
     assert p3.rc == 0 and p4.rc == 0, (p3, p4)
@@ -593,6 +599,25 @@ def context_of(p):
     return (p.json().get("hookSpecificOutput") or {}).get("additionalContext", "")
 
 
+@lru_cache(None)
+def _case_repo_once():
+    repo = hv2.fresh("hk-template") / "repo"
+    (repo / "core").mkdir(parents=True)
+    for args in (["init", "-q", "-b", "feature"], ["config", "user.name", "t"], ["config", "user.email", "t@t"]):
+        assert hv2.git(repo, *args).rc == 0
+    hv2.commit(repo, "core/DECISION_LOG.md", "# log\n", "init")
+    return repo
+
+
+_CASE_REPO_LOCK = threading.Lock()
+
+
+def case_repo():
+    """The repository every real-check case starts from, built once; run_case copies it."""
+    with _CASE_REPO_LOCK:
+        return _case_repo_once()
+
+
 def run_case(name):
     userhome, new, _ = builds()
     event, tool, ti, must = CASES[name]
@@ -603,10 +628,7 @@ def run_case(name):
     for side in ("g", "s"):
         root = base / side
         repo = root / "repo"
-        (repo / "core").mkdir(parents=True)
-        for args in (["init", "-q", "-b", "feature"], ["config", "user.name", "t"], ["config", "user.email", "t@t"]):
-            assert hv2.git(repo, *args).rc == 0
-        hv2.commit(repo, "core/DECISION_LOG.md", "# log\n", "init")
+        shutil.copytree(case_repo(), repo)
         (repo / "a.py").write_text("a = 1\n")
         assert hv2.git(repo, "add", "a.py").rc == 0
         transcript(root / "t.jsonl", "Tell me what this project does.")
@@ -667,7 +689,7 @@ def run_case(name):
 def test_c7_real_checks_group_equals_separate_processes():
     builds()
     bad = []
-    with ThreadPoolExecutor(4) as ex:
+    with ThreadPoolExecutor(8) as ex:
         jobs = {n: ex.submit(run_case, n) for n in CASES}
         for n, j in jobs.items():
             try:
@@ -921,19 +943,21 @@ def runner_call(root, hooks, runner, script, client, stdin):
 def test_b154_a_helper_that_cannot_be_loaded_refuses_the_call():
     hows = ["missing", "syntax", "nul"] + (["unreadable"] if os.name == "nt" else [])
     bad = []
-    for script, module, command in GATES:
-        for how in hows:
-            root, hooks = hooks_copy(how)
-            release = damage(hooks / f"{module}.py", how)
-            try:
-                calls = [(r, c, e) for r in ("run_hook.py", "run_hook_group.py") for c in ("claude", "codex")
-                         for e in (PRE,)] + [("run_hook.py", c, "PermissionRequest") for c in ("claude", "codex")]
-                res = parallel([lambda x=x: runner_call(root, hooks, x[0], script, x[1], gate_payload(command, x[2])) for x in calls])
-            finally:
-                release()
-            for call, p in zip(calls, res):
-                if not (p.rc == 2 and script in p.err and module in p.err and p.out == ""):
-                    bad.append((script, how, call, p))
+
+    def one(script, module, command, how):
+        root, hooks = hooks_copy(how)
+        release = damage(hooks / f"{module}.py", how)
+        try:
+            calls = [(r, c, e) for r in ("run_hook.py", "run_hook_group.py") for c in ("claude", "codex")
+                     for e in (PRE,)] + [("run_hook.py", c, "PermissionRequest") for c in ("claude", "codex")]
+            res = parallel([lambda x=x: runner_call(root, hooks, x[0], script, x[1], gate_payload(command, x[2])) for x in calls])
+        finally:
+            release()
+        for call, p in zip(calls, res):
+            if not (p.rc == 2 and script in p.err and module in p.err and p.out == ""):
+                bad.append((script, how, call, p))
+
+    parallel([lambda g=g, how=how: one(*g, how) for g in GATES for how in hows], 4)
     assert not bad, bad[:4]
 
 
@@ -999,4 +1023,4 @@ def test_b154_an_ordinary_exception_of_a_check_keeps_exit_1():
 
 if __name__ == "__main__":
     pick = sys.argv[1] if len(sys.argv) > 1 else ""
-    sys.exit(hv2.run_all({n: f for n, f in list(globals().items()) if n.startswith("test_") and pick in n}))
+    sys.exit(hv2.run_all({n: f for n, f in list(globals().items()) if n.startswith("test_") and pick in n}, workers=16))

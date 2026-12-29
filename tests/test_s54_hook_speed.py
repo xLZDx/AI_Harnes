@@ -997,6 +997,6 @@ if __name__ == "__main__":
     g = {k: v for k, v in globals().items() if not only or any(o in k for o in only)}
     old_hooks()
     started = time.monotonic()
-    rc = h.run_all(g)
+    rc = h.run_all(g, workers=12)
     print(f"elapsed {time.monotonic() - started:.0f} s")
     sys.exit(rc)

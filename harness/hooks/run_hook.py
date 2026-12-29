@@ -17,14 +17,24 @@ from __future__ import annotations
 import io
 import json
 import os
-import runpy
 import sys
 import threading
 import time
 import traceback
+import types
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+try:  # from its source, never through an ordinary .pyc file, which can be older than the source
+    _cache = types.ModuleType("_hook_cache")
+    exec(compile((HERE / "_hook_cache.py").read_bytes(), str(HERE / "_hook_cache.py"), "exec"), _cache.__dict__)
+    _cache.install(HERE)
+    HookLoader = _cache.CachedLoader
+except Exception:  # without the cache every file is compiled again: slower, same result
+    HookLoader = SourceFileLoader
+    sys.pycache_prefix = str(HERE / "__pycache__" / f"none-{os.getpid()}")  # no such folder: no .pyc file is found
+    sys.dont_write_bytecode = True  # and none is written there
 BUDGET_S = 1.0  # hard limit for the runner's own bookkeeping after the hook result is already forwarded
 
 
@@ -74,6 +84,23 @@ def _refusing_event(raw: bytes) -> bool:
     except Exception:
         return False
     return event in ("PreToolUse", "PermissionRequest")
+
+
+def run_script(script: Path) -> None:
+    """Execute the hook as `python <script>` would: a fresh `__main__` module that holds its code."""
+    loader = HookLoader("__main__", str(script))
+    try:
+        code = loader.get_code("__main__")
+    except Exception:  # damaged bytecode must not matter; a real source error is raised again here
+        code = loader.source_to_code(loader.get_data(str(script)), str(script))
+    module = types.ModuleType("__main__")
+    module.__dict__.update(__file__=str(script), __cached__=None, __package__="")
+    runner = sys.modules["__main__"]
+    sys.modules["__main__"] = module
+    try:
+        exec(code, module.__dict__)
+    finally:
+        sys.modules["__main__"] = runner
 
 
 def classify(code: int, out: str, crashed: bool) -> str:
@@ -134,7 +161,7 @@ def main() -> int:
     code, crashed = 0, False
     t0 = time.monotonic()
     try:
-        runpy.run_path(str(script), run_name="__main__")
+        run_script(script)
     except SystemExit as e:
         if e.code is None:
             code = 0

@@ -71,6 +71,15 @@ from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+try:  # from its source, never through an ordinary .pyc file, which can be older than the source
+    _cache = types.ModuleType("_hook_cache")
+    exec(compile((HERE / "_hook_cache.py").read_bytes(), str(HERE / "_hook_cache.py"), "exec"), _cache.__dict__)
+    _cache.install(HERE)
+    HookLoader = _cache.CachedLoader
+except Exception:  # without the cache every file is compiled again: slower, same result
+    HookLoader = SourceFileLoader
+    sys.pycache_prefix = str(HERE / "__pycache__" / f"none-{os.getpid()}")  # no such folder: no .pyc file is found
+    sys.dont_write_bytecode = True  # and none is written there
 HERE_KEY = os.path.normcase(str(HERE)) + os.sep
 RUNNERS = ("run_hook.py", "run_hook_group.py")
 DEFAULT_BUDGET_S = 240.0
@@ -309,9 +318,9 @@ def _event_of(data: dict) -> str:
 
 
 def _load_code(path: Path) -> types.CodeType:
-    loader = SourceFileLoader("__main__", str(path))
+    loader = HookLoader("__main__", str(path))
     try:
-        return loader.get_code("__main__")  # through the bytecode cache
+        return loader.get_code("__main__")  # through the cache of _hook_cache.py
     except Exception:  # a damaged cache file must not matter; a real source error is raised again below
         return compile(loader.get_data(str(path)), str(path), "exec", dont_inherit=True)
 

@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 import time
+import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -135,12 +136,7 @@ class SB:
     def repo(self, name, parent=None) -> Path:
         p = (parent or self.repos) / name
         p.mkdir(parents=True)
-        assert h.git(p, "init", "-q", "-b", "main").rc == 0
-        h.git(p, "config", "user.name", "t")
-        h.git(p, "config", "user.email", "t@t")
-        h.git(p, "config", "core.autocrlf", "false")
-        h.commit(p, "README.md", "hello\n", "init")
-        return p
+        return h.new_repo(p)
 
 
 class Res:
@@ -176,12 +172,19 @@ def kind_of(r) -> str:
     return "other"
 
 
+_RAN_AS_PROCESS: set = set()  # (hook, side): the first call of each is always a real process, also under a name filter
+
+
 def run_hook(sb, side, hook, payload, extra_env=None, raw=None, cwd=None) -> Res:
     d = sb.old_dir() if side == "old" else NEW
     inp = raw if raw is not None else json.dumps(payload, ensure_ascii=False)
     flag = {"new": ["--harness-client=claude"], "newx": ["--harness-client=codex"]}.get(side, [])  # as build.py wires it
+    if h.INSIDE and side != "old" and (hook, side) in _RAN_AS_PROCESS:  # the original hooks, the yardstick, stay processes
+        r = h.inside(d / hook, flag, cwd or sb.root, sb.env(side, extra_env), inp)
+        return Res(side, types.SimpleNamespace(returncode=r.rc, stdout=r.out, stderr=r.err))
     cp = subprocess.run([h.PY, "-s", str(d / hook), *flag], input=inp, capture_output=True, text=True, encoding="utf-8",
                         errors="replace", env=sb.env(side, extra_env), cwd=str(cwd or sb.root), timeout=90)
+    _RAN_AS_PROCESS.add((hook, side))
     return Res(side, cp)
 
 
@@ -1235,5 +1238,18 @@ def test_codex_spawn_shim_exit_zero_stdout_passthrough_and_usage_error_and_bad_j
     assert cp.returncode == 0 and json.loads(cp.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny", cp.stdout
 
 
+# Cases that start a process for every hook call: stdin bytes, environment or parallel runs are what they test. In the
+# other cases only the first call of each (hook, side) is a process, later ones run inside this process
+# (hv2.inside_cases, run_hook; equality: tests/test_hk_test_speed.py).
+REAL_PROCESS = (
+    "test_shell_policy_gate_malformed_input_fails_closed_like_original",
+    "test_go_gate_kill_switch_still_disables",
+    "test_gpt_review_gate_stale_receipt_and_scope_and_kill_switch",
+    "test_keep_going_gate_parallel_sessions_all_decide_and_counter_file_stays_valid_json",
+    "test_citation_judge_without_judge_command_passes",
+    "test_agent_model_gate_codex_fails_closed_when_model_or_effort_cannot_be_established",
+)
+
 if __name__ == "__main__":
-    sys.exit(h.run_all(globals()))
+    pick = sys.argv[1] if len(sys.argv) > 1 else ""
+    sys.exit(h.run_all({n: f for n, f in h.inside_cases(globals(), REAL_PROCESS).items() if pick in n}, workers=16))

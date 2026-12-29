@@ -430,15 +430,16 @@ def _archive_stale(d: dict, now: float) -> None:
 FINGERPRINT_VERSION = 5  # path, mode and git blob id; must equal ledger.FINGERPRINT_VERSION
 
 
-def _load_project_route(top_root: Path):
-    """Load the project's own route.py and rules (including .harness/profile.json), else None."""
-    for cand in (top_root / ".harness-tools", Path(__file__).resolve().parents[2] / "tools"):
+def _load_project_route(top_root: Path, main_root: Path | None = None):
+    """Load the project's own route.py and rules (including .harness/profile.json), else None. A linked worktree has no
+    .harness-tools of its own: main_root is the main checkout, whose route.py the ledger uses too (B164)."""
+    for cand in (top_root / ".harness-tools", *([main_root / ".harness-tools"] if main_root else []), Path(__file__).resolve().parents[2] / "tools"):
         if (cand / "route.py").is_file():
             if str(cand) not in sys.path:
                 sys.path.insert(0, str(cand))
             try:
                 import route
-                return route, route.load_rules(top_root)
+                return route, route.load_rules(main_root or top_root)  # the root the ledger reads the rules from
             except Exception:
                 return None, None
     return None, None
@@ -486,7 +487,11 @@ def _product_diff_snapshot(cwd: str, deadline: float | None = None) -> tuple[str
                 else:
                     modes[rel] = "100755" if file_mode and fp.lstat().st_mode & 0o111 else "100644"
 
-        route, rules = _load_project_route(top_root)
+        main_root = None
+        if not (top_root / ".harness-tools" / "route.py").is_file():
+            common = Path(top_root, run(top_root, "rev-parse", "--git-common-dir").strip())
+            main_root = common.resolve().parent if common.name == ".git" else None
+        route, rules = _load_project_route(top_root, main_root)
         classify = getattr(route, "safe_non_code_path", None) if rules is not None else None
         after: dict[str, tuple[str, str]] = {}
         regular = []
@@ -649,7 +654,52 @@ def touch(data: dict) -> None:
         pass
 
 
+LAUNCH_TOOLS = ("Agent", "Task", "Monitor", "Workflow")
+
+
+def agent_progress(data: dict) -> tuple[int | None, list[str] | None]:
+    """(number of tool calls in the agent's own transcript, ids of its background tasks that still run). None = not
+    known: the caller must not take that for "no work left" or for "went on working".
+
+    The payload lists the tasks in flight of the whole session, whatever their status is called; an empty list is the
+    client's own answer that nothing runs, and then the transcript is not needed for the second value. A task is the agent's own when the result of a call that
+    starts background work names it, or a result says "... background with ID: <id>" (a command moved to the background
+    later). An id named in any other result has no certain owner."""
+    tasks = data.get("background_tasks")
+    if tasks is not None and not (isinstance(tasks, list) and all(
+            isinstance(t, dict) and isinstance(t.get("id"), str) and t["id"] for t in tasks)):
+        return None, None
+    running = {t["id"] for t in tasks or []} - {str(data.get("agent_id") or "")}
+    calls, starts, own, unclear = 0, set(), set(), False
+    try:
+        with open(str(data.get("agent_transcript_path") or ""), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"tool_use"' not in line and '"tool_result"' not in line:
+                    continue
+                content = (json.loads(line).get("message") or {}).get("content")
+                for block in content if isinstance(content, list) else []:
+                    if not isinstance(block, dict):
+                        continue
+                    if block.get("type") == "tool_use":
+                        calls += 1
+                        if block.get("name") in LAUNCH_TOOLS or (block.get("input") or {}).get("run_in_background"):
+                            starts.add(block.get("id"))
+                    elif block.get("type") == "tool_result":
+                        text = json.dumps(block.get("content"), ensure_ascii=False)
+                        for i in running:
+                            if not re.search(rf"\b{re.escape(i)}\b", text):
+                                continue
+                            if block.get("tool_use_id") in starts or re.search(rf"background with ID: {re.escape(i)}\b", text):
+                                own.add(i)
+                            else:
+                                unclear = True
+    except Exception:
+        return None, None if running else []
+    return calls, sorted(own) if own else None if unclear else []
+
+
 def announce_stop(data: dict, client: str, status: str = "completed", confirmed: bool | None = None) -> None:
+    began = time.time()  # this event is older than every event counted after this moment
     try:
         name = str(data.get("agent_type") or "agent").strip()[:60]
         res = {"secs": 0, "hit": False, "ran": False, "dup": False}
@@ -670,7 +720,23 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
                 snap_cwd = ""
         snapshot = _product_diff_snapshot(snap_cwd, hook_deadline - LOCK_RESERVE_S)
 
+        calls, waiting = agent_progress(data)
+        # the mark of this event: a repeat has the same closing message and the same tasks in flight
+        mark = hashlib.sha256(json.dumps([data.get("last_assistant_message"), data.get("background_tasks")], sort_keys=True,
+                                         default=str).encode("utf-8", "replace")).hexdigest()[:16]
+
         def finish(e: dict) -> bool:
+            e["events"] = [*e.get("events", []), mark][-200:]  # counted stops and waits, also across a wait
+            e["event_at"] = time.time()
+            if calls is not None:
+                e["tool_calls"] = calls
+            if waiting:  # the agent goes on when its own background work ends: this is not the end of the run (B163)
+                e["waiting_since"], e["activity"], e["status"] = time.time(), time.time(), "started"
+                for key in ("stop", "snapshot_ok", "head_at_stop", "product_diff_hash"):  # an earlier stop was no end
+                    e.pop(key, None)
+                res["waiting"] = True
+                return True
+            e.pop("waiting_since", None)
             e["stop"] = time.time()
             e["status"] = status
             if confirmed is not None:
@@ -686,6 +752,7 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
             e["snapshot_version"] = FINGERPRINT_VERSION
             e["snapshot_ok"] = bool(
                 e.get("head_at_start") and e.get("product_diff_hash_at_start") and head_sha and prod_hash
+                and waiting is not None  # unknown background work: the end is recorded, but it is no evidence
             )
             if ((e.get("product_diff_hash_at_start") and prod_hash
                     and e.get("product_diff_hash_at_start") != prod_hash)
@@ -780,7 +847,19 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
                 # otherwise take a later run's stop and the ledger would credit a run that never finished).
                 for e in d["agents"]:
                     if e.get("agent_id") == aid:
-                        if e.get("stop"):
+                        # An event that was counted before changes nothing, whatever happened since: a late repeat
+                        # must not end a run that waits or works again, nor bind old tests to newer code. A new event
+                        # moves a recorded end only with more tool calls than at that end (the agent went on). Two
+                        # ends with the same words and tasks count once: the earlier end stays.
+                        # An event whose hook began before the last counted one was recorded is out of order: it says
+                        # nothing about the state after that one.
+                        # Only within a minute, far above the time a hook may take: a clock that was set back must not
+                        # drop every later stop. An end recorded without evidence and without a known number of calls
+                        # (the transcript could not be read) gives way to a later event that has one.
+                        known = type(e.get("tool_calls")) is int
+                        went_on = calls is not None and (calls > e["tool_calls"] if known else e.get("snapshot_ok") is False)
+                        if (mark in e.get("events", []) or 0 <= e.get("event_at", 0) - began < 60
+                                or e.get("stop") and not (e.get("status") == "completed" and went_on)):
                             res["dup"] = True
                             return False
                         archived, valid = _history_find(e.get("agent_id") or "", e.get("tool_use_id") or "")
@@ -850,6 +929,9 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
                   + ("the agent id was never recorded" if res.get("unrecorded") else "no agent id"), client)
         elif not res["ran"]:  # B37b: the state lock was not taken, nothing was recorded
             _emit(f"[agent STOP] {name} | stop was not recorded: the state is busy", client)
+        elif res.get("waiting"):
+            _emit(f"[agent WAIT] {name} | waits for its own background work ({', '.join(waiting)[:80]}), not finished until it ends",
+                  client)
         elif res["dup"]:
             _emit(f"[agent STOP] {name} | duplicate stop ignored", client)
         elif res.get("too_old"):

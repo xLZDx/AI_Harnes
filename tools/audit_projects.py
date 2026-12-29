@@ -461,7 +461,14 @@ def chk_gates_live(cwd: Path, cfg_path: Path, client: str, is_project_dir: bool)
         try:
             if tmp.parent.resolve() != AUDIT_TMP.resolve():
                 raise RuntimeError("temporary audit directory escaped its configured parent")
-            shutil.rmtree(tmp)
+            for attempt in range(5):
+                try:
+                    shutil.rmtree(tmp)
+                    break
+                except PermissionError:  # a virus scanner can hold a new file for a moment
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.3)
         except (OSError, RuntimeError) as exc:
             cleanup_error = exc
         else:
