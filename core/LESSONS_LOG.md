@@ -1124,3 +1124,5 @@ HK-TEST-SPEED.3 | SHORTCOMING | The check against repeated events ran only while
 HK-TEST-SPEED.3 | SUCCESS | Four short review rounds on one small state change found four real event orders that the author's own trials had not. Why it worked: each request asked for a concrete event order that still fails, and each answer came with a trial of exactly that order. Rule: for code that decides about evidence, ask the reviewer for a concrete order of events, not for an opinion.
 
 HK-TEST-SPEED.1 | SUCCESS | The measurement came before the commit and overturned the idea of the task: the finished queue of one was changed to a number of places. Rule: when a task rests on an estimate, its first criterion is the measurement, and the code follows the numbers.
+
+HK-TEST-SPEED.1 | SHORTCOMING | A note of an ended run was accepted as proof that the run still holds its place. Layer: author; found by GPT-PM. Rule: a side file describes a lock and never proves it; ask the lock itself.

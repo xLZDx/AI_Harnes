@@ -660,8 +660,12 @@ def heavy_lock(run_id: str, project: Path, wait: int, slots: int):
     place of that run, because waiting for a second one could never end."""
     LOCAL_HEAVY_DIR.mkdir(parents=True, exist_ok=True)
     places, parent = range(1, slots + 1), os.environ.get(HEAVY_ENV)
-    if parent and any(heavy_owner(slot).get("run") == parent for slot in places):
-        return None
+    for slot in places if parent else ():
+        if heavy_owner(slot).get("run") == parent:
+            handle = heavy_take(slot)
+            if handle is None:
+                return None
+            handle.close()  # the note is old: that run has ended and left this process behind, so it waits like others
     started, next_message = time.monotonic(), 0.0
     while True:
         for slot in places:
@@ -697,7 +701,7 @@ def run_local(project: Path, line: str, gpu: bool, gpu_wait: int, timeout: int, 
     log_dir.mkdir(exist_ok=True)
     log_path = log_dir / f"{run_id}.log"
     asked = time.time()
-    queue = heavy_lock(run_id, project, heavy_wait, heavy) if heavy else None  # always before the GPU lock: no deadlock
+    queue = heavy_lock(run_id, project, heavy_wait, heavy) if heavy else None  # before the GPU lock, so two such runs cannot block each other
     waited = f" queued={time.time() - asked:.1f}s" if heavy else ""
     try:
         if gpu:

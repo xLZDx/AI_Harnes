@@ -1867,4 +1867,8 @@ Decision: the estimate that one run after another is faster in total is wrong fo
 A place is a file lock of the operating system, so a crashed owner frees it without a takeover; the takeover in steps is the open defect of the GPU lock (B121). Limits: the order of arrival is not kept; children of a killed runner go on without a place; the load of 2026-12-28, where two tests failed, was not rebuilt.
 
 Operator&#x27;s question on temporary files: the place decides the speed, not one common folder; see B168. The operator agreed to the deletion of test folders older than 3 days in `D:\tmp\harness_v2_tests`.
+
+HK-TEST-SPEED.1, answer to the review of d30c48e (GPT-PM request 5051b9e5, APPROVE with findings). The acceptance criterion &quot;never both hold the queue&quot; is superseded by &quot;a place never has two holders&quot; on the measurement above. Taken: a run started inside a heavy run shares its place only while that run really holds its lock; a note left by a dead run no longer lets work in. Written down as limits: parallel runs inside one heavy run share one place, a changed number of places needs the active runs to end first, and a GPU holder must not start a heavy or GPU run inside itself. Not taken: a place that becomes free just after the deadline may still be used, and old owner notes may appear in a message.
+
+The tester&#x27;s final numbers: the median copy is 5 % slower at 4, 23 % at 6 and 55 % at 8 copies; repeats of one file differ by 10 to 22 %, so the 5 % cost of a foreign stream is within the noise. One sample per point, one file for the curve.
 </pre></main></body></html>
