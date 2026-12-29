@@ -1466,9 +1466,10 @@ HEAD_LINE = re.compile(r"^[\s*#>_]*HEAD\s*:\s*`?([0-9a-f]{7,64})", re.I | re.M)
 #  * If it does not approve, which verdict does it state? REVISE, BLOCKED or PARTIAL_APPROVE on a line of its own; the
 #    findings around it ("BLOCKER: null dereference", "## Changes requested") are prose that agrees with it.
 INVISIBLE_RE = re.compile("[\u200b-\u200f\u2060\ufeff\\\\]")  # zero-width characters and the Markdown escape
-STAR_BULLET = re.compile(r"^(\s*)\*(?=\s)")
-DECORATION_RE = re.compile(r"[`*]|~~|(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])")
-STRUCTURE_RE = re.compile(r"^[^A-Za-z]+")  # quote, heading, list marker, numbering, symbols before the first letter
+# `~~` stays: a struck-through APPROVE is withdrawn, not stated. A `*` bullet loses its star, so "* NOT APPROVED yet"
+# refuses like a line that begins with the word, as before and as in the push hook's reader.
+DECORATION_RE = re.compile(r"[`*]|(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])")
+STRUCTURE_RE = re.compile(r"^[\W\d_]+")  # quote, heading, list marker, numbering, symbols before the first letter
 VERDICT_LABEL = re.compile(r"^(?:FINAL[_ ])?VERDICT\s*:", re.I)
 APPROVE_LINE = re.compile(r"^[\s#>]*(?:(?:FINAL[_ ])?VERDICT\s*:\s*)?APPROVED?[\s.]*$", re.I)
 OTHER_VERDICTS = {
@@ -1479,22 +1480,31 @@ OTHER_VERDICTS = {
 LABELLED_ONLY = {"BLOCKED": re.compile(r"BLOCKER|BLOCK", re.I)}  # a bare "Blocker" is a section title, not a verdict
 RECORDABLE = ("APPROVE", "PARTIAL_APPROVE", "REVISE", "BLOCKED")
 # next to an APPROVE each of these refuses the reply
-NEGATIVE_LINE = re.compile(r"^[\s#>]*(?:VERDICT\s*:\s*)?(?:REVISE|REQUEST[_ ]CHANGES|MODIFY|REJECT|RESEND\b|NOT APPROVED)", re.I)
+NEGATIVE_LINE = re.compile(r"^[\s#>]*(?:VERDICT\s*:\s*)?(?:REVISE|REQUEST[_ ]CHANGES|MODIFY|REJECT|RESEND\b|NOT\s+APPROVED"
+                           r"|CHANGES[_ ]REQUESTED(?!\s*:\s*(?:none|no|nil|n/a|nothing|0)\s*[.!]?\s*$))", re.I)
+# The reader as it was before the other verdicts existed (commit 94feff8), on the undecorated lines. A reply approves
+# only if this reader approves it too, so nothing it refused can open delivery now, whatever the newer rules say.
+OLD_APPROVE = re.compile(r"^[\s*#>_]*(?:VERDICT\s*:\s*)?APPROVE[D]?[\s*_.]*$", re.I)
+OLD_NEGATIVE = re.compile(r"^[\s*#>_]*(?:VERDICT\s*:\s*)?(?:REVISE|REQUEST[_ ]CHANGES|MODIFY|REJECT|RESEND\b|NOT APPROVED)", re.I)
+OLD_BLOCKED = re.compile(r"^[\s*#>_]*VERDICT\s*:\s*(?:RESEND|BLOCKED)[\s*_.]*$", re.I)
 BARE_NEGATIVE = re.compile(r"(?:REVISE|REJECT(?:ED)?|MODIFY|RESEND|BLOCKED|REQUEST[_ ]CHANGES|CHANGES[_ ]REQUESTED|NOT APPROVED)"
-                           r"\s*[.!]?\s*", re.I)
+                           r"[\s.!:]*", re.I)
 BLOCKER_WITH_CONTENT = re.compile(r"^[\s#>]*(?:BLOCKER|BLOCKED)\s*[:\-\u2013\u2014]\s*"
-                                  r"(?!(?:none|no|nil|n/a|0|-)\b|[-\u2013\u2014]?\s*$)\S", re.I)
-SHOUTED_REFUSAL = re.compile(r"^[\s#>]*(?:BLOCKED\b|PARTIAL(?:LY)?[_ ]APPROV)")  # upper case only: "Blocked items: none" is prose
+                                  r"(?![(\[]?\s*(?:none|no|nil|n/a|nothing|\u043d\u0435\u0442|0)\s*[)\]]?\s*[.!]?\s*$|[-\u2013\u2014]?\s*$)\S", re.I)
+# upper case only, and only with what makes it a statement: "Blocked items: none" and "BLOCKED is recorded as ..." are prose
+SHOUTED_REFUSAL = re.compile(r"^[\s#>]*(?:BLOCKED(?:\s+because\b|\s*[(.])|PARTIAL(?:LY)?[_ ]APPROV[A-Z]*\s*[:\-\u2013\u2014(])")
 QUALIFIED_APPROVE = re.compile(r"^[\s#>]*(?:(?:FINAL[_ ])?VERDICT\s*:\s*)?APPROVED?[_ ]WITH\b", re.I)
 
 
 def reply_verdicts(text: str) -> tuple[set[str], bool]:
-    """(verdicts stated, refused). APPROVE is in the set only next to no other verdict to open delivery; `refused` is
+    """(verdicts stated, refused). Delivery opens on exactly {"APPROVE"} with refused False; `refused` is
     True when an approving reply also has a line that reads as a refusal, or a VERDICT line names no known word."""
     approve, others, unknown_label, negative = False, set(), False, False
+    old = [INVISIBLE_RE.sub("", l).replace("\xa0", " ") for l in text.splitlines()]
+    if not any(OLD_APPROVE.match(l) for l in old) or any(OLD_NEGATIVE.match(l) or OLD_BLOCKED.match(l) for l in old):
+        negative = True  # only matters when the newer reading finds an approval
     for raw in text.splitlines():
-        clean = STAR_BULLET.sub(r"\1-", INVISIBLE_RE.sub("", raw).replace("\xa0", " "))  # a `*` bullet stays a bullet
-        plain = DECORATION_RE.sub("", clean)
+        plain = DECORATION_RE.sub("", INVISIBLE_RE.sub("", raw).replace("\xa0", " "))
         bare = STRUCTURE_RE.sub("", plain).strip()
         label = VERDICT_LABEL.match(bare)
         word = (bare[label.end():] if label else bare).strip().rstrip(".!").rstrip()

@@ -259,7 +259,7 @@ def install(home: Path, snap: Path, source: Path) -> int:
     for name in moved:
         print(f"moved into the snapshot (dropped from the harness): {name}")
     for name in linked:
-        print(f"dropped from the harness but left in place (it is a link): {name}")
+        print(f"dropped from the harness but left in place (it is a link or holds one): {name}")
     old_hooks = (old_cfg.get("hooks") or {})
     dropped = [f"{ev}: {h.get('command') or h.get('commandWindows')}" for ev, gs in old_hooks.items() for g in gs
                for h in g.get("hooks", []) if _scripts(h) & replaced_scripts(new_cfg)]
