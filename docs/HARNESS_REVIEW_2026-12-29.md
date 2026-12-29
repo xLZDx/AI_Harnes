@@ -34,6 +34,24 @@ Not measured: the cost in money (a token read from the cache costs a fraction of
 numbers are not one sum); tokens of Codex and Antigravity; hook times after the Citrix driver was switched off; reviewer quality
 on the seeded-defect set in `bench/` (NOT_RUN: paid model runs need the operator's consent).
 
+## Installed state of each client, compared with a fresh build
+
+| Client | Rules file | Hooks | Agents and skills |
+|---|---|---|---|
+| Claude Code | all sections, 15 lines differ | 44 of 47 equal; `rules_gate.py` is 12 commits behind | 45 agents for 21 in the source (16 are listed as dropped), 79 skills for 55 (7 dropped), a `.trash` folder |
+| Codex | 21,438 bytes for 25,005; no "Test stand" section; 75 lines differ | 31 of 46 equal, 12 older (`rules_gate.py` 18 commits behind, some from November), 3 missing | the same 24 extra agents; files of the old completion watchdog |
+| Antigravity | 20,739 bytes for 23,839; the sections "Operator development rules" and "Test stand" are missing | all five adapter files are older than the source | of 9 projects with `.agents` only Harness_v2 has rules and hooks, and they are old |
+| Cline | 20,187 bytes for 23,754; no "Test stand" section | none (not supported) | 55 skills |
+
+The commands `next` and `verify` of Claude and Codex equal the source of 2026-11-10; `ship` and the skill `gpt-pm-gate`
+of Claude equal none of the last 60 source versions. Settings of Claude Code: the context is compacted only at
+1,000,000 tokens; the permission mode is bypassPermissions; a hook of another project (`af_cli.py`) runs with plain
+`python`, which starts in 1.1 s here (B170), at every shell command.
+
+Projects below D:\Repo: 32 repositories, 19 with a ledger. The push gate is installed in 24; 7 repositories with a
+remote have none. 7 project rule files say that a merge or push waits for the operator, 6 tell the agent to run whole
+test suites, 2 name the abolished GO token; these were found by a search for key phrases, not by reading every file.
+
 ## Facts that follow from the numbers
 
 1. A test or a review counts only when a Claude Code or Codex agent with the right role ran. Antigravity and Cline
@@ -70,6 +88,10 @@ single cases in test_s33_outgoing_ref and test_s49_stale_verify.
 ## Proposals, in the suggested order
 
 No existing safeguard is removed before a comparison shows that its replacement is at least as good.
+
+0. Bring the installed state in line with the source: reinstall for all four clients with backup and comparison,
+   remove what the manifest lists as dropped, add a drift check that runs at every sprint close, remove the
+   contradicting sentences from the project rule files, install the push gate where it is missing.
 
 1. Less constant context: reminders once per session and again after a compaction; the rules file split into a short
    core and sections on demand; the skill list pruned by measured use.
