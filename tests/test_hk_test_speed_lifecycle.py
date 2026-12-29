@@ -415,12 +415,16 @@ def test_verify_refuses_a_waiting_run_and_names_it():
     ok(verify())
 
 
-def test_snapshot_digest_equals_ledger_digest_in_a_linked_worktree():
+def _parity(profile=None, product=("src/a.py",)):
     main = h.mk_repo("parity")
     shutil.copytree(h.TOOLS, main / ".harness-tools", ignore=shutil.ignore_patterns("__pycache__", "githooks"))
     (main / ".harness-tools" / "harness").mkdir()
     shutil.copy(h.SRC / "harness" / "routing.json", main / ".harness-tools" / "harness")
     (main / ".git" / "info" / "exclude").write_text(".harness-tools/\n", encoding="utf-8")
+    if profile is not None:  # only in the main checkout, as an untracked file: the linked worktree has none
+        (main / ".git" / "info" / "exclude").write_text(".harness-tools/\n.harness/\n", encoding="utf-8")
+        (main / ".harness").mkdir(exist_ok=True)
+        (main / ".harness" / "profile.json").write_text(json.dumps(profile), encoding="utf-8")
     wt = h.fresh("parity-wt") / "wt"
     ok(h.git(main, "worktree", "add", "-q", "-b", "side", str(wt)))
     base = ok(h.git(wt, "rev-parse", "HEAD")).out.strip()
@@ -439,10 +443,44 @@ def test_snapshot_digest_equals_ledger_digest_in_a_linked_worktree():
     led = ok(h.run([h.PY, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import ledger; "
                     "print(ledger._commit_product_diff_hash(sys.argv[2], sys.argv[3]))",
                     str(main / ".harness-tools"), base, head], wt)).out.strip()
-    oid = ok(h.git(wt, "rev-parse", "HEAD:src/a.py")).out.strip()
-    only_product = hashlib.sha256(b"src/a.py\x00100644:" + oid.encode() + b"\x00").hexdigest()
+    want = b"".join(rel.encode() + b"\x00100644:" + ok(h.git(wt, "rev-parse", "HEAD:" + rel)).out.strip().encode() + b"\x00"
+                    for rel in sorted(product))
+    only_product = hashlib.sha256(want).hexdigest()
     assert led == only_product, (led, only_product)
     assert snap == [base, led], (snap, base, led)
+
+
+def test_snapshot_digest_equals_ledger_digest_in_a_linked_worktree():
+    _parity()
+
+
+def test_digests_are_equal_when_only_the_main_checkout_has_a_profile():
+    _parity({"doc_exclude_patterns": ["^docs/x\\.md$"]}, ("docs/x.md", "src/a.py"))
+
+
+def _set_event_time(r, shift):
+    f = r.state / "agents" / "active.json"
+    d = json.loads(f.read_text(encoding="utf-8"))
+    assert len(d["agents"]) == 1 and d["agents"][0]["event_at"] > 0, d
+    d["agents"][0]["event_at"] += shift
+    f.write_text(json.dumps(d), encoding="utf-8")
+
+
+def test_a_clock_set_back_by_an_hour_does_not_drop_the_real_end():
+    r = Run("clock").started()
+    r.background("bg1")
+    assert_waits(r.stop("waiting", ["bg1"]))
+    _set_event_time(r, 3600)
+    assert_ended(r.stop("done", []))
+
+
+def test_an_end_without_evidence_gives_way_to_a_later_readable_end():
+    r = Run("recover").started()
+    good, r.transcript = r.transcript, r.state / "missing.jsonl"
+    assert_ended(r.stop("done", ["bg1"]), evidence=False)
+    r.transcript = good
+    r.work()
+    assert_ended(r.stop("done again", []))
 
 
 if __name__ == "__main__":

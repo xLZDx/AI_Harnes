@@ -1138,4 +1138,6 @@ HK-TEST-SPEED.2 | SUCCESS | Medians of process starts looked normal while the to
 HK-TEST-SPEED.2 | FAILURE | A parallel test runner could print &quot;0 failing&quot; for a case whose process never started, because the failure was recorded only after a successful start. It was older than the sprint and was found by GPT-PM while the file was being changed. Rule: a runner counts results against the list of cases it was given; whatever has no result is a failure.
 
 HK-TEST-SPEED.2 | FAILURE | To save time, two audit cases got a home whose gate always fails, although they also asserted the exit code 1; that assertion could no longer fail. Layer: author; found by the silent-failure-hunter. Rule: before a fixture is made cheaper, read every assertion of the case and ask which of them the new fixture satisfies by itself.
+
+HK-TEST-SPEED.3 | SHORTCOMING | A test file held the fixed path of a scratch worktree; after the worktree was removed all its 12 cases failed for that reason only, unnoticed, because nobody ran the file. Layer: author of the file and every later run list. Rule: a test finds the code relative to its own file; a fixed scratch path in tests/ is a defect.
 </pre></main></body></html>

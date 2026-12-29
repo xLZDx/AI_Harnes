@@ -10,7 +10,7 @@ import time
 import traceback
 from pathlib import Path
 
-HOOKS = Path(r"D:\tmp\scratch_worktrees\hv2-s28\harness\hooks")
+HOOKS = Path(__file__).resolve().parent.parent / "harness" / "hooks"
 CTX = HOOKS / "agents_context.py"
 H, M = 3600, 60
 

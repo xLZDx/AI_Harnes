@@ -340,4 +340,4 @@ def test_c6b_retried_pre_finds_its_own_entry_and_never_claims_another_run():
 
 
 if __name__ == "__main__":
-    sys.exit(h.run_all(globals()))
+    sys.exit(h.run_all(globals(), workers=16))
