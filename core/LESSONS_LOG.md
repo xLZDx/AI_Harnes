@@ -1178,3 +1178,5 @@ HK-GIT-LOAD | FAILURE | Fourteen agent runs were bound to the wrong commit, beca
 HK-TEST-SPEED | SUCCESS | The last open question, whether the program works without its protection driver, was answered by measuring while it was in use. Rule: close a machine setting only after a measurement with the affected program running.
 
 Harness review | SHORTCOMING | Token use of 16.6 billion cached tokens in a week was visible only after a one-off script read the client logs; the ledger field for tokens is empty for all 126 tasks and the metrics report says that tokens are not logged. Layer: harness design. Rule: a cost that is not recorded is not managed; record tokens per task automatically before optimising anything else.
+
+Harness review | SHORTCOMING | The first version of the review presented three interpretations as findings (reviewers overlap, checks without refusals are not needed, per-commit reviews cost too much) and left out whether evidence can be forged. Layer: author; found by GPT-PM. Rule: in a review, write measured facts, hypotheses and proposals in separate sections, and ask of every safeguard first what happens when the checked party attacks it.

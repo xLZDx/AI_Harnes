@@ -11,7 +11,7 @@ this day. Token numbers cover Claude Code only.
 | Model calls, 7 days, all projects | 77,593, of them 45,491 by subagents |
 | Tokens, 7 days | 16.6 billion read from cache, 606 million written, 88 million generated |
 | Average context of one call | 222 thousand tokens |
-| Tasks with tokens recorded in the ledger | 0 of 126 |
+| Tasks with tokens recorded in the ledger | 0 of 126 (the client logs hold them; the harness does not read them) |
 | Context of every session | skill list 46 k characters (79 skills), rules 24 k, agent list 16 k |
 | Reminders added at each prompt | 1007 characters on average, 193 times in one session |
 | Hook runs, 7 days | 108,988; 10 checks per shell command, 11 at each end of a turn |
@@ -30,32 +30,63 @@ this day. Token numbers cover Claude Code only.
 Clients: Claude Code 42 hook registrations, Codex 34, Antigravity one command gate and unconfirmed subagent records,
 Cline rules and skills only.
 
-Not measured: tokens of Codex and Antigravity; hook times after the Citrix driver was switched off; reviewer quality
+Not measured: the cost in money (a token read from the cache costs a fraction of a new one, so the three token
+numbers are not one sum); tokens of Codex and Antigravity; hook times after the Citrix driver was switched off; reviewer quality
 on the seeded-defect set in `bench/` (NOT_RUN: paid model runs need the operator's consent).
 
-## Findings
+## Facts that follow from the numbers
 
-1. Evidence is tied to the client: a test or review counts only when a Claude Code or Codex agent with the right role
-   ran. Other agents cannot produce evidence, and an agent spends minutes to run tests that a script runs in seconds.
-2. GPT-PM is useful on code (it found both real defects of sprint HK-GIT-LOAD) but it never sees the repository, it is
-   asked for every commit including documents, and its prose answer is parsed by patterns that broke on a table row.
-3. Four internal reviewers overlap: in HK-GIT-LOAD three of four reported the same minor point and none found a major
-   one. Their quality is not measured; `bench/` holds no stored result.
-4. Token use is not recorded anywhere. Constant context and repeated reminders are paid at every call.
-5. Many checks run at every command although they matter only for a commit or a push.
-6. Documents grow with every commit (decision log 541 KB, lessons 260 KB, backlog 95 open rows of 189).
+1. A test or a review counts only when a Claude Code or Codex agent with the right role ran. Antigravity and Cline
+   cannot produce such evidence. In HK-GIT-LOAD 14 agent runs were bound to the wrong commit, because the session
+   stood in another checkout.
+2. The harness does not record token use; the size of the context (222 thousand tokens per call on average) is paid,
+   in cache reads, at every call, and the reminders and lists above are part of it at every call.
+3. GPT-PM answers are parsed from prose, and the pattern broke on a table row. In all its replies of this session it
+   reported that it could not read the files of the repository, so it judged the attached diff and the author's words.
+4. 10 checks run at every shell command and 11 at every end of a turn; several of them concern only a commit or a push.
+5. About 23 test cases of the harness fail permanently and are sorted out again by an agent in every sprint.
+6. ledger.py exists in 8 versions in 19 projects; the rules file is 246 bytes below the limit of Antigravity.
+
+## Hypotheses, not proven
+
+1. The four internal reviewers overlap. For it: in HK-GIT-LOAD three of four reported the same minor point and none a
+   major one; 94 of 117 recorded reviews name 0 findings. Against it: zero findings can mean correct code. Only the
+   seeded-defect set in `bench/` can decide, and it has no stored result.
+2. Checks that never refuse are not needed. `go_gate` refused 0 of 7883 times, but the rule it guarded was relaxed by
+   the operator, and zero refusals can also mean that the rule is kept. To decide: the time each check costs and
+   whether it can be passed by.
+3. Per-commit reviews by GPT-PM cost more than they find. 72 of 173 verdicts were REVISE, which speaks for the
+   reviews; what the 72 were about (code defect, wording, missing evidence) is not classified.
+
+## Not examined, and the most important gap
+
+Whether an agent that implements a change can forge its evidence. Read in the code, not tried: the delivery approval
+is checked again at the push against the PM Bridge message log, which is good; but the ledger, the agent registry and
+that message log are plain files the agent can write, several gates have an off switch in the environment, and in
+`rules_gate.py` and `go_gate.py` no rule was found that protects these files or the hook settings. There is no set of
+adversarial tests (forged evidence, stale approval, wrong worktree, dirty tree, delivery without approval) apart from
+single cases in test_s33_outgoing_ref and test_s49_stale_verify.
 
 ## Proposals, in the suggested order
 
-1. Reminders once per session, split the rules file into a short core and sections on demand, prune the skill list.
-2. Record tokens per task and role from the client logs and show them in the report.
-3. A runner command that executes named test files and writes command, exit code, commit and hashes to the ledger as
-   the test evidence, with a list of expected failures; the agent writes tests, the script runs them.
-4. GPT-PM once per sprint and for risky tasks; documents-only commits pass by rule 8; the reviewer is called through
-   an API with a JSON answer and receives the real commit; two internal reviewers by default, more by trigger; the
-   seeded-defect set is run monthly and its result stored.
-5. One event format and one decision program with a thin adapter per client; the checks for commit and push move to
-   git hooks; hooks keep their own event log instead of reading a transcript; models are mapped to tiers in a config.
-6. One installed version for all projects, with a command that shows drift.
+No existing safeguard is removed before a comparison shows that its replacement is at least as good.
 
-Proposals 3 to 6 change the operator's rules and wait for the operator's decision (backlog B182).
+1. Less constant context: reminders once per session and again after a compaction; the rules file split into a short
+   core and sections on demand; the skill list pruned by measured use.
+2. Tokens and their cost recorded per task and role from the client logs, shown in the report.
+3. Adversarial tests for the evidence chain, and protection of the ledger, the registry, the message log and the hook
+   settings against writes by the working agent.
+4. A runner command that executes named test files and writes command, exit code, the exact tree and hashes to the
+   ledger. The run must stay independent of the implementer: started for the tester role or by the gate, never taken
+   from the implementer's own report. A list of expected failures that only a reviewed commit can change.
+5. Measure before changing the reviews: classify the 72 REVISE verdicts; run the seeded-defect set for each reviewer
+   role and store the result. Independent of that: the external reviewer is called through an API with a JSON answer
+   and receives the real commit. Only then decide how often it is asked and how many internal roles run. Candidates:
+   per-commit review only for code, never an automatic pass for documents that hold rules, approval policy or
+   acceptance criteria.
+6. One event format and one decision program with a thin adapter per client; hooks keep their own event log instead
+   of reading a transcript; models are mapped to tiers in a config. Git hooks can be passed by, so the delivery gate
+   that checks the exact head stays where it is and is enforced independently.
+7. One installed version for all projects, with a command that shows drift.
+
+Proposals 3 to 7 change the operator's rules and wait for the operator's decision (backlog B182).
