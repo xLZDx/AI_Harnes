@@ -1138,3 +1138,7 @@ HK-TEST-SPEED.2 | FAILURE | A parallel test runner could print "0 failing" for a
 HK-TEST-SPEED.2 | FAILURE | To save time, two audit cases got a home whose gate always fails, although they also asserted the exit code 1; that assertion could no longer fail. Layer: author; found by the silent-failure-hunter. Rule: before a fixture is made cheaper, read every assertion of the case and ask which of them the new fixture satisfies by itself.
 
 HK-TEST-SPEED.3 | SHORTCOMING | A test file held the fixed path of a scratch worktree; after the worktree was removed all its 12 cases failed for that reason only, unnoticed, because nobody ran the file. Layer: author of the file and every later run list. Rule: a test finds the code relative to its own file; a fixed scratch path in tests/ is a defect.
+
+HK-TEST-SPEED | SUCCESS | The files that took 3 to 4 minutes take 25 to 42 s, mostly because their cases run at the same time; the first idea, fewer processes, gave only 14 to 47 %. Rule: before optimising the work of a slow test file, look at the idle processor; running the cases side by side is the larger and simpler gain.
+
+HK-TEST-SPEED | SHORTCOMING | The coordinator edited documents while two reviewers ran, and the installed registry marked their runs as "product changed", so they had to run again. Layer: coordinator. Rule: while an agent whose run must count is at work, no file of that worktree changes, not even a document.
