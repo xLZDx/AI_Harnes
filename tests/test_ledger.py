@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 _s = importlib.util.spec_from_file_location("hv2", Path(__file__).resolve().parent / "hv2.py")
@@ -20,6 +21,14 @@ def _popen(r, *args):
 
 
 def _implemented(name, risk="local"):
+    r = h.shared_state(f"implemented-{risk}", lambda n: _make_implemented(n, risk))(name)
+    d = h.load_ledger(r)
+    d["project"] = r.name  # the only place where the state names its own folder
+    (r / ".harness" / "ledger.json").write_text(json.dumps(d), encoding="utf-8")
+    return r
+
+
+def _make_implemented(name, risk):
     r = h.mk_repo(name)
     h.setup_tasks(r, 2, risk)
     h.commit(r, "a.py", "x=1\n", "x", "Task: S1-T1")
@@ -409,14 +418,18 @@ def test_check_approval_stdin_ancestor_descendant_and_docs_only():
     assert res.rc == 0, res.all
     c3_doc = h.commit(r, "NOTES.md", "n\n", "docs only")
     c4_code = h.commit(r, "b.py", "b = 1\n", "code")
-    assert _pushcheck(r, c2).rc == 0, "the approved sha itself"
-    assert _pushcheck(r, c1).rc == 0, "ancestor of the approved sha"
-    assert _pushcheck(r, c3_doc).rc == 0, "docs-only descendant"
-    blocked = _pushcheck(r, c4_code)
+    with ThreadPoolExecutor(7) as ex:  # independent questions about one unchanged repository
+        asked = [ex.submit(_pushcheck, r, *shas) for shas in ((c2,), (c1,), (c3_doc,), (c4_code,), (c2, c4_code), (c1, c2, c3_doc))]
+        no_stdin = ex.submit(h.ledger, r, "check-approval")
+        approved, ancestor, docs, blocked, mixed, good = [a.result() for a in asked]
+        no_stdin = no_stdin.result()
+    assert approved.rc == 0, "the approved sha itself"
+    assert ancestor.rc == 0, "ancestor of the approved sha"
+    assert docs.rc == 0, "docs-only descendant"
     assert blocked.rc != 0 and "push blocked" in blocked.err and _uncovered(blocked), blocked.all
-    assert _uncovered(_pushcheck(r, c2, c4_code)), "one bad ref among good ones must block"
-    assert _pushcheck(r, c1, c2, c3_doc).rc == 0
-    assert _uncovered(h.ledger(r, "check-approval")), "no stdin checks HEAD (c4_code is not covered)"
+    assert _uncovered(mixed), "one bad ref among good ones must block"
+    assert good.rc == 0
+    assert _uncovered(no_stdin), "no stdin checks HEAD (c4_code is not covered)"
 
 
 def test_check_approval_agent_rule_files_and_mixed_diffs_are_not_docs():
@@ -496,5 +509,25 @@ def test_skip_approval_env_exits_zero_and_records_event():
     assert h.ledger(r, "check-approval", env={"HARNESS_SKIP_APPROVAL": "0"}).rc != 0
 
 
+# Cases that start a process for every ledger command: the process is what they test (stdin, environment, location, lock,
+# parallel writers), or they are the file's real-process case of a command. In all other cases ledger() runs inside this
+# process (hv2.inside_cases; equality: tests/test_hk_test_speed.py).
+REAL_PROCESS = (
+    "test_task_ids_sequential_and_duplicates_refused",  # sprint-add, task-add
+    "test_start_second_task_refused_with_harness_one_task_env",  # start, environment of the process
+    "test_commit_hook_task_line_moves_to_implemented_and_records_sha",  # commit-hook
+    "test_verify_pass_plus_review_accepted_is_done_either_order",  # verify, review
+    "test_status_prints_done_n_of_m",  # status
+    "test_harness_ledger_env_redirects_storage",
+    "test_ledger_default_location_is_shared_by_linked_worktree",
+    "test_concurrent_writers_do_not_lose_updates_and_lock_is_released",
+    "test_writer_waits_for_held_lock_file",
+    "test_approve_binds_head_and_goes_stale_after_new_commit",  # approve, check-approval
+    "test_check_approval_stdin_ancestor_descendant_and_docs_only",
+    "test_check_approval_branch_delete_only_push_is_not_blocked",
+    "test_skip_approval_env_exits_zero_and_records_event",
+)
+
 if __name__ == "__main__":
-    sys.exit(h.run_all(globals()))
+    pick = sys.argv[1] if len(sys.argv) > 1 else ""
+    sys.exit(h.run_all({n: f for n, f in h.inside_cases(globals(), REAL_PROCESS).items() if pick in n}, workers=16))

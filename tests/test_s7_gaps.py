@@ -327,6 +327,9 @@ class Sandbox:
         argv = [PY, "-s", "-X", "utf8"]
         argv += [str(HOOKS / script)] if direct else [str(HOOKS / "run_hook.py"), script]
         argv += [f"--harness-client={client}"]
+        if direct and hv2.INSIDE:
+            r = hv2.inside(HOOKS / script, argv[-1:], cwd or self.root, self.env(extra_env), json.dumps(payload))
+            return r.rc, r.out.strip(), r.err
         cp = subprocess.run(argv, input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", errors="replace",
                             env=self.env(extra_env), cwd=str(cwd or self.root), timeout=90)
         return cp.returncode, cp.stdout.strip(), cp.stderr
@@ -908,5 +911,15 @@ def test_replay_overlap_secret_echo_into_file_without_plan_is_observed():
     assert not rp.crashes
 
 
+# Cases that start a process for every hook and ledger call: the file's real-process case of each hook used here. In the
+# other cases they run inside this process (hv2.inside_cases; equality: tests/test_hk_test_speed.py).
+REAL_PROCESS = (
+    "test_plan_first_single_task_create_is_not_a_plan",  # plan_first_gate
+    "test_secret_guard_terraform_output_without_a_name_is_denied",  # secret_guard
+    "test_session_close_pr_owed_message_points_to_report_py_not_project_plan_render",  # session_close_gate
+    "test_replay_good_turn_passes_all_four_hooks",  # all four gates, ask_last_gate
+)
+
 if __name__ == "__main__":
-    sys.exit(hv2.run_all(globals()))
+    pick = sys.argv[1] if len(sys.argv) > 1 else ""
+    sys.exit(hv2.run_all({n: f for n, f in hv2.inside_cases(globals(), REAL_PROCESS).items() if pick in n}, workers=16))

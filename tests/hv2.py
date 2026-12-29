@@ -1,20 +1,38 @@
 """Shared helpers for the harness v2 functional tests (plain Python, no pytest)."""
 from __future__ import annotations
 
+import contextlib
+import faulthandler
+import functools
+import hashlib
+import importlib.util
+import io
 import json
+import locale
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
+import threading
+import time
 import traceback
+import types
 import uuid
+import warnings
+import weakref
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 PY = sys.executable
 SRC = Path(__file__).resolve().parent.parent
 TOOLS = SRC / "tools"
-TMP = Path(r"D:\tmp\harness_v2_tests")
+TMP_ROOT = Path(r"D:\tmp\harness_v2_tests")
+# One folder per run, with a short name (installer paths come close to the 260 characters of Windows). In one common folder with 100,000 entries every install took 5 s longer, because
+# the installer lists each folder above its target. The parallel mode hands the folder on to its case processes.
+TMP = Path(os.environ.get("HV2_TMP") or TMP_ROOT / uuid.uuid4().hex[:4])
 
 
 class R:
@@ -28,6 +46,11 @@ class R:
 
 # Tests must never write into the operator's real metrics/state folders (S8-T1: test rows had polluted ~/.harness-hooks/metrics).
 SINK = TMP / "sink"
+# Packages of the user profile can run code at every start of Python (pip_system_certs: 1.1 s per process, 2026-12-29).
+os.environ["PYTHONNOUSERSITE"] = "1"
+# Temporary files of the tests and their children: in the run's folder, where a first read is not held up by the virus scan.
+(TMP / "t").mkdir(parents=True, exist_ok=True)
+os.environ["TEMP"] = os.environ["TMP"] = tempfile.tempdir = str(TMP / "t")
 os.environ["HARNESS_METRICS_DIR"] = str(SINK / "metrics")  # in-process hook calls
 os.environ.setdefault("HARNESS_HOOK_STATE", str(SINK / "state"))
 
@@ -58,15 +81,39 @@ def fresh(name):
     return p
 
 
-def mk_repo(name, with_commit=True):
-    p = fresh(name)
-    assert git(p, "init", "-q", "-b", "main").rc == 0
-    git(p, "config", "user.name", "t")
-    git(p, "config", "user.email", "t@t")
-    git(p, "config", "core.autocrlf", "false")
-    if with_commit:
-        commit(p, "README.md", "hello\n", "init")
+_TEMPLATES: dict = {}
+_TEMPLATE_LOCK = threading.Lock()
+
+
+def new_repo(p, with_commit=True, env=None):
+    """Make `p` the same repository that `git init -b main`, three `git config` calls and one first commit give, by
+    copying a template built once per run (per `env`, which fixes commit dates and so the commit id). Copies share
+    nothing; their first commit has the same id."""
+    key = (with_commit, tuple(sorted((env or {}).items())))
+    with _TEMPLATE_LOCK:
+        shared = TMP / ("tpl" + hashlib.sha256(repr(key).encode()).hexdigest()[:8])  # one for all processes of the run
+        if key not in _TEMPLATES and shared.is_dir():
+            _TEMPLATES[key] = shared
+        if key not in _TEMPLATES:
+            t = fresh("template")
+            assert git(t, "init", "-q", "-b", "main", env=env).rc == 0
+            git(t, "config", "user.name", "t", env=env)
+            git(t, "config", "user.email", "t@t", env=env)
+            git(t, "config", "core.autocrlf", "false", env=env)
+            if with_commit:
+                commit(t, "README.md", "hello\n", "init", env=env)
+            try:
+                t.rename(shared)  # whole or not at all; another process may have been first
+                t = shared
+            except OSError:
+                pass
+            _TEMPLATES[key] = t
+    shutil.copytree(_TEMPLATES[key], p, dirs_exist_ok=True)
     return p
+
+
+def mk_repo(name, with_commit=True):
+    return new_repo(fresh(name), with_commit)
 
 
 def commit(repo, rel, content, msg, *more_paras, env=None):
@@ -90,8 +137,185 @@ def ledger(repo, *args, env=None, inp=None):
     return tool(repo, "ledger.py", *args, env=env, inp=inp)
 
 
+# ------------------------------------------------------------------------------------------------ inside calls
+# A hook script or a tool run inside this process gives the exit code, stdout and stderr a new Python process would give.
+# Use it only where the process itself is not the subject (no exit, stream, time limit, parallel, kill, cwd or
+# environment behaviour under test). tests/test_hk_test_speed.py proves the equality for each script used this way.
+HOOKS = SRC / "harness" / "hooks"
+_CODE: dict = {}
+_GROUP: list = []
+_CLIENT_FLAGS = (["--harness-client=claude"], ["--harness-client=codex"])
+_INSIDE_LOCK = threading.RLock()  # os.environ, cwd and sys.* belong to the whole process
+
+
+def _group_runner():
+    if not _GROUP:
+        spec = importlib.util.spec_from_file_location("hv2_run_hook_group", HOOKS / "run_hook_group.py")
+        mod = importlib.util.module_from_spec(spec)
+        saved = sys.path[:], sys.pycache_prefix, sys.dont_write_bytecode
+        try:
+            spec.loader.exec_module(mod)
+        finally:
+            sys.path[:], sys.pycache_prefix, sys.dont_write_bytecode = saved
+        _GROUP.append(mod)
+    return _GROUP[0]
+
+
+def _under(module, folders) -> bool:
+    file = getattr(module, "__file__", None)
+    return isinstance(file, str) and os.path.normcase(os.path.abspath(file)).startswith(folders)
+
+
+def _text(data: str) -> str:
+    return data.replace("\r\n", "\n").replace("\r", "\n")  # what text=True does with a child's output
+
+
+@contextlib.contextmanager
+def _isolated(script: Path, cwd, env: dict):
+    """The process state a new process would have for `script`; everything is put back afterwards."""
+    folders = tuple(os.path.normcase(str(d)) + os.sep for d in {script.parent, TOOLS, HOOKS})
+    modules = {n: m for n, m in list(sys.modules.items()) if n != "__main__" and _under(m, folders)}
+    environ, argv, search, main_module = dict(os.environ), sys.argv, sys.path[:], sys.modules["__main__"]
+    streams, old_cwd, tmp = (sys.stdin, sys.stdout, sys.stderr), os.getcwd(), tempfile.tempdir
+    filters, depth = warnings.filters[:], sys.getrecursionlimit()
+    handlers = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        for name in modules:
+            del sys.modules[name]
+        os.environ.clear()
+        os.environ.update({k: str(v) for k, v in env.items()})
+        os.chdir(str(cwd))
+        tempfile.tempdir = None
+        yield
+    finally:
+        for name, m in list(sys.modules.items()):
+            if name != "__main__" and _under(m, folders):
+                del sys.modules[name]
+        sys.modules.update(modules)
+        sys.modules["__main__"] = main_module
+        sys.stdin, sys.stdout, sys.stderr = streams
+        sys.argv, sys.path[:] = argv, search
+        os.environ.clear()
+        os.environ.update(environ)
+        os.chdir(old_cwd)
+        tempfile.tempdir = tmp
+        warnings.filters[:] = filters
+        getattr(warnings, "_filters_mutated", lambda: None)()
+        for sig, handler in handlers.items():
+            if handler is not None and signal.getsignal(sig) != handler:
+                signal.signal(sig, handler)
+        sys.setrecursionlimit(depth)
+
+
+def inside(script, args, cwd, env: dict, inp=None) -> R:
+    """`python <script> <args>` run inside this process with the complete environment `env`. The script is executed
+    again for every call, so its module-level tables start empty. Hook scripts with a client flag go through
+    run_hook_group._run_check."""
+    with _INSIDE_LOCK:
+        return _inside(Path(script), [str(a) for a in args], cwd, env, inp)
+
+
+def _inside(script: Path, args: list, cwd, env: dict, inp) -> R:
+    if script.parent != TOOLS and args in _CLIENT_FLAGS:
+        runner = _group_runner()
+        with _isolated(script, cwd, env):
+            sys.path.insert(0, str(script.parent))
+            res = runner._run_check(str(script), (inp or "").encode("utf-8"), args[0].split("=")[1])
+        return R(types.SimpleNamespace(returncode=res.code, stdout=_text(res.out), stderr=_text(res.err)))
+    stat = script.stat()
+    key = (str(script), stat.st_mtime_ns, stat.st_size)
+    if key not in _CODE:
+        _CODE[key] = compile(script.read_bytes(), str(script), "exec", dont_inherit=True)
+    out, err = io.BytesIO(), io.BytesIO()
+    code = 0
+    with _isolated(script, cwd, env):
+        # a tool runs with -I (stdin in the locale encoding), a hook with -s and PYTHONIOENCODING=utf-8
+        encoding = locale.getpreferredencoding(False) if script.parent == TOOLS else "utf-8"
+        sys.stdin = io.TextIOWrapper(io.BytesIO((inp or "").encode("utf-8")), encoding=encoding, errors="replace")
+        sys.stdout = out_w = io.TextIOWrapper(out, encoding="utf-8", write_through=True)
+        sys.stderr = err_w = io.TextIOWrapper(err, encoding="utf-8", errors="backslashreplace", write_through=True)
+        sys.argv = [str(script), *args]
+        if script.parent != TOOLS:
+            sys.path.insert(0, str(script.parent))
+        module = types.ModuleType("__main__")
+        module.__dict__.update(__file__=str(script), __cached__=None, __loader__=None, __package__="", __spec__=None)
+        sys.modules["__main__"] = module
+        try:
+            exec(_CODE[key], module.__dict__)
+        except SystemExit as e:
+            if isinstance(e.code, int):
+                code = e.code
+            elif e.code is not None:
+                sys.stderr.write(str(e.code) + "\n")
+                code = 1
+        except Exception:
+            sys.stderr.write(traceback.format_exc())
+            code = 1
+        out_w.flush()
+        err_w.flush()
+        text = out.getvalue().decode("utf-8", "replace"), err.getvalue().decode("utf-8", "replace")
+    return R(types.SimpleNamespace(returncode=code, stdout=_text(text[0]), stderr=_text(text[1])))
+
+
+def tool_in(repo, script, *args, env=None, inp=None):
+    return inside(TOOLS / script, args, repo, base_env(env), inp)
+
+
+def ledger_in(repo, *args, env=None, inp=None):
+    return tool_in(repo, "ledger.py", *args, env=env, inp=inp)
+
+
+INSIDE = False  # True while a case given to inside_cases runs: the file's own runners may then call inside()
+
+
+def inside_cases(g, real=()):
+    """The same cases; in those not named in `real`, `ledger()` runs inside this process. A case named in `real` starts
+    every process it asks for: it is where the process itself is tested, or the file's real-process case of a command."""
+    unknown = [n for n in real if n not in g]
+    assert not unknown, f"real-process cases that do not exist: {unknown}"
+
+    def wrap(fn):
+        @functools.wraps(fn)
+        def case():
+            global ledger, INSIDE
+            saved = ledger
+            ledger, INSIDE = ledger_in, True
+            try:
+                fn()
+            finally:
+                ledger, INSIDE = saved, False
+        return case
+
+    return {n: (wrap(f) if n.startswith("test_") and n not in real else f) for n, f in g.items()}
+
+
 def head(repo):
+    """The commit id of HEAD, read from the files of an ordinary repository; anything unusual is left to git."""
+    try:
+        text = (Path(repo) / ".git" / "HEAD").read_text(encoding="ascii").strip()
+        if text.startswith("ref: refs/heads/"):
+            text = (Path(repo) / ".git" / text[5:]).read_text(encoding="ascii").strip()
+        if re.fullmatch(r"[0-9a-f]{40}", text):
+            return text
+    except (OSError, ValueError):
+        pass
     return git(repo, "rev-parse", "HEAD").out.strip()
+
+
+def shared_state(key, build):
+    """A folder built once per run by `build(name) -> folder` and copied for each caller. Only for a state that holds no
+    path of its own folder."""
+    whole = TMP / f"st-{key}"
+    if not whole.is_dir():
+        made = build(f"mk-{key}")
+        try:
+            made.rename(whole)
+        except OSError:
+            if not whole.is_dir():
+                whole = made
+    def copy(name):
+        return Path(shutil.copytree(whole, fresh(name), dirs_exist_ok=True))
+    return copy
 
 
 def load_ledger(repo):
@@ -106,10 +330,12 @@ def task(repo, tid):
     raise KeyError(tid)
 
 
-def setup_tasks(repo, n=2, risk="local"):
-    assert ledger(repo, "sprint-add", "--id", "S1", "--title", "Sprint one").rc == 0
+def setup_tasks(repo, n=2, risk="local", run=None):
+    """`run`: ledger (a process per command, the default) or ledger_in (inside this process)."""
+    run = run or ledger
+    assert run(repo, "sprint-add", "--id", "S1", "--title", "Sprint one").rc == 0
     for i in range(n):
-        r = ledger(repo, "task-add", "--title", f"task {i + 1}", "--risk", risk)
+        r = run(repo, "task-add", "--title", f"task {i + 1}", "--risk", risk)
         assert r.rc == 0, r.all
 
 
@@ -181,16 +407,182 @@ def check_grouped_claude_wiring(hooks_cfg, registry_hooks, runner_dir, python):
         assert wired == {h["script"] for h in reg}, (event, wired)
 
 
-def run_all(g):
-    fails = 0
-    for name in [n for n in g if n.startswith("test_")]:
+# ------------------------------------------------------------------------------------------------ case time limit
+CASE_LIMIT_S = 600.0  # per case; a function attribute `time_limit` sets another value
+LIMIT_ENV = "HV2_CASE_LIMIT"  # seconds; can only lower a limit
+_CHILDREN: "weakref.WeakSet[subprocess.Popen]" = weakref.WeakSet()
+
+
+def _track_children():
+    if getattr(subprocess.Popen, "_hv2_tracked", False):
+        return
+    original = subprocess.Popen.__init__
+
+    def init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        _CHILDREN.add(self)
+
+    subprocess.Popen.__init__ = init
+    subprocess.Popen._hv2_tracked = True
+
+
+_track_children()
+
+
+def _kill_children():
+    """Ends the process trees started by this process, and nothing else (the open handle keeps each pid its own)."""
+    for proc in list(_CHILDREN):
         try:
-            g[name]()
-            print(f"PASS {name}")
+            if proc.poll() is not None:
+                continue
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            proc.kill()
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def limit_of(fn) -> float:
+    limit = float(getattr(fn, "time_limit", CASE_LIMIT_S))
+    lower = os.environ.get(LIMIT_ENV)
+    return min(limit, float(lower)) if lower else limit
+
+
+class _Watch:
+    """Watches one case from a thread. At the limit: FAIL is printed and the child trees are ended, again and again,
+    until the case ends. A case that still has not ended after the grace time ends the file with exit code 3."""
+
+    def __init__(self, name, limit, remaining, out):
+        self.name, self.limit, self.remaining, self.out = name, limit, remaining, out
+        self.grace = min(30.0, max(10.0, limit))  # ending a process tree takes seconds on a busy machine
+        self.expired = False
+        self.done = threading.Event()
+        self.start = time.monotonic()
+
+    def _say(self, text):
+        self.out.write(text + "\n")
+        self.out.flush()
+
+    def _run(self):
+        if self.done.wait(self.limit):
+            return
+        self.expired = True
+        self._say(f"FAIL {self.name} (time limit of {self.limit:g} s)")
+        end = time.monotonic() + self.grace
+        while time.monotonic() < end:
+            _kill_children()
+            if self.done.wait(0.5):
+                return
+        for name in self.remaining:
+            self._say(f"NOT_RUN {name} (the file was ended: {self.name} did not end after its time limit)")
+        self._say(f"FAILED: {self.name} stuck past its time limit, {len(self.remaining)} not run")
+        _kill_children()
+        os._exit(3)
+
+    def __enter__(self):
+        try:  # last resort for a call that never releases the interpreter lock: dumps the stacks and exits with 1
+            faulthandler.dump_traceback_later(self.limit + self.grace + 15, exit=True, file=sys.__stderr__)
+        except (OSError, ValueError, AttributeError, RuntimeError):
+            pass
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.done.set()
+        self.thread.join()
+        faulthandler.cancel_dump_traceback_later()
+        if not self.expired and time.monotonic() - self.start > self.limit:  # ended late, before the watcher woke up
+            self.expired = True
+            self._say(f"FAIL {self.name} (time limit of {self.limit:g} s)")
+        return False
+
+
+def run_case(name, fn, remaining=(), out=None) -> bool:
+    """Run one case under its time limit and print PASS or FAIL. True when it failed."""
+    out = out or sys.stdout
+    watch, failure = _Watch(name, limit_of(fn), list(remaining), out), None
+    with watch:
+        try:
+            fn()
         except BaseException:
-            fails += 1
-            print(f"FAIL {name}")
-            traceback.print_exc(limit=4, file=sys.stdout)
+            failure = traceback.format_exc(limit=4)
+    if not watch.expired:
+        print(f"{'FAIL' if failure else 'PASS'} {name}", file=out)
+    if failure:
+        print(failure, end="", file=out)
+    out.flush()
+    return bool(failure) or watch.expired
+
+
+CASE_ENV = "HV2_CASE"  # set by the parallel mode: the child process runs this one case
+
+
+def _run_parallel(g, names, workers):
+    """Each case in its own process of the same file, at most `workers` at a time. A case passes only when its process
+    ends with 0 AND printed its PASS line, so a lost or crashed process is a failure with a name."""
+    fails, lock, started, took = [], threading.Lock(), time.monotonic(), {}
+    main_file = Path(sys.modules["__main__"].__file__)
+    new_repo(fresh("first"))  # the template exists before the cases start, so none of them builds it again
+    notes = TMP_ROOT / "case_times" / (main_file.name + ".json")  # only the order of the starts: the longest case first
+    try:
+        last = json.loads(notes.read_text(encoding="utf-8"))
+        names = sorted(names, key=lambda n: -float(last.get(n, 1e9)))
+    except (OSError, ValueError, AttributeError, TypeError):
+        last = {}
+
+    def one(name):
+        begun = time.monotonic()
+        limit = limit_of(g[name]) + 60  # the child keeps the limit itself; this ends a child that cannot
+        proc = subprocess.Popen([PY, "-I", str(main_file)], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                                errors="replace", env={**os.environ, CASE_ENV: name, "HV2_TMP": str(TMP)})
+        try:
+            text = proc.communicate(timeout=limit)[0]
+        except subprocess.TimeoutExpired:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=30)
+            proc.kill()
+            text = f"FAIL {name} (its process did not end within {limit:g} s)\n"
+        lines = [l for l in text.splitlines() if not re.match(r"(OK|FAILED): \d+ failing$", l)]
+        ok = proc.returncode == 0 and f"PASS {name}" in lines
+        if not ok and not any(l.startswith(f"FAIL {name}") for l in lines):
+            lines.insert(0, f"FAIL {name} (exit code {proc.returncode} without a result line)")
+        with lock:
+            took[name] = round(time.monotonic() - begun, 1)
+            print("\n".join(lines), flush=True)
+            if not ok:
+                fails.append(name)
+
+    with ThreadPoolExecutor(workers) as pool:
+        for job in [pool.submit(one, n) for n in names]:
+            job.result()
+    try:
+        notes.parent.mkdir(parents=True, exist_ok=True)
+        notes.write_text(json.dumps({**last, **took}), encoding="utf-8")
+    except OSError:
+        pass
+    print("slowest: " + ", ".join(f"{n} {t} s" for n, t in sorted(took.items(), key=lambda x: -x[1])[:8]))
+    print(f"{'FAILED' if fails else 'OK'}: {len(fails)} failing of {len(names)} in {time.monotonic() - started:.0f} s")
+    return 1 if fails else 0
+
+
+def run_all(g, workers=1):
+    """`workers` above 1: the cases of this file share no state and may run at the same time (HV2_WORKERS overrides)."""
+    fails = 0
+    names = [n for n in g if n.startswith("test_")]
+    os.environ.pop("HV2_TMP", None)
+    single = os.environ.pop(CASE_ENV, "")  # removed: a case that starts another test file must not pass it on
+    if single:
+        names = [n for n in names if n == single]
+        if not names:
+            print(f"FAIL {single} (no such case in this file)")
+            return 1
+    elif (count := int(os.environ.get("HV2_WORKERS") or workers)) > 1 and len(names) > 1:
+        return _run_parallel(g, names, count)
+    for i, name in enumerate(names):
+        fails += run_case(name, g[name], names[i + 1:])
     print(f"{'FAILED' if fails else 'OK'}: {fails} failing")
     return 1 if fails else 0
 

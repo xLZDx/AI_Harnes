@@ -76,10 +76,7 @@ class Box:
         self.pm.write_text("", encoding="utf-8")
         if not self.repo.exists():
             self.repo.mkdir()
-            git(self.repo, "init", "-q", "-b", "main")
-            for k, v in (("user.name", "t"), ("user.email", "t@t"), ("core.autocrlf", "false")):
-                git(self.repo, "config", k, v)
-            commit(self.repo, "README.md", "hello\n", "init")
+            h.new_repo(self.repo, env=DATES)  # init -b main, user t, README.md "hello", commit "init" at the fixed time
         if own_ledger:
             self.ledger_file = self.parent / "ledger.json"
         else:
@@ -986,14 +983,18 @@ SLOTS = 4
 
 def one(name):
     t = time.time()
-    try:
-        globals()[name]()
-        print(f"PASS {name} ({time.time() - t:.0f}s)")
-        return 0
-    except BaseException:
-        print(f"FAIL {name} ({time.time() - t:.0f}s)")
-        h.traceback.print_exc(limit=4, file=sys.stdout)
-        return 1
+    fn = globals()[name]
+    watch, failure = h._Watch(name, h.limit_of(fn), [], sys.stdout), None  # one case per process: nothing remains
+    with watch:
+        try:
+            fn()
+        except BaseException:
+            failure = h.traceback.format_exc(limit=4)
+    if not watch.expired:
+        print(f"{'FAIL' if failure else 'PASS'} {name} ({time.time() - t:.0f}s)")
+    if failure:
+        print(failure, end="")
+    return 1 if failure or watch.expired else 0
 
 
 def run_parallel(names):

@@ -1126,3 +1126,9 @@ HK-TEST-SPEED.3 | SUCCESS | Four short review rounds on one small state change f
 HK-TEST-SPEED.1 | SUCCESS | The measurement came before the commit and overturned the idea of the task: the finished queue of one was changed to a number of places. Rule: when a task rests on an estimate, its first criterion is the measurement, and the code follows the numbers.
 
 HK-TEST-SPEED.1 | SHORTCOMING | A note of an ended run was accepted as proof that the run still holds its place. Layer: author; found by GPT-PM. Rule: a side file describes a lock and never proves it; ask the lock itself.
+
+HK-TEST-SPEED.2 | FAILURE | The operator was told that one common temp folder does not slow anything, after a test of reading and writing only; the installer lists its parent folders and lost 5 s per run there. Layer: coordinator. Rule: a claim "X does not matter" names the operations that were measured, and nothing beyond them.
+
+HK-TEST-SPEED.2 | SHORTCOMING | A test agent waited 17 minutes on an order to spare another measurement and then ran every file twice. Layer: coordinator. Rule: give a test agent a limit in minutes and the numbers that exist already, and never an idle wait.
+
+HK-TEST-SPEED.2 | SUCCESS | Medians of process starts looked normal while the total was 20 times too long; looking at the outliers showed a fixed 5 s wait, and a kernel trace named the place. Rule: when throughput and median disagree, print the slowest items first; a round number of seconds is a timeout.
