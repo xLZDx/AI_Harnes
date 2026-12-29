@@ -247,6 +247,7 @@ def _home(config="[features]\nhooks = true\n", hooks_json=True):
     _w(home / "config.toml", config)
     _w(home / "AGENTS.md", "old agents md\n")
     _w(home / "agents" / "stale-agent.toml", "stale\n")
+    _w(home / "agents" / "planner.toml", "dropped\n")  # listed in dropped_agents of harness/manifest.json
     _w(home / "agents" / "keepme.txt", "not toml\n")
     _w(home / "skills" / "my-own-skill" / "SKILL.md", "mine\n")
     _w(home / "prompts" / "old.md", "old prompt\n")
@@ -296,9 +297,11 @@ def test_install_happy_path_overwrites_snapshots_and_never_touches_config():
     assert (home / "agents" / "keepme.txt").read_bytes() == b"not toml\n"
     assert (home / "prompts" / "old.md").read_bytes() == b"old prompt\n"
     assert (home / "hooks" / "old_hook.py").read_bytes() == b"print(1)\n"
-    # stale agent moved out
-    assert not (home / "agents" / "stale-agent.toml").exists()
-    assert (snap / "moved-out" / "agents" / "stale-agent.toml").read_bytes() == b"stale\n"
+    # an agent listed as dropped is moved out; an own agent the harness does not ship stays
+    assert not (home / "agents" / "planner.toml").exists()
+    assert (snap / "moved-out" / "agents" / "planner.toml").read_bytes() == b"dropped\n"
+    assert (home / "agents" / "stale-agent.toml").read_bytes() == b"stale\n"
+    assert not (snap / "moved-out" / "agents" / "stale-agent.toml").exists()
     # snapshot holds the pre-install state and restore.ps1
     assert (snap / "restore.ps1").is_file() and (snap / "restore.ps1").stat().st_size > 0
     for rel in ("AGENTS.md", "config.toml", "hooks.json", "agents/stale-agent.toml", "skills/my-own-skill/SKILL.md",

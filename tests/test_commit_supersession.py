@@ -40,18 +40,14 @@ class CommitSupersessionTests(unittest.TestCase):
              patch.object(ledger, "protected_delivery_base", return_value=BASE), \
              patch.object(ledger, "is_ancestor", side_effect=lambda a, b: (a == REPLACEMENT and b in {BASE, TIP})
                           or (a == TIP and b == TIP)), \
-             patch.object(ledger, "find_pm_review", side_effect=[
-                 ("supersede-reply", "", "APPROVE"),
-                 ("replacement-reply", "", "APPROVE"),
-                 ("tip-reply", "", "APPROVE"),
-             ]) as review, \
+             patch.object(ledger, "find_pm_review", return_value=("supersede-reply", "", "APPROVE")) as review, \
              patch.object(ledger, "git", return_value="") :
             error = ledger.sprint_receipt_error(
                 {"id": "FUX-CLOUD", "tasks": [item]}, TIP, "Fitness_App", "33333333-3333-4333-8333-333333333333", BASE, "master"
             )
         self.assertIsNone(error)
         self.assertEqual([OLD, REPLACEMENT, TIP], item["commits"])
-        self.assertEqual(3, review.call_count)
+        self.assertEqual(1, review.call_count)  # only the supersession reply; commit receipts are not reread
 
     def test_rejects_latest_commit_as_supersession_candidate(self):
         item = {"id": "FUX-36", "commits": [OLD, REPLACEMENT, TIP], "commit_reviews": {}}
@@ -91,22 +87,23 @@ class CommitSupersessionTests(unittest.TestCase):
                 review.assert_not_called()
 
     def test_rejects_revoked_or_reused_supersession_request(self):
-        item = {"id": "FUX-36", "commits": [OLD, REPLACEMENT, TIP], "commit_reviews": {
-            REPLACEMENT: {"request_id": SPRINT_REQUEST, "reply_id": "replacement-reply", "verdict": "APPROVE"},
-            TIP: {"request_id": SPRINT_REQUEST, "reply_id": "tip-reply", "verdict": "APPROVE"}
-        }, "commit_supersessions": {OLD: {TIP: {**self.record(), "reply_id": "supersede-reply"}}}}
-        with patch.object(ledger, "delivery_remote_fingerprint", return_value=REMOTE), \
-             patch.object(ledger, "protected_delivery_base", return_value=BASE), \
-             patch.object(ledger, "is_ancestor", side_effect=lambda a, b: (a == REPLACEMENT and b == BASE) or (a == REPLACEMENT and b == TIP) or (a == TIP and b == TIP)), \
-             patch.object(ledger, "find_pm_review", side_effect=[
-                 ("supersede-reply", "", "APPROVE"),
-                 ("replacement-reply", "", "APPROVE"),
-                 ("tip-reply", "", "APPROVE")
-             ]), patch.object(ledger, "git", return_value=""):
-            error = ledger.sprint_receipt_error(
-                {"id": "FUX-CLOUD", "tasks": [item]}, TIP, "Fitness_App", SPRINT_REQUEST, BASE, "master"
-            )
-        self.assertIn("distinct request IDs", error)
+        def check(sprint_request, reply):
+            item = {"id": "FUX-36", "commits": [OLD, REPLACEMENT, TIP],
+                    "commit_supersessions": {OLD: {TIP: {**self.record(), "reply_id": "supersede-reply"}}}}
+            with patch.object(ledger, "delivery_remote_fingerprint", return_value=REMOTE), \
+                 patch.object(ledger, "protected_delivery_base", return_value=BASE), \
+                 patch.object(ledger, "is_ancestor", side_effect=lambda a, b: (a == REPLACEMENT and b in {BASE, TIP})
+                              or (a == TIP and b == TIP)), \
+                 patch.object(ledger, "find_pm_review", return_value=reply), \
+                 patch.object(ledger, "git", return_value=""):
+                return ledger.sprint_receipt_error(
+                    {"id": "FUX-CLOUD", "tasks": [item]}, TIP, "Fitness_App", sprint_request, BASE, "master")
+
+        approved = ("supersede-reply", "", "APPROVE")
+        self.assertIsNone(check(SPRINT_REQUEST, approved))
+        self.assertIn("distinct request IDs", check(REQUEST, approved))  # reused as the sprint request
+        self.assertIn("invalid supersession", check(SPRINT_REQUEST, (None, "revoked", None)))
+        self.assertIn("invalid supersession", check(SPRINT_REQUEST, ("another-reply", "", "APPROVE")))
 
     def test_rejects_missing_or_wrong_supersession_echo(self):
         scope = f"SUPERSEDE FUX-36 {OLD} {REPLACEMENT}"

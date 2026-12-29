@@ -1,4 +1,4 @@
-"""Regression coverage for task-commit reviews and separate sprint delivery approval."""
+"""Regression coverage for optional task-commit review records and the one sprint delivery approval."""
 import hashlib
 import json
 import importlib.util
@@ -73,14 +73,17 @@ def _verify_and_regress(repo):
     folder = Path(env["HARNESS_HOOK_STATE"]) / "agents"
     folder.mkdir(parents=True, exist_ok=True)
     tester = "functional-test-reviewer"
-    for args in (("verify", "S1-T1", "--result", "pass"), ("sprint-regression", "S1", "--covered-tasks", "S1-T1")):
+    for args in (("verify", "S1-T1", "--result", "pass"), ("review", "S1-T1", "--result", "accepted"),
+                 ("sprint-regression", "S1", "--covered-tasks", "S1-T1")):
+        role = "code-reviewer" if args[0] == "review" else tester
         # the regression starts after the verify run stopped (start + 1); a fixed offset, not the command's own duration
         start = time.time() + (2 if args[0] == "sprint-regression" else 0)
-        run = {"type": tester, "start": start, "stop": start + 1, "project": str(repo.resolve()), "session": "s",
+        run = {"type": role, "start": start, "stop": start + 1, "project": str(repo.resolve()), "session": "s",
                "head_at_stop": h.head(repo), "product_diff_hash": hashlib.sha256(b"").hexdigest(),
                "snapshot_ok": True, "snapshot_version": 5}
         (folder / "active.json").write_text(json.dumps({"agents": [run]}), encoding="utf-8")
-        result = h.ledger(repo, *args, "--evidence", "ran", "--by", tester, env=env)
+        evidence = [] if args[0] == "review" else ["--evidence", "ran"]
+        result = h.ledger(repo, *args, *evidence, "--by", role, env=env)
         assert result.rc == 0, result.all
 
 
@@ -135,45 +138,36 @@ def test_each_task_commit_records_its_own_approve_or_revise_review():
     assert [task["commit_reviews"][sha]["verdict"] for sha in (first, second)] == ["APPROVE", "REVISE"]
 
 
-def test_sprint_approval_requires_every_commit_receipt_and_distinct_scoped_request():
+def test_sprint_approval_needs_no_commit_receipt_and_commit_scope_is_still_checked():
     repo = _repo("commit_review_missing")
-    first = _task_commit(repo, "a.py", "value = 1\n")
+    _task_commit(repo, "a.py", "value = 1\n")
     second = _task_commit(repo, "a.py", "value = 2\n")
-    commit_id, sprint_id = _request(11), _request(12)
+    wrong_scope_id, sprint_id = _request(13), _request(12)
     env = _write_pm(repo, [
-        *_pm_record(commit_id, repo.name, "COMMIT S1-T1", first, "APPROVE", "reply-11"),
-        *_pm_record(sprint_id, repo.name, "SPRINT S1", h.head(repo), "APPROVE", "reply-12"),
-    ])
-    reviewed = _review(repo, first, commit_id, env)
-    assert reviewed.rc == 0, reviewed.all
-    missing = _approve(repo, h.head(repo), sprint_id, env)
-    assert missing.rc != 0 and "missing commit review receipt" in missing.all
-    assert h.load_ledger(repo).get("approval") is None
-
-    wrong_scope_id = _request(13)
-    wrong_scope_env = _write_pm(repo, [
         *_pm_record(wrong_scope_id, repo.name, "SPRINT S1", second, "APPROVE", "reply-13"),
+        *_pm_record(sprint_id, repo.name, "SPRINT S1", second, "APPROVE", "reply-12"),
     ])
-    wrong_scope = _review(repo, second, wrong_scope_id, wrong_scope_env)
+    wrong_scope = _review(repo, second, wrong_scope_id, env)
     assert wrong_scope.rc != 0 and "HARNESS_REVIEW_SCOPE: COMMIT S1-T1" in wrong_scope.all
+    _verify_and_regress(repo)
+    approved = _approve(repo, second, sprint_id, env)
+    assert approved.rc == 0, approved.all
+    assert h.task(repo, "S1-T1").get("commit_reviews", {}) == {}
 
 
-def test_wrong_head_and_reused_request_ids_cannot_authorize_sprint():
+def test_wrong_head_and_commit_scoped_request_cannot_authorize_sprint():
     repo = _repo("commit_review_scope_head")
     first = _task_commit(repo, "a.py", "value = 1\n")
     second = _task_commit(repo, "a.py", "value = 2\n")
-    reused_id, sprint_id = _request(21), _request(22)
-    env = _write_pm(repo, [
-        *_pm_record(reused_id, repo.name, "COMMIT S1-T1", first, "APPROVE", "reply-21"),
-        *_pm_record(sprint_id, repo.name, "SPRINT S1", second, "APPROVE", "reply-22"),
-    ])
+    reused_id = _request(21)
+    env = _write_pm(repo, _pm_record(reused_id, repo.name, "COMMIT S1-T1", first, "APPROVE", "reply-21"))
     reviewed = _review(repo, first, reused_id, env)
     assert reviewed.rc == 0, reviewed.all
     wrong_commit_head = _review(repo, second, reused_id, env)
     assert wrong_commit_head.rc != 0 and "HEAD" in wrong_commit_head.all
-    # Reuse of the commit request ID as the sprint request ID is rejected before delivery approval is stored.
+    _verify_and_regress(repo)
     reused = _approve(repo, second, reused_id, env)
-    assert reused.rc != 0 and "distinct request IDs" in reused.all
+    assert reused.rc != 0 and "HARNESS_REVIEW_SCOPE: SPRINT S1" in reused.all, reused.all
     assert h.load_ledger(repo).get("approval") is None
 
 
@@ -216,64 +210,48 @@ def test_distinct_sprint_approval_allows_delivery_and_new_commit_invalidates_it(
     assert h.load_ledger(repo)["approval"]["head"] == approved_head
 
 
-def test_latest_revise_blocks_sprint_until_fix_commit_is_approved():
+def test_latest_revise_receipt_does_not_block_the_sprint():
     repo = _repo("commit_review_latest_revise")
     first = _task_commit(repo, "a.py", "value = 1\n")
-    revise_id = _request(41)
-    env = _write_pm(repo, _pm_record(revise_id, repo.name, "COMMIT S1-T1", first, "REVISE", "reply-41"))
-    reviewed = _review(repo, first, revise_id, env)
-    assert reviewed.rc == 0, reviewed.all
-    sprint_id = _request(42)
+    revise_id, sprint_id = _request(41), _request(42)
     env = _write_pm(repo, [
         *_pm_record(revise_id, repo.name, "COMMIT S1-T1", first, "REVISE", "reply-41"),
         *_pm_record(sprint_id, repo.name, "SPRINT S1", first, "APPROVE", "reply-42"),
     ])
-    refused = _approve(repo, first, sprint_id, env)
-    assert refused.rc != 0 and "latest commit" in refused.all.lower(), refused.all
-    assert h.load_ledger(repo).get("approval") is None
-
-    fix = _task_commit(repo, "a.py", "value = 2\n")
-    fix_id, delivery_id = _request(43), _request(44)
-    env = _write_pm(repo, [
-        *_pm_record(revise_id, repo.name, "COMMIT S1-T1", first, "REVISE", "reply-41"),
-        *_pm_record(fix_id, repo.name, "COMMIT S1-T1", fix, "APPROVE", "reply-43"),
-        *_pm_record(delivery_id, repo.name, "SPRINT S1", fix, "APPROVE", "reply-44"),
-    ])
-    fixed_review = _review(repo, fix, fix_id, env)
-    assert fixed_review.rc == 0, fixed_review.all
+    reviewed = _review(repo, first, revise_id, env)
+    assert reviewed.rc == 0, reviewed.all
     _verify_and_regress(repo)
-    delivery = _approve(repo, fix, delivery_id, env)
+    delivery = _approve(repo, first, sprint_id, env)
     assert delivery.rc == 0, delivery.all
+    assert h.task(repo, "S1-T1")["commit_reviews"][first]["verdict"] == "REVISE"
 
 
-def test_updated_revise_reply_invalidates_unchanged_sprint_delivery_head():
+def test_only_the_sprint_reply_can_invalidate_an_unchanged_delivery_head():
     repo = _repo("commit_review_revised_after_approval")
     sha = _task_commit(repo, "a.py", "value = 1\n")
     commit_id, sprint_id = _request(51), _request(52)
-    env = _write_pm(repo, [
+    records = [
         *_pm_record(commit_id, repo.name, "COMMIT S1-T1", sha, "APPROVE", "reply-51"),
         *_pm_record(sprint_id, repo.name, "SPRINT S1", sha, "APPROVE", "reply-52"),
-    ])
+    ]
+    env = _write_pm(repo, records)
     reviewed = _review(repo, sha, commit_id, env)
     assert reviewed.rc == 0, reviewed.all
     _verify_and_regress(repo)
     approved = _approve(repo, sha, sprint_id, env)
     assert approved.rc == 0, approved.all
 
-    # The same request's latest correlated reply changes after approval; the outbound scope remains single and exact.
-    env = _write_pm(repo, [
-        {"direction": "outbound", "reviewRequestId": commit_id, "project": repo.name,
-         "text": "HARNESS_REVIEW_SCOPE: COMMIT S1-T1\n"},
-        {"direction": "inbound", "reviewRequestId": commit_id, "project": repo.name,
-         "correlated": True, "replyId": "reply-51", "text": f"VERDICT: APPROVE\nHEAD: {sha}\n"},
-        {"direction": "inbound", "reviewRequestId": commit_id, "project": repo.name,
-         "correlated": True, "replyId": "reply-51-revised", "text": f"VERDICT: REVISE\nHEAD: {sha}\n"},
-        *_pm_record(sprint_id, repo.name, "SPRINT S1", sha, "APPROVE", "reply-52"),
-    ])
+    def revised(request_id, reply_id):
+        return {"direction": "inbound", "reviewRequestId": request_id, "project": repo.name,
+                "correlated": True, "replyId": reply_id, "text": f"VERDICT: REVISE\nHEAD: {sha}\n"}
+
     outgoing = f"refs/heads/main {sha} refs/heads/origin/main {'0' * 40}\n"
+    env = _write_pm(repo, [*records, revised(commit_id, "reply-51-revised")])
+    result = h.ledger(repo, "check-approval", env=env, inp=outgoing)
+    assert result.rc == 0 and "approval ok" in result.all, result.all
+    env = _write_pm(repo, [*records, revised(sprint_id, "reply-52-revised")])
     result = h.ledger(repo, "check-approval", env=env, inp=outgoing)
     assert result.rc != 0 and "approval ok" not in result.all, result.all
-    assert "invalid commit review receipt" in result.all, result.all
 
 
 def test_integrated_sprint_work_rejects_legacy_approval_for_head_and_sha_sources():

@@ -83,6 +83,13 @@ class Sprint(hkd.Delivery):
                     ok(self.ledger("review-commit", task["id"], "--head", sha, "--request-id", rid))
                     self.reviewed.add(sha)
 
+        data = self.data()  # the accepted internal review a sprint approval also needs, on each task's latest commit
+        for task in data["sprints"][0]["tasks"]:
+            if task["commits"]:
+                task["review"] = {"result": "accepted", "findings": 0, "at": "2026-01-01T00:00:00Z",
+                                  "task_commit": task["commits"][-1]}
+        self.write(data)
+
     def add_task(self, tid):
         ok(self.ledger("task-add", "--sprint", "S1", "--id", tid, "--title", "u", "--risk", "local"))
 

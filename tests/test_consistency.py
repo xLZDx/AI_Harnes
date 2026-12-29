@@ -1,4 +1,4 @@
-"""Text contracts for per-commit review and separate sprint approval procedures."""
+"""Text contracts for the one GPT-PM review per sprint (operator 2026-12-29)."""
 import importlib.util
 import re
 import sys
@@ -16,37 +16,36 @@ def _text(rel):
     return (h.SRC / rel).read_text(encoding="utf-8")
 
 
-def test_next_sends_every_resulting_commit_through_per_commit_review():
+def test_next_does_not_send_task_commits_to_gpt_pm():
     text = _text("harness/commands/next.md")
-    assert re.search(r"per-commit path", text, re.I)
-    assert re.search(r"every resulting commit", text, re.I)
+    assert re.search(r"do not send the commit to GPT-PM", text, re.I)
+    assert re.search(r"once per sprint", text, re.I)
+    assert not re.search(r"per-commit path|every resulting commit", text, re.I)
     assert "gpt-pm-gate" in text
 
 
-def test_procedures_define_commit_and_separate_sprint_review_scopes():
+def test_procedures_define_the_one_sprint_review_scope():
     gate = _text("harness/skills/gpt-pm-gate/SKILL.md")
-    assert "HARNESS_REVIEW_SCOPE: COMMIT <task-id>" in gate
     assert "HARNESS_REVIEW_SCOPE: SPRINT <sprint-id>" in gate
-    assert "review-commit" in gate and "approve --target <main-or-master> --sprint" in gate
-    assert re.search(r"different request|distinct correlated", gate, re.I)
+    assert "HARNESS_REVIEW_SCOPE: COMMIT" not in gate
+    assert "approve --target <main-or-master> --sprint" in gate
+    assert re.search(r"distinct correlated", gate, re.I)
 
     for rel in FILES:
         text = _text(rel)
-        assert re.search(r"per-commit|each task commit|every commit", text, re.I), rel
-        assert re.search(r"separate.{0,100}(?:review|approval).{0,60}(?:full[- ]sprint|full sprint diff)|"
-                         r"separate.{0,100}(?:full[- ]sprint|full sprint diff).{0,40}(?:review|approval)",
-                         text, re.I | re.S), rel
+        assert re.search(r"no GPT-PM review of (?:its|their) own", text, re.I), rel
+        assert re.search(r"full[- ]sprint", text, re.I), rel
     for rel in ("harness/commands/ship.md", "harness/skills/harness-flow/SKILL.md"):
         text = _text(rel)
         assert re.search(r"only after (that )?APPROVE|never push without (the real )?APPROVE", text, re.I), rel
         assert re.search(r"push", text, re.I), rel
 
 
-def test_intermediate_tasks_finish_commit_reviews_without_push():
+def test_intermediate_tasks_continue_without_push():
     ship = _text("harness/commands/ship.md")
     flow = _text("harness/skills/harness-flow/SKILL.md")
-    assert re.search(r"intermediate task", ship, re.I)
-    assert re.search(r"after recording its reviews", ship, re.I)
+    assert re.search(r"intermediate task, go to `/next` without a push", ship, re.I)
+    assert re.search(r"internal review is recorded", ship, re.I)
     assert re.search(r"intermediate tasks?.{0,100}/next.{0,30}without a push", flow, re.I | re.S)
 
 

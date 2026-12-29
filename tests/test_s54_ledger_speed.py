@@ -272,21 +272,27 @@ def test_every_command_matches_the_baseline_and_writes_no_new_file():
             "review-commit1", "review-commit2", "delivery-scope", "approve", "check-ok", "link-third", "close-forced",
             "status-end"]
     refusals = {"link-bad": "invalid commit", "verify-refused": "no confirmed finished",
-                "regression-refused": "--covered-tasks", "approve-no-receipts": "missing commit review receipt",
+                "regression-refused": "--covered-tasks", "approve-no-receipts": "approval refused",
                 "check-refused": "push blocked", "approve-stray": "recorded by no task", "close-refused": "not done"}
     for m in modes:
         for label, rc, out, err, state, _ in rows[m]:
             if label in zero:
                 assert rc == 0, (m, label, out, err)
             else:
-                assert rc != 0 and refusals[label] in out + err, (m, label, rc, out, err)
+                # the one intended difference from the stored baseline (operator 2026-12-29): it asks for a GPT-PM
+                # receipt per task commit; now this step is refused only because the sprint request has no reply yet
+                needle = "missing commit review receipt" if (m, label) == ("base", "approve-no-receipts") \
+                    else refusals[label]
+                assert rc != 0 and needle in out + err, (m, label, rc, out, err)
     final = json.loads(rows["bulk"][-1][4])
     assert [t["state"] for t in final["sprints"][0]["tasks"]] == ["implemented", "done"], final["sprints"][0]["tasks"]
     assert final["sprints"][0]["state"] == "closed" and final["approval"]["head"] == commits["bulk"][1]
 
     for m in modes[1:]:
         for want, have in zip(rows["base"], rows[m]):
-            assert want[:5] == have[:5], f"{m} differs from {BASELINE} at {want[0]}:\nbase {want[1:5]}\nnew  {have[1:5]}"
+            same = (0, 1, 4) if want[0] == "approve-no-receipts" else (0, 1, 2, 3, 4)  # not the refusal's wording
+            assert [want[i] for i in same] == [have[i] for i in same], \
+                f"{m} differs from {BASELINE} at {want[0]}:\nbase {want[1:5]}\nnew  {have[1:5]}"
             assert want[5] == have[5], (m, want[0], "files differ", sorted(set(have[5]) ^ set(want[5])))
         assert len(rows[m]) == len(rows["base"])
 

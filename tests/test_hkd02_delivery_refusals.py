@@ -88,13 +88,16 @@ class Delivery:
         return ok(self.ledger("delivery-scope", "--target", self.target)).out.strip() + "\n"
 
     def evidence(self):
-        """Review receipts for recorded commits, a passing verify and a fresh sprint regression on HEAD."""
+        """Review receipts for recorded commits, a passing verify, an accepted internal review and a fresh sprint
+        regression on HEAD."""
         for sha in self.data()["sprints"][0]["tasks"][0]["commits"]:
             rid = self.reply("COMMIT S1-T1", sha)
             ok(self.ledger("review-commit", "S1-T1", "--head", sha, "--request-id", rid))
         data = self.data()
         sprint = data["sprints"][0]
         sprint["tasks"][0]["verify"] = {"result": "pass", "run_start": 100.0, "run_stop": 101.0,
+                                        "task_commit": sprint["tasks"][0]["commits"][-1]}
+        sprint["tasks"][0]["review"] = {"result": "accepted", "findings": 0, "at": "2026-01-01T00:00:00Z",
                                         "task_commit": sprint["tasks"][0]["commits"][-1]}
         sprint["regression"] = {"head": h.head(self.repo), "run_starts": {"functional-test-reviewer": 200.0},
                                 "oldest_run_start": 200.0, "declared_covered_tasks": ["S1-T1"]}
