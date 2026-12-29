@@ -316,17 +316,27 @@ def test_docs_only_or_tests_only_commit_after_the_review_keeps_it_fresh():
         ok(d.push("main"))
 
 
-def test_a_trivial_task_needs_no_review():
-    d = _two_tasks("rv_trivial", risk="trivial")
+def _docs_second_task(name, risk="local"):
+    """S1-T1 with a product commit, S1-T2 with a docs-only commit; verify and regression for both, no review for T2."""
+    d = hkd.Delivery(name)
+    ok(d.ledger("task-add", "--sprint", "S1", "--id", "S1-T2", "--title", "u", "--risk", risk))
+    d.task_commit("docs/n.md", "note\n", "S1-T2")
+    _evidence(d)
     _set_review(d, None)
+    return d
+
+
+# exemptions narrowed by d2adcab: only a task with no product-code commit is exempt (the rest is in
+# test_hk_sync_review.py, items R2 and R3)
+def test_a_trivial_task_needs_no_review():
+    d = _docs_second_task("rv_trivial", risk="trivial")
     ok(d.ledger(*_approve_args(d, _sprint_reply(d))))
     ok(d.push())
     ok(d.push("main"))
 
 
 def test_a_blocked_task_is_not_counted():
-    d = _two_tasks("rv_blocked")
-    _set_review(d, None)
+    d = _docs_second_task("rv_blocked")
     rid = _sprint_reply(d)
     _refuse(d, rid, UNREVIEWED, "S1-T2")  # control: the same task counts while it is not blocked
     ok(d.ledger("block", "S1-T2", "--class", "EXTERNAL", "--cause", "test: waits for a supplier"))
@@ -431,6 +441,21 @@ def test_no_hook_text_under_harness_demands_a_review_of_every_commit():
         for pattern in (r"every commit still requires a review", r"`git commit` is blocked unless [^\n]*review\.js"):
             found += [(p.name, m.group(0)) for m in re.finditer(pattern, text)]
     assert not found, found
+
+
+def test_ship_and_flow_run_reviewers_once_per_sprint_at_the_final_task():
+    """b09d176: one review round at the final task, one record per task; an intermediate task goes on without one."""
+    for rel in ("harness/commands/ship.md", "harness/skills/harness-flow/SKILL.md"):
+        text = _text(rel)
+        assert re.search(r"once per sprint, at the final task", text), rel
+        assert re.search(r"every task of the sprint", text), rel
+        assert re.search(r"record step 2 for each task|one `review` record per task", text), rel
+        assert re.search(r"intermediate tasks? (?:goes|go) to `/next` without (?:a review|a push)", text), rel
+        assert not re.search(r"intermediate task[^.\n]*(?:once its internal review|after its internal review|"
+                             r"review is recorded)", text, re.I), rel
+    assert "goes to `/next` without a review and without a push" in _text("harness/commands/ship.md")
+    assert re.search(r"Steps 1-2 run once per sprint[^\n]*intermediate tasks go to `/next`",
+                     _text("harness/skills/harness-flow/SKILL.md"))
 
 
 def test_ship_gives_the_push_in_the_one_accepted_form():

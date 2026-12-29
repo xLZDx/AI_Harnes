@@ -44,8 +44,8 @@ def test_procedures_define_the_one_sprint_review_scope():
 def test_intermediate_tasks_continue_without_push():
     ship = _text("harness/commands/ship.md")
     flow = _text("harness/skills/harness-flow/SKILL.md")
-    assert re.search(r"intermediate task, go to `/next` without a push", ship, re.I)
-    assert re.search(r"internal review is recorded", ship, re.I)
+    assert re.search(r"intermediate task goes to `/next` without a review and without a push", ship, re.I)
+    assert not re.search(r"internal review is recorded", ship, re.I)  # one review round, at the final task
     assert re.search(r"intermediate tasks?.{0,100}/next.{0,30}without a push", flow, re.I | re.S)
 
 

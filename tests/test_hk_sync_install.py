@@ -8,6 +8,8 @@ import json
 import os
 import re
 import shutil
+import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -315,6 +317,206 @@ def test_a_missing_client_folder_is_absent_not_an_error():
     r = _audit(empty)
     assert r.rc == 0 and [s for s, _ in _counts(r.out).values()] == ["absent"] * 4, r.all
     assert not list(empty.iterdir()), "the audit created something in an empty home"
+
+
+# ---- round 4: A1-A4 hook registrations, I1-I2 installer output --------
+
+def _reg(out):
+    """{client: (source, same, missing)} of the `registration:` lines."""
+    result, client = {}, None
+    for line in out.splitlines():
+        m = re.match(r"(claude|codex|cline|antigravity): (\w+)$", line)
+        if m:
+            client = m.group(1)
+        m = re.match(r"  registration: source (\d+), same (\d+), missing (\d+)$", line)
+        if m:
+            result[client] = tuple(map(int, m.groups()))
+    return result
+
+
+def _audit_readonly(home):
+    build = _built() / "out"
+    before = _listing(home), _listing(build)
+    r = _audit(home)
+    assert (_listing(home), _listing(build)) == before, "the audit changed a file"
+    return r
+
+
+REG_FILES = {"claude": ".claude/settings.json", "codex": ".codex/hooks.json"}
+
+
+def test_a1_every_hook_client_reports_a_complete_registration():
+    home, _ = _home()
+    r = _audit_readonly(home)
+    got = _reg(r.out)
+    assert r.rc == 0, r.all
+    assert set(got) == {"claude", "codex", "antigravity"}, r.out
+    for client, (source, same, missing) in got.items():
+        assert source > 0 and same == source and missing == 0, (client, got[client])
+
+
+def _edit_json(path, change):
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    change(data)
+    path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+
+
+def _drop_one_entry(cfg):
+    for groups in cfg["hooks"].values():
+        for group in groups:
+            if group.get("hooks"):
+                del group["hooks"][0]
+                return
+    raise AssertionError("no hook entry installed")
+
+
+def test_a2_one_removed_registration_entry_is_missing_1_and_exit_1():
+    for client, rel in REG_FILES.items():
+        home, _ = _home()
+        _edit_json(home / rel, _drop_one_entry)
+        r = _audit_readonly(home)
+        assert r.rc == 1, (client, r.all)
+        source, same, missing = _reg(r.out)[client]
+        assert (missing, same) == (1, source - 1), (client, _reg(r.out))
+        status = _counts(r.out)
+        assert [c for c, (s, _) in status.items() if s == "stale"] == [client], r.out
+
+
+def test_a2_a_removed_antigravity_registration_entry_is_missing_and_exit_1():
+    home, hooks = _home()
+
+    def drop(cfg):
+        for table in cfg.values():
+            for event, groups in table.items() if isinstance(table, dict) else ():
+                if isinstance(groups, list) and len(groups) > 1:
+                    del groups[-1]
+                    return
+        for table in cfg.values():
+            for groups in table.values() if isinstance(table, dict) else ():
+                if isinstance(groups, list) and groups and groups[0].get("hooks"):
+                    del groups[0]["hooks"][0]
+                    return
+        raise AssertionError("no antigravity entry")
+
+    _edit_json(hooks, drop)
+    r = _audit_readonly(home)
+    assert r.rc == 1 and _reg(r.out)["antigravity"][2] >= 1, r.all
+    assert _counts(r.out)["antigravity"][0] == "stale", r.out
+
+
+def test_a2_an_installed_registration_file_that_is_not_json_is_stale():
+    for client, rel in {**REG_FILES, "antigravity": ".gemini/config/hooks.json"}.items():
+        home, _ = _home()
+        (home / rel).write_text("{ not json", encoding="utf-8")
+        r = _audit_readonly(home)
+        assert r.rc == 1 and "Traceback" not in r.all, (client, r.all)
+        assert _counts(r.out)[client][0] == "stale", (client, r.out)
+
+
+def test_a2_the_operators_own_extra_entry_does_not_fail():
+    home, _ = _home()
+    mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": "python my_own_hook.py"}]}
+    for rel in REG_FILES.values():
+        _edit_json(home / rel, lambda c: c["hooks"].setdefault("PreToolUse", []).append(mine))
+    r = _audit_readonly(home)
+    assert r.rc == 0, r.all
+    for client in REG_FILES:
+        source, same, missing = _reg(r.out)[client]
+        assert same == source and missing == 0, (client, r.out)
+
+
+def test_a3_a_home_that_does_not_exist_is_exit_2_with_a_message():
+    gone = h.fresh("sync_nohome") / "nowhere"
+    r = _audit(gone)
+    assert r.rc == 2 and str(gone) in r.err and "Traceback" not in r.all, r.all
+    assert not gone.exists()
+    home = h.fresh("sync_bare_home")
+    (home / "notes.txt").write_text("x", encoding="utf-8")
+    r = _audit_readonly(home)
+    assert r.rc == 0 and [s for s, _ in _counts(r.out).values()] == ["absent"] * 4, r.all
+
+
+def test_i1_codex_reports_each_moved_item_and_moves_a_read_only_agent():
+    home, snap = h.fresh("sync_h"), h.fresh("sync_s") / "snap"
+    _codex_home(home)
+    agent, skill = _dropped()
+    own, gone = _operator_files(home / ".codex", "toml")
+    locked = home / ".codex" / "agents" / f"{agent}.toml"
+    os.chmod(locked, stat.S_IREAD)
+    os.chmod(home / ".codex" / "skills" / skill / "ref" / "x.txt", stat.S_IREAD)
+    r = _install("codex", home, snap)
+    lines = r.out.splitlines()
+    for name in (f"agents/{agent}.toml", f"skills/{skill}"):
+        assert [l for l in lines if l.endswith(name) and "moved into the snapshot" in l], (name, r.out)
+    assert not [l for l in lines if "my-own" in l and "moved" in l], r.out
+    assert not locked.exists()
+    _check_moved(home / ".codex", snap, own, gone, snap / "moved-out")
+
+
+def test_i2_claude_removes_and_reports_a_dropped_skill_of_empty_folders_only():
+    home, snap = h.fresh("sync_h"), h.fresh("sync_s") / "snap"
+    _claude_home(home)
+    skill = _dropped()[1]
+    skills = home / ".claude" / "skills"
+    (skills / skill / "ref" / "deep").mkdir(parents=True)
+    (skills / skill / "other").mkdir()
+    (skills / "my-empty-skill" / "ref").mkdir(parents=True)
+    r = _install("claude", home, snap)
+    assert not (skills / skill).exists(), "the dropped folder is still there"
+    assert [l for l in r.out.splitlines() if l.endswith(f"skills/{skill}") and "removed" in l], r.out
+    assert (skills / "my-empty-skill" / "ref").is_dir(), "an own empty folder was removed"
+    assert "my-empty-skill" not in r.out, r.out
+
+
+# ---- round 5: b09d176 disableAllHooks, a link inside a dropped skill -----
+
+def test_r5_disable_all_hooks_makes_an_intact_claude_registration_stale():
+    home, _ = _home()
+    _edit_json(home / ".claude" / "settings.json", lambda c: c.__setitem__("disableAllHooks", True))
+    r = _audit_readonly(home)
+    source, same, missing = _reg(r.out)["claude"]
+    assert r.rc == 1 and source > 0 and (same, missing) == (0, source), (r.rc, r.all)
+    assert [c for c, (s, _) in _counts(r.out).items() if s == "stale"] == ["claude"], r.out
+    assert "disableAllHooks" in r.all, r.all
+    _edit_json(home / ".claude" / "settings.json", lambda c: c.__setitem__("disableAllHooks", False))
+    r = _audit_readonly(home)
+    assert r.rc == 0 and _reg(r.out)["claude"] == (source, source, 0), r.all
+
+
+def _link(target, link):
+    """A directory symlink, or without the privilege a junction; None when the machine allows neither."""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return "symlink"
+    except OSError as e:
+        first = e
+    r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True)
+    if r.returncode == 0:
+        return "junction"
+    print(f"SKIP: no symlink ({first}) and no junction ({r.stderr.strip()})")
+    return None
+
+
+def test_r5_codex_leaves_a_dropped_skill_that_holds_a_link_and_reports_it():
+    for depth in ("top", "nested"):
+        home, snap = h.fresh("sync_h"), h.fresh("sync_s") / "snap"
+        _codex_home(home)
+        skill = _dropped()[1]
+        folder = home / ".codex" / "skills" / skill
+        _w(folder / "SKILL.md", "dropped skill\n")
+        outside = h.fresh("sync_outside")
+        _w(outside / "keep.txt", "operator data\n")
+        parent = folder if depth == "top" else folder / "ref" / "deep"
+        parent.mkdir(parents=True, exist_ok=True)
+        if _link(outside, parent / "linked") is None:
+            return
+        r = _install("codex", home, snap)
+        assert (folder / "SKILL.md").is_file() and (parent / "linked" / "keep.txt").is_file(), (depth, r.all)
+        assert (outside / "keep.txt").read_text(encoding="utf-8") == "operator data\n"
+        assert not (snap / "moved-out" / "skills" / skill).exists(), (depth, "moved")
+        lines = [l for l in r.out.splitlines() if f"skills/{skill}" in l]
+        assert lines and not [l for l in lines if "moved into the snapshot" in l], (depth, r.out)
+        os.rmdir(parent / "linked")  # removes the link only
 
 
 if __name__ == "__main__":

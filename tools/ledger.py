@@ -1500,8 +1500,10 @@ def reply_verdicts(text: str) -> tuple[set[str], bool]:
     """(verdicts stated, refused). Delivery opens on exactly {"APPROVE"} with refused False; `refused` is
     True when an approving reply also has a line that reads as a refusal, or a VERDICT line names no known word."""
     approve, others, unknown_label, negative = False, set(), False, False
-    old = [INVISIBLE_RE.sub("", l).replace("\xa0", " ") for l in text.splitlines()]
-    if not any(OLD_APPROVE.match(l) for l in old) or any(OLD_NEGATIVE.match(l) or OLD_BLOCKED.match(l) for l in old):
+    raw_lines = text.splitlines()  # the old reader read the reply as it came: nothing removed before its patterns
+    both = raw_lines + [INVISIBLE_RE.sub("", l).replace("\xa0", " ") for l in raw_lines]
+    if (not any(OLD_APPROVE.match(l) for l in raw_lines)
+            or any(OLD_NEGATIVE.match(l) or OLD_BLOCKED.match(l) for l in both)):
         negative = True  # only matters when the newer reading finds an approval
     for raw in text.splitlines():
         plain = DECORATION_RE.sub("", INVISIBLE_RE.sub("", raw).replace("\xa0", " "))
