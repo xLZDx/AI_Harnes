@@ -1164,3 +1164,5 @@ HK-GIT-LOAD.1 | SHORTCOMING | To meet the time limit per test file the runner to
 HK-GIT-LOAD.2 | SUCCESS | Before downloading a git for the stand its tools folder was listed, and one was there. Rule: list what a machine already has before installing.
 
 HK-GIT-LOAD.3 | SUCCESS | The git calls of every command were listed before anything was changed; that showed which questions one open process can answer and that the diff could stay as it was. Rule: list the calls of a full cycle first, then replace the frequent and simple ones only.
+
+HK-GIT-LOAD.3 | FAILURE | The first version asked the open process also what HEAD names; an answer of the right form but for another question could have bound evidence to the wrong commit. Layer: author; found by GPT-PM. Rule: a shared stream answers only questions whose answer can be checked against the question (a content hash, the same id); everything that can move is asked afresh.
