@@ -1,6 +1,7 @@
 """HK-HOOK-GROUP.3: the fast ledger (bulk history reads kept for one command) decides exactly as main did before the sprint.
 
-Plain Python, no pytest: `python -u tests/test_s54_ledger_speed.py [name-filter]`. Independent tests run at the same
+Plain Python, no pytest: `python -u tests/test_s54_ledger_speed.py [name-filter]`. The cases named in DAMAGE_AND_GAPS
+(changed git output, changes before the lock) run in test_s54_ledger_damage.py, so that each file stays short. Independent tests run at the same
 time in their own processes (hv2.run_all). Every repository, ledger, hook state,
 PM Bridge log lives under the hv2 temp folder. The baseline tool is `git archive f2ec681` in a temp folder.
 """
@@ -711,7 +712,7 @@ def test_unusual_paths_and_config_give_the_same_file_answers_as_main():
             git(repo, "update-index", "--add", "--cacheinfo", f"{mode},{oid},{path}")
         for path in remove:
             git(repo, "update-index", "--force-remove", path)
-        parents = [git(repo, "rev-parse", "HEAD")] if parents is None else parents
+        parents = [h.head(repo)] if parents is None else parents
         sha = git(repo, "commit-tree", *[x for p in parents for x in ("-p", p)], "-m", msg, git(repo, "write-tree"))
         git(repo, "update-ref", "refs/heads/main", sha)
         return sha
@@ -751,12 +752,15 @@ def test_unusual_paths_and_config_give_the_same_file_answers_as_main():
     new, old = load_module(NEW, "s54_new"), load_module(baseline(), "s54_old")
     wrong = []
     parents_of = {name: git(repo, "rev-list", "--parents", "-n", "1", sha).split()[1:] for name, sha in c.items()}
+    line_of = {sha: " ".join([sha, *parents_of[name]]) for name, sha in c.items()}
 
     def answers(mod, name):
         sha, parents = c[name], parents_of[name]
         return (mod._docs_or_tests_only(sha), mod.commit_code_paths(sha),
                 mod._commit_product_diff_hash(parents[0], sha) if parents else "")
 
+    ask = old.git  # the parents of a commit depend on no setting of `configs`: asked once above, not for each setting
+    old.git = lambda *a, **kw: line_of[a[4]] if a[:4] == ("rev-list", "--parents", "-n", "1") else ask(*a, **kw)
     with inside(b), ThreadPoolExecutor(6) as pool:
         for label, settings in configs.items():
             for k, v in settings:
@@ -809,7 +813,7 @@ def test_is_ancestor_equals_merge_base_on_merges_roots_unreachable_and_new_commi
     nodes = [r1, a, b1, b2, m, r2, x, r3, octo, lost]
 
     mod = load_module(NEW, "s54_ledger")
-    merge_bases = []
+    merge_bases, git_says = [], {}  # git's answer for two existing commits never changes, so each pair is asked once
     real_run = subprocess.run
 
     def counting(cmd, *args, **kw):
@@ -818,12 +822,13 @@ def test_is_ancestor_equals_merge_base_on_merges_roots_unreachable_and_new_commi
         return real_run(cmd, *args, **kw)
 
     def check(ids, first):
-        pairs = [(p, q) for p in ids for q in ids]
+        pairs = [(p, q) for p in ids for q in ids if (p, q) not in git_says]
         with ThreadPoolExecutor(6) as pool:
             codes = list(pool.map(lambda x: real_run(["git", "merge-base", "--is-ancestor", *x], cwd=str(repo),
                                                      capture_output=True).returncode, pairs))
         assert set(codes) <= {0, 1}, codes
-        want = {x: code == 0 for x, code in zip(pairs, codes)}
+        git_says.update({x: code == 0 for x, code in zip(pairs, codes)})
+        want = {(p, q): git_says[p, q] for p in ids for q in ids}
         assert any(want.values()) and not all(want.values())
         mod._reset_memo()
         merge_bases.clear()
@@ -898,10 +903,10 @@ def test_a_write_starts_at_most_20_git_processes_with_200_recorded_runs():
     runs.append(b.entry(shas[-1], start=now))
     verify = ["verify", "S1-T3", "--result", "pass", "--evidence", "e", "--by", TESTER]
     single = {}
-    for size in (5, 25):  # single calls: a few runs are enough to show that they grow with the registry
+    for size in (5, 15):  # single calls: a few runs are enough to show that they grow with the registry
         b.agents(runs[-size:])
         single[size], _, _ = _count(b, f"off{size}", *verify, store=False)
-    off = single[25]
+    off = single[15]
     assert off > single[5], ("single calls do not grow with the runs", single)
     b.agents(runs)
     n, calls, _ = _count(b, "verify", *verify)
@@ -1018,8 +1023,16 @@ def test_only_snapshot_version_5_counts():
     assert not wrong, wrong
 
 
-# slots a test occupies: the processes it keeps busy at once (default 1); the longest come first
-if __name__ == "__main__":
+DAMAGE_AND_GAPS = ("test_cut_", "test_every_damage_", "test_replace_refs_", "test_shallow_", "test_a_commit_that_appears_",
+                   "test_a_branch_that_moves_", "test_a_ledger_record_")
+
+
+def main(damage):
     only = sys.argv[1:]
-    sys.exit(h.run_all({k: f for k, f in list(globals().items())
-                        if k.startswith("test_") and (not only or any(o in k for o in only))}, workers=8))
+    return h.run_all({k: f for k, f in list(globals().items())
+                      if k.startswith("test_") and k.startswith(DAMAGE_AND_GAPS) == damage
+                      and (not only or any(o in k for o in only))}, workers=9)
+
+
+if __name__ == "__main__":
+    sys.exit(main(damage=False))

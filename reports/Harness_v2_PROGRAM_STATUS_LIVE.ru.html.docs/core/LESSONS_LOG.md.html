@@ -1156,4 +1156,8 @@ HK-TEST-SPEED | SHORTCOMING | The stand was recorded as having no Citrix, and th
 HK-TEST-SPEED | SHORTCOMING | After the 5 s hangs were gone the cause was called solved, although each start was still 5 to 7 times slower than on the weaker machine; the injected library was found only after an hour of work on the tests. Layer: coordinator. Rule: after a fix compare the plain unit cost with a healthy machine, and list the modules inside a trivial process before rewriting the program that suffers.
 
 HK-TEST-SPEED | SUCCESS | Counting the git starts per case gave a lower limit for the run time, which showed at once that more workers could not reach the aim. Rule: before adding parallel work, divide the number of process starts by the starts per second of the machine.
+
+HK-TEST-SPEED | SHORTCOMING | The operator was asked to restart and used &quot;shut down&quot;, which with fast startup restores the old kernel; the round was lost. Layer: coordinator. Rule: when a driver must go, ask for &quot;Restart&quot; by name and check the boot type (Kernel-Boot event 27) before measuring.
+
+HK-TEST-SPEED | SUCCESS | The same measuring scripts before and after the restart showed the share of the driver at once: 73 to 12 ms per start. Rule: keep the measuring script and run it unchanged on both sides of a change.
 </pre></main></body></html>
