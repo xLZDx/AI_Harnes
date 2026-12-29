@@ -1224,4 +1224,6 @@ HK-SYNC.2 | SHORTCOMING | A strict folder walk was added to the installer and tr
 HK-SYNC | SHORTCOMING | A sprint planned as three small tasks took ten code commits and twenty-odd external review requests, because the verdict reader was opened as a side remark in the middle and every fix commit was recorded under all three tasks. Layer: coordinator. Rule: a new wish that arrives during the review stage becomes its own task with its own criteria and examples before the first edit, or goes to the next sprint.
 
 HK-SYNC.1 | SHORTCOMING | A new check in the delivery path asked git about every commit of every task, and the file that counts git starts was not among the tests run after the change; only the sprint regression found it. Layer: coordinator&#x27;s test selection. Rule: a change in ledger.py&#x27;s delivery path also runs tests/test_hk_git_load.py.
+
+HK-SYNC.2 | FAILURE | Four internal review rounds looked at links and missed that a name from the manifest was matched against whatever had that name, a folder included; the external sprint review found it. Layer: internal review. Rule: before an installer moves or removes anything, check the kind of the target (plain file or folder as expected) as well as its name and links.
 </pre></main></body></html>

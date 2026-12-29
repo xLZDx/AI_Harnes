@@ -142,10 +142,11 @@ def restore_script(home: Path, snap: Path) -> str:
 
 
 def _skill_conflicts(source: Path, home: Path) -> list[str]:
-    """Places where writing the shipped skills file by file would leave the home through a link or hit a file where a
-    folder belongs (or the reverse)."""
+    """Places where writing the shipped skills, agents, prompts and hooks file by file would leave the home through a
+    link or hit a file where a folder belongs (or the reverse)."""
     bad = []
-    for src in (source / "skills", *(source / "skills").rglob("*")):
+    for src in (q for sub in ("skills", "agents", "prompts", "hooks") if (source / sub).is_dir()
+                for q in (source / sub, *(source / sub).rglob("*"))):
         if "__pycache__" in src.parts:
             continue
         dst = home / src.relative_to(source)
@@ -238,7 +239,7 @@ def install(home: Path, snap: Path, source: Path) -> int:
         dropped_agents = set(manifest.get("dropped_agents", []))
         for p in sorted((home / "agents").glob("*.toml")):
             if p.stem in dropped_agents and p.name not in ship:
-                if p.is_symlink() or p.is_junction():
+                if p.is_symlink() or p.is_junction() or not p.is_file():  # only a plain file is an agent
                     linked.append(f"agents/{p.name}")
                     continue
                 _move_out(p, snap / "moved-out" / "agents" / p.name)
@@ -253,7 +254,7 @@ def install(home: Path, snap: Path, source: Path) -> int:
             p = home / "skills" / name
             if (source / "skills" / name).exists():
                 continue
-            if name in linked_skills:
+            if name in linked_skills or _holds_link(p):  # asked again right before the move
                 linked.append(f"skills/{name}")  # a link, or a folder with a link inside: left in place
             elif p.is_dir():
                 _move_out(p, snap / "moved-out" / "skills" / name)
@@ -292,7 +293,7 @@ def install(home: Path, snap: Path, source: Path) -> int:
     for name in moved:
         print(f"moved into the snapshot (dropped from the harness): {name}")
     for name in linked:
-        print(f"dropped from the harness but left in place (it is a link or holds one): {name}")
+        print(f"dropped from the harness but left in place (not a plain file, or a link or holds one): {name}")
     old_hooks = (old_cfg.get("hooks") or {})
     dropped = [f"{ev}: {h.get('command') or h.get('commandWindows')}" for ev, gs in old_hooks.items() for g in gs
                for h in g.get("hooks", []) if _scripts(h) & replaced_scripts(new_cfg)]

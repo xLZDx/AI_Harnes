@@ -219,7 +219,7 @@ def _dropped_files(home: Path, payloads: list[tuple[Path, Path]]) -> tuple[list[
                 found = [Path(root) / n for n in (*dirs, *names)]
                 entries += found
                 dirs[:] = [d for d in dirs if not _destination_link_kind(Path(root) / d)]
-        if any(map(_destination_link_kind, entries)):
+        if any(map(_destination_link_kind, entries)) or (item.parts[0] == "agents" and not path.is_file()):
             linked.append(item.as_posix())
             continue
         files += [p.relative_to(home) for p in (entries if path.is_dir() else [path]) if p.is_file()]
@@ -1840,7 +1840,7 @@ def _install_frozen_source(home: Path, snap: Path, source: Path, home_key: str) 
     for name in empty_dropped:
         print(f"removed, held only empty folders (dropped from the harness): {name}")
     for name in linked_dropped:
-        print(f"dropped from the harness but left in place (contains a link): {name}")
+        print(f"dropped from the harness but left in place (not a plain file, or a link or holds one): {name}")
     for c in kept_foreign:
         print("kept (not a harness hook): " + c[:160])
     new_texts = {_hook_text(h) for v in new_cfg["hooks"].values() for g in v for h in g.get("hooks", [])}
