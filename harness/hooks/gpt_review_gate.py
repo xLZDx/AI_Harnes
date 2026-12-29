@@ -5,9 +5,9 @@ from codex_review_gate.py with the operator's explicit instruction to REPLACE th
 (currently suspended) Codex mandatory-review gate with this one, same granularity and
 same mechanics, only the reviewer and transport differ:
 
-  1. `git commit` is blocked unless src/cli/review.js (PM Bridge CLI) has been
-     invoked (ANY receipt, any round/final status) for this repo recently -- proves a
-     GPT review was at least ATTEMPTED for this gate.
+  1. `git commit` is never blocked (S25): without a recent receipt of src/cli/review.js
+     (PM Bridge CLI) for this repo it is allowed with a warning. A task commit gets no
+     GPT-PM review of its own (operator 2026-12-29); the review is a gate for the push.
   2. `git push` is blocked unless the MOST RECENT receipt for this repo has final=True --
      proves the gate's GPT consensus loop actually CONCLUDED, not just attempted once.
      See ~/.claude/CLAUDE.md "GPT Consensus Review (via PM Bridge)" -> "No push before
@@ -573,8 +573,8 @@ def main():
     #
     # Operator rule, 2026-08-26, stated after seeing a narrower first attempt: "цель не убрать или
     # сократить ревью а просто дать пм бридж право пушать когда есть квитанция." So review is not
-    # reduced anywhere -- the commit gate is untouched, every commit still requires a review
-    # attempt, and reviews still run before a push. What is dropped for this ONE repo is the
+    # reduced anywhere -- the commit path is untouched (a commit is allowed, with a warning when no
+    # receipt exists), and reviews still run before a push. What is dropped for this ONE repo is the
     # requirement that the consensus loop have CONCLUDED, because pm-bridge is the transport that
     # produces those receipts: a defect in it otherwise blocks shipping its own fix, and the more
     # broken it is the more firmly it is locked. Gate A ended with a session offering the operator

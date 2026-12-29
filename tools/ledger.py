@@ -1667,6 +1667,21 @@ def unverified_tasks(sprint: dict) -> list[str]:
     return pending
 
 
+def unreviewed_tasks(sprint: dict) -> list[str]:
+    """Non-blocked tasks without an accepted internal review that still covers their code. A trivial task needs none.
+    With one GPT-PM review per sprint this is the only review a task commit gets before the sprint review."""
+    pending = []
+    for t in sprint.get("tasks", []):
+        r = t.get("review") or {}
+        if not t.get("blocked") and t.get("risk") != "trivial" and (
+                r.get("result") != "accepted" or not _evidence_fresh(t, r.get("task_commit"))):
+            pending.append(t["id"])
+    return pending
+
+
+REVIEW_HINT = "; record it with `ledger.py review <id> --result accepted --by <reviewer roles>` after the task's latest product code"
+
+
 def pushes_to_origin(remote: str | None, url: str | None) -> bool:
     """True when Git's pre-push arguments name origin: by name, or by origin's one push URL. A push to a literal URL
     hands the hook that URL as both arguments."""
@@ -1865,6 +1880,9 @@ def c_approve(a, d):
         pending = unverified_tasks(s)
         if pending:
             sys.exit(f"ledger: sprint {sprint_id} has task(s) without a passing verify: {', '.join(pending)}{STALE_HINT}")
+        pending = unreviewed_tasks(s)
+        if pending:
+            sys.exit(f"ledger: sprint {sprint_id} has task(s) without an accepted internal review: {', '.join(pending)}{REVIEW_HINT}")
         reg = s.get("regression") or {}
         last_task_run = max(
             (_verify_end(t) for t in s.get("tasks", []) if not t.get("blocked")),
@@ -2105,6 +2123,11 @@ def c_check_approval(a, d):
         pending = unverified_tasks(sprint)
         if pending:
             print(f"push blocked: sprint {sprint['id']} has task(s) without a passing verify: {', '.join(pending)}{STALE_HINT}",
+                  file=sys.stderr)
+            return 1
+        pending = unreviewed_tasks(sprint)
+        if pending:
+            print(f"push blocked: sprint {sprint['id']} has task(s) without an accepted internal review: {', '.join(pending)}{REVIEW_HINT}",
                   file=sys.stderr)
             return 1
     bad = []
