@@ -6,7 +6,8 @@ Kill switch for the push check: HARNESS_SKIP_APPROVAL=1 (recorded as an event, s
 
 Git answers that cannot change (a commit's parents and time, the diff between two trees, a commit's file list) are
 read in bulk and kept only while one command runs; nothing of them is written to disk. Refs, HEAD, the work tree,
-config and remotes are always asked. HARNESS_LEDGER_BULK=off asks git one question per process instead.
+config and remotes are always asked. Objects and revisions are asked from one `git cat-file --batch-command` that is
+open only while a command runs. HARNESS_LEDGER_BULK=off asks git one question per process instead.
 """
 from __future__ import annotations
 
@@ -84,11 +85,99 @@ def _text(raw: bytes) -> str:
     return raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
+class _Session:
+    """One `git cat-file --batch-command` that stays open while a ledger command runs and answers its questions about
+    objects and revisions, instead of one git process per question. Any answer that is not exactly as expected, and the
+    end of the process, closes it for good: `ask` gives None and the caller asks git in the old way."""
+
+    AT_ONCE = 50  # requests written before the answers are read; together below 4096 bytes, so writing never blocks
+    COMMITTER_RE = re.compile(rb"committer [^\n]*> ([0-9]{1,15}) [+-][0-9]{4}")
+
+    def __init__(self):
+        self.proc, self.closed = None, False
+
+    def ask(self, verb: str, names: list[str]) -> list[tuple[list[str], bytes]] | None:
+        """[(words of the answer line, content)] for `verb` (info or contents) of every name, in order."""
+        found = []
+        try:
+            for at in range(0, len(names), self.AT_ONCE):
+                part = names[at:at + self.AT_ONCE]
+                if self.closed:
+                    return None
+                if self.proc is None:
+                    self.proc = subprocess.Popen(["git", "cat-file", "--batch-command"], stdin=subprocess.PIPE,
+                                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                self.proc.stdin.write("".join(f"{verb} {n}\n" for n in part).encode("ascii"))
+                self.proc.stdin.flush()
+                for _ in part:
+                    line = self.proc.stdout.readline()
+                    if not line.endswith(b"\n"):
+                        raise ValueError("the answer ended")
+                    words, content = _text(line).split(), b""
+                    if verb == "contents" and len(words) == 3 and words[2].isdigit():
+                        content = self.proc.stdout.read(int(words[2]) + 1)
+                        if len(content) != int(words[2]) + 1 or not content.endswith(b"\n"):
+                            raise ValueError("the content was cut")
+                        content = content[:-1]
+                    found.append((words, content))
+        except (OSError, ValueError):
+            self.close()
+            return None
+        return found
+
+    def commits(self, ids: list[str]) -> dict[str, tuple[int, str, tuple[str, ...]]] | None:
+        """id -> (commit time, tree, parents). The content must hash to the id, so a changed or cut one is never used."""
+        answers = self.ask("contents", ids)
+        if answers is None:
+            return None
+        rows = {}
+        for i, (words, content) in zip(ids, answers):
+            digest = hashlib.new("sha1" if len(i) == 40 else "sha256", b"commit %d\0" % len(content) + content)
+            if words[:2] != [i, "commit"] or digest.hexdigest() != i:
+                return None
+            header = content.split(b"\n\n", 1)[0].split(b"\n")
+            parents = []
+            for line in header[1:]:
+                if not line.startswith(b"parent "):
+                    break
+                parents.append(line[7:].decode("ascii", "replace"))
+            when = [m for m in map(self.COMMITTER_RE.fullmatch, header) if m]
+            tree = header[0][5:].decode("ascii", "replace")
+            if not header[0].startswith(b"tree ") or not _full(tree, *parents) or len(when) != 1:
+                return None  # an unusual commit: git reads it
+            rows[i] = (int(when[0][1]), tree, tuple(parents))
+        return rows
+
+    def commit_id(self, rev: str) -> str | None:
+        """The commit `rev` names now (refs are read again for every question), None when there is any doubt."""
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,300}", rev):
+            return None
+        answers = self.ask("info", [rev + "^{commit}"])
+        words = answers[0][0] if answers else []
+        return words[0] if len(words) == 3 and words[1] == "commit" and _full(words[0]) else None
+
+    def close(self) -> None:
+        proc, self.proc, self.closed = self.proc, None, True
+        if proc is None:
+            return
+        try:
+            proc.stdin.close()  # git ends when its input ends
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        proc.stdout.close()
+
+
 class _Repo:
     """What one command has learned about one repository. `usable` is False when answers must not be remembered."""
 
     def __init__(self, common: Path):
         self.common = common
+        self.session = _Session() if _COMMAND and git is _GIT else None  # none for a program that imports this file
         self.usable = self._plain_history()
         self.commits: dict[str, tuple[int, str, tuple[str, ...]]] = {}  # id -> (commit time, tree, parents)
         self.present: dict[str, bool] = {}  # id -> it is a commit in this repository now
@@ -100,6 +189,15 @@ class _Repo:
             return False
         if (self.common / "shallow").exists() or (self.common / "info" / "grafts").exists():
             return False
+        if self.session and not (self.common / "reftable").exists():
+            try:  # the two places where git keeps refs; any file there, also a broken one, counts as a replace ref
+                packed = self.common / "packed-refs"
+                if packed.exists() and b" refs/replace/" in packed.read_bytes():
+                    return False
+                folder = self.common / "refs" / "replace"
+                return not folder.exists() or not any(p.is_file() for p in folder.rglob("*"))
+            except OSError:
+                pass  # ask git
         replaced = _git_bytes(["for-each-ref", "--count=1", "--format=%(objectname)", "refs/replace"])
         return replaced is not None and not replaced.strip()
 
@@ -110,8 +208,12 @@ class _Repo:
         ask = [i for i in dict.fromkeys(ids) if _full(i) and i not in self.present]
         if not ask:
             return
-        out = _git_bytes(["cat-file", "--batch-check"], "".join(i + "\n" for i in ask))
-        rows = [] if out is None or not out.endswith(b"\n") else [line.split() for line in _text(out).splitlines()]
+        answers = self.session.ask("info", ask) if self.session else None
+        if answers is not None:
+            rows = [words for words, _ in answers]
+        else:
+            out = _git_bytes(["cat-file", "--batch-check"], "".join(i + "\n" for i in ask))
+            rows = [] if out is None or not out.endswith(b"\n") else [line.split() for line in _text(out).splitlines()]
         if len(rows) != len(ask) or any(row[:1] != [i] for row, i in zip(rows, ask)):  # one answer per id, in order
             return
         self.present.update(dict.fromkeys(ask, False))  # forgotten when the lock is taken (_under_lock)
@@ -119,11 +221,42 @@ class _Repo:
             if len(parts) == 3 and parts[1] == "commit":
                 self.present[parts[0]] = True
         missing = [i for i in ask if self.present.get(i) and i not in self.commits]
-        if missing:
+        if missing and not self._walk_history(missing):
             # what is already in the graph (and still exists) has its whole history there, so it need not be read again
             known = [i for i, ok in self.present.items() if ok and i in self.commits]
             if not self._read_history(missing, known):
                 self._read_history(missing, [])
+
+    WALK_LIMIT = 64  # commits read one by one through the session; a longer history is one rev-list
+
+    def _walk_history(self, wanted: list[str]) -> bool:
+        """Read `wanted` and every ancestor not in the graph yet through the open session. False: nothing was added."""
+        rows, level = {}, list(wanted)
+        while level and self.session:
+            if len(rows) + len(level) > self.WALK_LIMIT:
+                return False
+            found = self.session.commits(level)
+            if found is None:
+                return False
+            rows.update(found)
+            level = [p for p in dict.fromkeys(p for row in found.values() for p in row[2])
+                     if p not in rows and p not in self.commits]
+        if level:
+            return False
+        self.commits = {**self.commits, **rows}
+        return True
+
+    def reachable(self, i: str) -> set[str] | None:
+        """`git rev-list i` as a set for an existing commit, else None (ask git)."""
+        if not self.commit(i):
+            return None
+        seen, stack = {i}, [i]
+        while stack:
+            for p in self.commits[stack.pop()][2]:
+                if p not in seen:
+                    seen.add(p)
+                    stack.append(p)
+        return seen
 
     def _read_history(self, wanted: list[str], known: list[str]) -> bool:
         out = _git_bytes(["rev-list", "--no-commit-header", "--format=%H %ct %T %P", "--ignore-missing", "--stdin"],
@@ -295,6 +428,8 @@ def _list_sections(out: str, shas: list[str]) -> dict[str, list[str]] | None:
 _REPOS: dict[tuple, _Repo] = {}
 _COMMON: dict[tuple, Path] = {}
 _DIGESTS: dict[tuple[str, str], str] = {}
+_GIT = git  # to notice a replaced git(): its answers must not be passed by
+_COMMAND: list = []  # not empty while main() runs: only then a git process may stay open
 _SEED: list = []  # the ledger last loaded: its commit ids are read in bulk
 
 
@@ -329,7 +464,21 @@ def _repo() -> _Repo | None:
     return repo if repo.usable else None
 
 
+def _commit_id(rev: str) -> str | None:
+    """The commit `rev` names now, from the open git process; None: ask git."""
+    repo = _repo()
+    return repo.session.commit_id(rev) if repo and repo.session else None
+
+
+def _reachable(i: str | None) -> set[str] | None:
+    repo = _repo() if _full(i) else None
+    return repo.reachable(i) if repo else None
+
+
 def _reset_memo() -> None:
+    for repo in _REPOS.values():
+        if repo.session:
+            repo.session.close()
     for store in (_REPOS, _COMMON, _DIGESTS, _CLASSIFIED):
         store.clear()
 
@@ -391,14 +540,14 @@ def now() -> str:
 
 
 def head() -> str:
-    h = git("rev-parse", "--verify", "HEAD^{commit}")
+    h = _commit_id("HEAD") or git("rev-parse", "--verify", "HEAD^{commit}")
     if not re.fullmatch(r"[0-9a-f]{40,64}", h):
         raise GitError(f"unexpected HEAD value {h!r}")
     return h
 
 
 def resolve(rev: str) -> str:
-    return git("rev-parse", "--verify", f"{rev}^{{commit}}")
+    return _commit_id(rev) or git("rev-parse", "--verify", f"{rev}^{{commit}}")
 
 
 def load() -> dict:
@@ -1385,7 +1534,10 @@ def protected_delivery_base(target: str, tip: str, advertised: str | None = None
 
 
 def outgoing_commits(tip: str, base: str | None) -> set[str] | None:
-    return set(git("rev-list", f"{base}..{tip}").splitlines()) if base else None
+    if not base:
+        return None
+    after, before = _reachable(tip), _reachable(base)
+    return set(git("rev-list", f"{base}..{tip}").splitlines()) if after is None or before is None else after - before
 
 
 def origin_push_url() -> str:
@@ -1568,7 +1720,10 @@ def sprint_receipt_error(sprint: dict, outgoing_head: str, project: str, sprint_
                          base: str | None = None, target: str | None = None) -> str | None:
     """Revalidate every commit review and ensure all sprint commits lead to outgoing_head."""
     used = set()
-    published = set(git("rev-list", base).splitlines()) if base else set()
+    published = set()
+    if base:
+        known = _reachable(base)
+        published = set(git("rev-list", base).splitlines()) if known is None else known
     for task in sprint["tasks"]:
         recorded = task.get("commits", [])
         commits = [sha for sha in recorded if sha not in published]
@@ -2081,10 +2236,12 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     fn = globals()["c_" + a.cmd.replace("-", "_")]
     _reset_memo()
+    _COMMAND.append(a.cmd)
     try:
         return _run(a, fn)
     finally:
         _reset_memo()
+        _COMMAND.clear()
 
 
 def _warm(a) -> None:

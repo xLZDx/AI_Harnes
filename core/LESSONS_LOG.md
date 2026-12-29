@@ -1162,3 +1162,5 @@ HK-TEST-SPEED | SUCCESS | The same measuring scripts before and after the restar
 HK-GIT-LOAD.1 | SHORTCOMING | To meet the time limit per test file the runner took every processor, and the operator, who was working at the machine, saw 100 % again and again. Layer: coordinator. Rule: a run that uses every processor has low priority from the start, and repeated measurements go to the second laptop.
 
 HK-GIT-LOAD.2 | SUCCESS | Before downloading a git for the stand its tools folder was listed, and one was there. Rule: list what a machine already has before installing.
+
+HK-GIT-LOAD.3 | SUCCESS | The git calls of every command were listed before anything was changed; that showed which questions one open process can answer and that the diff could stay as it was. Rule: list the calls of a full cycle first, then replace the frequent and simple ones only.
