@@ -1144,4 +1144,10 @@ HK-TEST-SPEED.3 | SHORTCOMING | A test file held the fixed path of a scratch wor
 HK-TEST-SPEED | SUCCESS | The files that took 3 to 4 minutes take 25 to 42 s, mostly because their cases run at the same time; the first idea, fewer processes, gave only 14 to 47 %. Rule: before optimising the work of a slow test file, look at the idle processor; running the cases side by side is the larger and simpler gain.
 
 HK-TEST-SPEED | SHORTCOMING | The coordinator edited documents while two reviewers ran, and the installed registry marked their runs as &quot;product changed&quot;, so they had to run again. Layer: coordinator. Rule: while an agent whose run must count is at work, no file of that worktree changes, not even a document.
+
+HK-TEST-SPEED | SHORTCOMING | An approval of the whole sprint could not be recorded, because one row of the reviewer&#x27;s table began with &quot;Reject&quot; and the parser took it for a refusal; a second full review round was needed. Layer: ledger parser and the wording of the request. Rule: a review request says that no line except the verdict may begin with a verdict word, and asks for a short reply.
+
+HK-TEST-SPEED | SHORTCOMING | The first check after the installation sent `pytest` to a hook that does not judge it, and &quot;allowed&quot; looked like a broken gate. Layer: coordinator. Rule: a check of an installed gate uses an input that this gate must refuse and one that it must let pass.
+
+HK-TEST-SPEED | SUCCESS | Before the installation every target was compared with the source of the last merge, so it was known that no local edit would be lost, and one older file was recognised by its commit. Rule: compare the target with the old source before replacing it, not only with the new one afterwards.
 </pre></main></body></html>
