@@ -5,6 +5,7 @@ time in their own processes (hv2.run_all). Every repository, ledger, hook state,
 PM Bridge log lives under the hv2 temp folder. The baseline tool is `git archive f2ec681` in a temp folder.
 """
 import contextlib
+import copy
 import hashlib
 import importlib.util
 import io
@@ -42,15 +43,26 @@ def once(key, make):
         return _once[key]
 
 
+def for_the_run(name, build):
+    """A folder built once for all case processes of the run; `build(folder)` fills it. Read only afterwards."""
+    whole = h.TMP / name
+    if not whole.is_dir():
+        made = h.fresh("s54_make")
+        build(made)
+        try:
+            made.rename(whole)  # whole or not at all; another process may have been first
+        except OSError:
+            return whole if whole.is_dir() else made
+    return whole
+
+
 def baseline():
-    def make():
-        dst = h.fresh("s54_base")
+    def fill(dst):
         raw = subprocess.run(["git", "archive", BASELINE, "tools", "harness"], cwd=str(h.SRC), capture_output=True,
                              check=True).stdout
         with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
             tar.extractall(dst)
-        return dst / "tools" / "ledger.py"
-    return once("base", make)
+    return once("base", lambda: for_the_run("s54_base", fill) / "tools" / "ledger.py")
 
 
 def git(repo, *args):
@@ -82,6 +94,18 @@ class Box:
         else:
             self.ledger_file = self.repo / ".harness" / "ledger.json"
         self.own_ledger = own_ledger
+
+    def twin(self, label):
+        """The same repository with an own copy of the ledger and of the recorded runs, so that commands which write
+        only the ledger can run at the same time."""
+        assert self.own_ledger
+        other = copy.copy(self)
+        folder = self.parent / f"twin-{label}"
+        shutil.copytree(self.state, folder / "state")
+        other.state = folder / "state"
+        other.ledger_file = folder / "ledger.json"
+        shutil.copyfile(self.ledger_file, other.ledger_file)
+        return other
 
     def env(self, extra=None):
         env = {"HARNESS_HOOK_STATE": str(self.state), "HARNESS_PM_BRIDGE_MESSAGES": str(self.pm), **DATES}
@@ -274,8 +298,7 @@ def _link(b, sha, tool=None):
 
 def fake_git():
     """A git.exe that logs every call, fails a chosen subcommand, and otherwise forwards to the real git."""
-    def make():
-        d = h.fresh("s54_fakegit")
+    def fill(d):
         (d / "git.cs").write_text(r'''
 using System; using System.Diagnostics; using System.IO;
 class P { static int Main(string[] args) {
@@ -315,8 +338,7 @@ class P { static int Main(string[] args) {
         csc = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
         subprocess.run([str(csc), "/nologo", f"/out:{d / 'git.exe'}", str(d / "git.cs")], check=True,
                        capture_output=True)
-        return d
-    return once("fakegit", make)
+    return once("fakegit", lambda: for_the_run("s54_fakegit", fill))
 
 
 def fake_env(log, fail="", mangle=""):
@@ -556,24 +578,29 @@ def _case_stray():
 def _cut_case(name, case):
     b, args, passed = case
     wrong, mangled = [], 0
-    saved = b.ledger_file.read_bytes()
+    modes = ("", "empty", "half", "nofirst", "garbage", "lastitem", "half@diff-tree", "lastitem@diff-tree",
+             "lastitem@rev-list", "half@cat-file",
+             "lastsection", "lasttwo", "lastsection@diff-tree", "lasttwo@diff-tree")
+    twins = [b.twin(i) for i in range(len(modes))]  # every mode starts from the same ledger
     log = b.parent / "git.log"
     log.write_text("")
     r = b.run(*args, env={**fake_env(log), "HARNESS_LEDGER_BULK": "off"})
     assert not passed(b, r), (name, "single calls do not refuse, the case is empty", r.all)
     assert not [l for l in log.read_text().splitlines() if "--stdin" in l or "--batch-check" in l], "off used bulk"
-    for mode in ("", "empty", "half", "nofirst", "garbage", "lastitem", "half@diff-tree", "lastitem@diff-tree",
-                 "lastitem@rev-list", "half@cat-file",
-                 "lastsection", "lasttwo", "lastsection@diff-tree", "lasttwo@diff-tree"):
-        b.ledger_file.write_bytes(saved)
+
+    def one(twin, mode):
+        log = twin.ledger_file.with_name("git.log")
         log.write_text("")
-        r = b.run(*args, env=fake_env(log, mangle=mode))
-        text = log.read_text()
+        return twin.run(*args, env=fake_env(log, mangle=mode)), log.read_text()
+
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(one, twins, modes))
+    for twin, mode, (r, text) in zip(twins, modes, results):
         if mode:
             mangled += "MANGLED" in text
         else:
             assert "--stdin" in text or "--batch-check" in text, (name, "no bulk call at all")
-        if passed(b, r) or "Traceback" in r.err:
+        if passed(twin, r) or "Traceback" in r.err:
             wrong.append((name, mode or "unchanged", r.rc, r.err.strip()[-120:]))
     assert mangled >= 8, (name, "the output was hardly ever changed", mangled)
     assert not wrong, ("passed although single calls refuse", wrong)
@@ -723,7 +750,14 @@ def test_unusual_paths_and_config_give_the_same_file_answers_as_main():
                "quotepath-off": [("core.quotepath", "false")]}
     new, old = load_module(NEW, "s54_new"), load_module(baseline(), "s54_old")
     wrong = []
-    with inside(b):
+    parents_of = {name: git(repo, "rev-list", "--parents", "-n", "1", sha).split()[1:] for name, sha in c.items()}
+
+    def answers(mod, name):
+        sha, parents = c[name], parents_of[name]
+        return (mod._docs_or_tests_only(sha), mod.commit_code_paths(sha),
+                mod._commit_product_diff_hash(parents[0], sha) if parents else "")
+
+    with inside(b), ThreadPoolExecutor(6) as pool:
         for label, settings in configs.items():
             for k, v in settings:
                 git(repo, "config", k, v)
@@ -733,12 +767,9 @@ def test_unusual_paths_and_config_give_the_same_file_answers_as_main():
             new._prefetch_parent_diffs(list(c.values()))
             new._repo().file_lists(list(c.values()))
             assert new._repo().answers, "nothing was read in bulk"
-            for name, sha in c.items():
-                parents = git(repo, "rev-list", "--parents", "-n", "1", sha).split()[1:]
-                want = (old._docs_or_tests_only(sha), old.commit_code_paths(sha),
-                        old._commit_product_diff_hash(parents[0], sha) if parents else "")
-                have = (new._docs_or_tests_only(sha), new.commit_code_paths(sha),
-                        new._commit_product_diff_hash(parents[0], sha) if parents else "")
+            wanted = dict(zip(c, pool.map(lambda n: answers(old, n), c)))  # one git question per process: side by side
+            for name in c:
+                want, have = wanted[name], answers(new, name)
                 if want != have:
                     wrong.append((label, name, want, have))
                 if label == "default":
@@ -787,8 +818,12 @@ def test_is_ancestor_equals_merge_base_on_merges_roots_unreachable_and_new_commi
         return real_run(cmd, *args, **kw)
 
     def check(ids, first):
-        want = {(p, q): real_run(["git", "merge-base", "--is-ancestor", p, q], cwd=str(repo),
-                                 capture_output=True).returncode == 0 for p in ids for q in ids}
+        pairs = [(p, q) for p in ids for q in ids]
+        with ThreadPoolExecutor(6) as pool:
+            codes = list(pool.map(lambda x: real_run(["git", "merge-base", "--is-ancestor", *x], cwd=str(repo),
+                                                     capture_output=True).returncode, pairs))
+        assert set(codes) <= {0, 1}, codes
+        want = {x: code == 0 for x, code in zip(pairs, codes)}
         assert any(want.values()) and not all(want.values())
         mod._reset_memo()
         merge_bases.clear()
@@ -812,14 +847,28 @@ def test_is_ancestor_equals_merge_base_on_merges_roots_unreachable_and_new_commi
 
 # ---- 5. a write starts at most 20 git processes --------------------------------------------------------
 
+def history(repo, changes):
+    """Commits on main made by one git process; `changes` is [(file, content)]. Returns their ids, the oldest first."""
+    before = git(repo, "rev-parse", "HEAD")
+    parts = []
+    for i, (rel, text) in enumerate(changes):
+        msg = f"c{i}"
+        parts.append(f"commit refs/heads/main\ncommitter t <t@t> {T0} +0000\ndata {len(msg)}\n{msg}\n"
+                     + ("from refs/heads/main^0\n" if i == 0 else "")
+                     + f"M 100644 inline {rel}\ndata {len(text)}\n{text}\n")
+    subprocess.run(["git", "fast-import", "--quiet"], cwd=str(repo), input="".join(parts).encode("ascii"), check=True,
+                   capture_output=True)
+    git(repo, "reset", "-q", "--hard", "main")
+    shas = git(repo, "rev-list", "--reverse", f"{before}..main").split()
+    assert len(shas) == len(changes)
+    return shas
+
+
 def _big_sprint(name):
     """3 tasks, 30 task commits (code then docs), 200 recorded tester runs with heads all over the history."""
     b = Box(name)
     b.ok("sprint-add", "--id", "S1", "--title", "t")
-    shas = []
-    for i in range(30):
-        rel = f"n{i}.md" if i % 3 == 2 else f"c{i}.py"
-        shas.append(commit(b.repo, rel, f"v = {i}\n", f"c{i}"))
+    shas = history(b.repo, [(f"n{i}.md" if i % 3 == 2 else f"c{i}.py", f"v = {i}\n") for i in range(30)])
     data = b.data()
     data["sprints"][0]["tasks"] = [
         {"id": f"S1-T{k + 1}", "title": "t", "criteria": [], "run": "", "risk": "local", "journey": False,
@@ -881,15 +930,7 @@ def test_a_write_starts_at_most_20_git_processes_with_200_recorded_runs():
 
 def test_link_commit_in_a_history_of_600_commits_starts_at_most_20_git_processes():
     b = Box("s54_long")
-    parts = []
-    for i in range(600):
-        msg = f"n{i}"
-        parts.append(f"commit refs/heads/main\ncommitter t <t@t> {T0} +0000\ndata {len(msg)}\n{msg}\n"
-                     + (f"from refs/heads/main^0\n" if i == 0 else "")
-                     + f"M 100644 inline f{i % 7}.py\ndata {len(str(i)) + 1}\n{i}\n\n")
-    subprocess.run(["git", "fast-import", "--quiet"], cwd=str(b.repo), input="".join(parts).encode(), check=True,
-                   capture_output=True)
-    git(b.repo, "reset", "-q", "--hard", "main")
+    history(b.repo, [(f"f{i % 7}.py", f"{i}\n") for i in range(600)])
     shas = git(b.repo, "rev-list", "--reverse", "main").split()
     assert len(shas) == 601
     b.ok("sprint-add", "--id", "S1", "--title", "t")
@@ -914,7 +955,7 @@ def test_two_writers_lose_no_record_in_12_rounds():
     b.ok("sprint-add", "--id", "S1", "--title", "t")
     b.ok("task-add", "--title", "linked")
     b.ok("task-add", "--title", "linked too")
-    shas = [commit(b.repo, f"f{i}.py", f"x = {i}\n", f"c{i}") for i in range(24)]
+    shas = history(b.repo, [(f"f{i}.py", f"x = {i}\n") for i in range(24)])
     for i in range(12):
         procs = [subprocess.Popen([h.PY, "-I", str(NEW), "link-commit", tid, "--head", shas[2 * i + k]],
                                   cwd=str(b.repo), env=h.base_env(b.env()), stdin=subprocess.DEVNULL,
@@ -946,7 +987,6 @@ def test_only_snapshot_version_5_counts():
     tests = commit(b.repo, "tests/test_a.py", "assert True\n", "tests")
     for sha in (c1, docs, tests):  # followers count when the task records them
         assert _link(b, sha).rc == 0
-    saved = b.ledger_file.read_bytes()
     now = time.time()
     cases = [("v4 clean on the tested commit", dict(head=c1, version=4), False),
              ("v4 clean on a docs-only follower", dict(head=docs, version=4), False),
@@ -963,11 +1003,14 @@ def test_only_snapshot_version_5_counts():
              ("snapshot_ok false", dict(head=c1, ok=False), False),
              ("snapshot_ok false v4", dict(head=c1, version=4, ok=False), False)]
     wrong = []
-    for name, spec, accepted in cases:
-        b.ledger_file.write_bytes(saved)
-        b.agents([b.entry(spec.pop("head"), start=now, **spec)])
-        r = b.run("verify", "S1-T1", "--result", "pass", "--evidence", "e", "--by", TESTER)
-        state = b.task("S1-T1")["state"]
+    twins = [b.twin(i) for i in range(len(cases))]  # every case starts from the same ledger
+    for twin, (_, spec, _) in zip(twins, cases):
+        twin.agents([b.entry(spec.pop("head"), start=now, **spec)])
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(lambda t: t.run("verify", "S1-T1", "--result", "pass", "--evidence", "e", "--by",
+                                                TESTER), twins))
+    for twin, (name, _, accepted), r in zip(twins, cases, results):
+        state = twin.task("S1-T1")["state"]
         good = (r.rc == 0 and state == "verified") if accepted else \
             (r.rc != 0 and state == "implemented" and "no confirmed finished" in r.err)
         if not good:

@@ -380,6 +380,9 @@ def test_other(): pass
 def test_two_results(): print("FAIL test_two_results"); 
 def test_says_pass_then_crashes(): print("PASS test_says_pass_then_crashes", flush=True); os._exit(7)
 def test_silent_exit_0(): sys.stdout.flush(); os._exit(0)
+def test_skip(): raise h.Skip("no gpu here")
+def test_skip_then_crash(): print("SKIPPED test_skip_then_crash: x", flush=True); os._exit(7)
+def test_skip_and_pass(): print("PASS test_skip_and_pass"); raise h.Skip("both")
 if __name__ == "__main__":
     if BREAK == "start": h.PY = "Z:/no/python.exe"
     sys.exit(h.run_all({n: globals()[n] for n in NAMES}, workers=3))
@@ -420,6 +423,31 @@ def test_a_file_without_a_selected_case_is_a_failure():
 def test_a_single_case_never_reads_like_the_whole_file():
     r = _parallel(["test_good", "test_two_results"], env={"HV2_CASE": "test_good"})
     assert r.rc == 0 and "SINGLE CASE test_good: passed" in r.out and "OK: " not in r.out, r.all
+
+
+def test_a_skipped_case_is_counted_apart_and_the_file_exits_0():
+    r = _parallel(["test_good", "test_skip"])
+    assert r.rc == 0 and "SKIPPED test_skip: no gpu here" in r.out.splitlines(), r.all
+    assert re.fullmatch(r"OK: 0 failing of 2 in \d+ s, 1 skipped", r.out.splitlines()[-1]), r.all
+
+
+def test_a_skip_line_followed_by_a_crash_is_a_failure():
+    r = _parallel(["test_good", "test_skip_then_crash"])
+    last = r.out.splitlines()[-1]
+    assert r.rc == 1 and last.startswith("FAILED: 1 failing of 2 in") and "skipped" not in last, r.all
+    assert "FAIL test_skip_then_crash (exit code 7" in r.out, r.all
+
+
+def test_skip_and_pass_from_one_case_is_a_failure():
+    r = _parallel(["test_good", "test_skip_and_pass"])
+    last = r.out.splitlines()[-1]
+    assert r.rc == 1 and last.startswith("FAILED: 1 failing of 2 in") and "skipped" not in last, r.all
+    assert "FAIL test_skip_and_pass (exit code 0" in r.out, r.all
+
+
+def test_a_skipped_case_never_adds_to_the_passed_cases():
+    r = _parallel(["test_good", "test_skip"])
+    assert [x for x in r.out.splitlines() if x.startswith("PASS ")] == ["PASS test_good"], r.all
 
 
 if __name__ == "__main__":

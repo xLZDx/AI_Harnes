@@ -1150,3 +1150,7 @@ HK-TEST-SPEED | SHORTCOMING | The first check after the installation sent `pytes
 HK-TEST-SPEED | SUCCESS | Before the installation every target was compared with the source of the last merge, so it was known that no local edit would be lost, and one older file was recognised by its commit. Rule: compare the target with the old source before replacing it, not only with the new one afterwards.
 
 HK-TEST-SPEED | SHORTCOMING | The stand was recorded as having no Citrix, and the operator had to correct it; it is installed there with its protection stopped, which was the best comparison for the cause. Also a reinstall was advised although stopping one service was enough. Layer: coordinator. Rule: before writing that a program is absent on a machine, list its programs, services and drivers there; try the smallest reversible switch before advising a reinstall.
+
+HK-TEST-SPEED | SHORTCOMING | After the 5 s hangs were gone the cause was called solved, although each start was still 5 to 7 times slower than on the weaker machine; the injected library was found only after an hour of work on the tests. Layer: coordinator. Rule: after a fix compare the plain unit cost with a healthy machine, and list the modules inside a trivial process before rewriting the program that suffers.
+
+HK-TEST-SPEED | SUCCESS | Counting the git starts per case gave a lower limit for the run time, which showed at once that more workers could not reach the aim. Rule: before adding parallel work, divide the number of process starts by the starts per second of the machine.

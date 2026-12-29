@@ -132,12 +132,12 @@ def commit(repo, rel, content, msg, *more_paras, env=None):
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(content, encoding="utf-8", newline="\n")
     assert git(repo, "add", rel).rc == 0
-    args = ["commit", "-q", "-m", msg]
+    args = ["-c", "maintenance.auto=false", "commit", "-q", "-m", msg]  # no clean-up process after each commit
     for m in more_paras:
         args += ["-m", m]
     r = git(repo, *args, env=env)
     assert r.rc == 0, r.all
-    return git(repo, "rev-parse", "HEAD").out.strip()
+    return head(repo)
 
 
 def tool(repo, script, *args, env=None, inp=None):
@@ -511,17 +511,27 @@ class _Watch:
         return False
 
 
+class Skip(Exception):
+    """Raised by a case that cannot run here. It is printed as SKIPPED and counted apart, never as passed."""
+
+
+_SKIPPED: list = []  # the names of the cases that were skipped in this process
+
+
 def run_case(name, fn, remaining=(), out=None) -> bool:
-    """Run one case under its time limit and print PASS or FAIL. True when it failed."""
+    """Run one case under its time limit and print PASS, SKIPPED or FAIL. True when it failed."""
     out = out or sys.stdout
-    watch, failure = _Watch(name, limit_of(fn), list(remaining), out), None
+    watch, failure, skipped = _Watch(name, limit_of(fn), list(remaining), out), None, None
     with watch:
         try:
             fn()
+        except Skip as e:
+            skipped = " ".join(str(e).split()) or "no reason given"
+            _SKIPPED.append(name)
         except BaseException:
             failure = traceback.format_exc(limit=4)
     if not watch.expired:
-        print(f"{'FAIL' if failure else 'PASS'} {name}", file=out)
+        print(f"SKIPPED {name}: {skipped}" if skipped else f"{'FAIL' if failure else 'PASS'} {name}", file=out)
     if failure:
         print(failure, end="", file=out)
     out.flush()
@@ -542,9 +552,9 @@ def _kill_children_of(proc):
 
 def _run_parallel(g, names, workers):
     """Each case in its own process of the same file, at most `workers` at a time. A case passes only when its process
-    ends with 0 AND its one result line is PASS. Everything else is a failure with a name: a crash, no result, two
+    ends with 0 AND its one result line is PASS; with SKIPPED instead it is counted as skipped. Everything else is a failure with a name: a crash, no result, two
     results, a process that cannot be started, an error of this runner. The end result counts every case of the file."""
-    passed, lock, started, took = [], threading.Lock(), time.monotonic(), {}
+    passed, skipped, lock, started, took = [], [], threading.Lock(), time.monotonic(), {}
     main_file = Path(sys.modules["__main__"].__file__)
     new_repo(fresh("first"))  # the template exists before the cases start, so none of them builds it again
     notes = TMP_ROOT / "case_times" / (main_file.name + ".json")  # only the order of the starts: the longest case first
@@ -563,37 +573,43 @@ def _run_parallel(g, names, workers):
             text = proc.communicate(timeout=limit)[0]
         except subprocess.TimeoutExpired:
             _kill_children_of(proc)
-            return False, [f"FAIL {name} (its process did not end within {limit:g} s)"]
+            return "FAIL", [f"FAIL {name} (its process did not end within {limit:g} s)"]
         lines = [l for l in text.splitlines() if not l.startswith("SINGLE CASE ")]
-        results = [l for l in lines if re.match(rf"(PASS|FAIL|NOT_RUN) {name}(\s|$)", l)]
-        ok = proc.returncode == 0 and results == [f"PASS {name}"]
-        if not ok and not any(l.startswith("FAIL ") for l in results):
+        results = [l for l in lines if re.match(rf"(PASS|FAIL|NOT_RUN|SKIPPED) {name}(\s|:|$)", l)]
+        result = "FAIL"
+        if proc.returncode == 0 and len(results) == 1:
+            if results[0] == f"PASS {name}":
+                result = "PASS"
+            elif results[0].startswith(f"SKIPPED {name}: "):
+                result = "SKIPPED"
+        if result == "FAIL" and not any(l.startswith("FAIL ") for l in results):
             lines.insert(0, f"FAIL {name} (exit code {proc.returncode}, result lines: {results or 'none'})")
-        return ok, lines
+        return result, lines
 
     def one(name):
         begun = time.monotonic()
         try:
-            ok, lines = child(name)
+            result, lines = child(name)
         except Exception as e:  # the case did not run or its result is lost: that is a failure of the case
-            ok, lines = False, [f"FAIL {name} (the runner: {type(e).__name__}: {e})"]
+            result, lines = "FAIL", [f"FAIL {name} (the runner: {type(e).__name__}: {e})"]
         with lock:
             took[name] = round(time.monotonic() - begun, 1)
             print("\n".join(lines), flush=True)
-            if ok:
-                passed.append(name)
+            if result != "FAIL":
+                (passed if result == "PASS" else skipped).append(name)
 
     with ThreadPoolExecutor(workers) as pool:
         for job in [pool.submit(one, n) for n in names]:
-            job.exception()  # a case whose result was not recorded is missing in `passed` and counts as failed
-    fails = [n for n in names if n not in passed]
+            job.exception()  # a case whose result was not recorded is in neither list and counts as failed
+    fails = [n for n in names if n not in passed and n not in skipped]
     try:
         notes.parent.mkdir(parents=True, exist_ok=True)
         notes.write_text(json.dumps({**last, **took}), encoding="utf-8")
     except OSError:
         pass
     print("slowest: " + ", ".join(f"{n} {t} s" for n, t in sorted(took.items(), key=lambda x: -x[1])[:8]))
-    print(f"{'FAILED' if fails else 'OK'}: {len(fails)} failing of {len(names)} in {time.monotonic() - started:.0f} s")
+    print(f"{'FAILED' if fails else 'OK'}: {len(fails)} failing of {len(names)} in {time.monotonic() - started:.0f} s"
+          + (f", {len(skipped)} skipped" if skipped else ""))
     return 1 if fails else 0
 
 
@@ -611,13 +627,13 @@ def run_all(g, workers=1):
             print(f"FAIL {single} (no such case in this file)")
             return 1
         failed = run_case(single, g[single])
-        print(f"SINGLE CASE {single}: {'FAILED' if failed else 'passed'}; the other cases of the file were not asked for")
+        print(f"SINGLE CASE {single}: {'FAILED' if failed else 'skipped' if _SKIPPED else 'passed'}; the other cases of the file were not asked for")
         return 1 if failed else 0  # never the line "OK: 0 failing", which stands for the whole file
     elif (count := int(os.environ.get("HV2_WORKERS") or workers)) > 1 and len(names) > 1:
         return _run_parallel(g, names, count)
     for i, name in enumerate(names):
         fails += run_case(name, g[name], names[i + 1:])
-    print(f"{'FAILED' if fails else 'OK'}: {fails} failing")
+    print(f"{'FAILED' if fails else 'OK'}: {fails} failing" + (f", {len(_SKIPPED)} skipped" if _SKIPPED else ""))
     return 1 if fails else 0
 
 

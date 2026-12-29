@@ -418,4 +418,4 @@ def test_protected_delivery_rejects_partial_coverage_when_another_sprint_is_unac
 
 
 if __name__ == "__main__":
-    raise SystemExit(h.run_all(globals()))
+    raise SystemExit(h.run_all(globals(), workers=12))

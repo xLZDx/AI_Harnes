@@ -835,8 +835,7 @@ def test_b_real_push_tar_completes_an_ordinary_copy():
 
 # ---- e1aa7e6: secret-word folders and extensions, file-level links, the slot check without a transfer, tar -U
 
-class Skip(Exception):
-    pass
+Skip = hv2.Skip
 
 
 def test_c_secret_word_folders_and_secret_extensions_are_not_transferred():
@@ -1598,17 +1597,4 @@ def test_g2_run_command_venv_option_is_not_restricted():
 
 
 if __name__ == "__main__":
-    failed = skipped = 0
-    tests = [(n, f) for n, f in list(globals().items()) if n.startswith("test_") and callable(f)]
-    for name, fn in tests:
-        try:
-            fn()
-            print(f"PASS {name}")
-        except Skip as exc:
-            skipped += 1
-            print(f"SKIPPED {name}: {exc}")
-        except (Exception, SystemExit) as exc:
-            failed += 1
-            print(f"FAIL {name}: {type(exc).__name__}: {exc}")
-    print(f"{len(tests) - failed - skipped} passed, {failed} failed, {skipped} skipped, {len(tests)} total")
-    sys.exit(1 if failed else 0)
+    sys.exit(hv2.run_all(globals(), workers=12))
