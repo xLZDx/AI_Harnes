@@ -1440,9 +1440,33 @@ def c_tokens(a, d):
 
 REQ_ID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 APPROVE_LINE = re.compile(r"^[\s*#>_]*(?:VERDICT\s*:\s*)?APPROVE[D]?[\s*_.]*$", re.I)
-NEGATIVE_LINE = re.compile(r"^[\s*#>_]*(?:VERDICT\s*:\s*)?(?:REVISE|REQUEST[_ ]CHANGES|MODIFY|REJECT|RESEND\b|NOT APPROVED)",
-                           re.I)
-HEAD_LINE = re.compile(r"^[\s*#>_]*HEAD\s*:\s*`?([0-9a-f]{7,64})", re.I | re.M)
+NEGATIVE_LINE = re.compile(r"^[\s*#>_]*(?:VERDICT\s*:\s*)?(?:REVISE|REQUEST[_ ]CHANGES|CHANGES[_ ]REQUESTED|MODIFY|REJECT|RESEND\b"
+                           r"|NOT APPROVED)", re.I)
+# Verdicts the ledger records, each read from a line of its own: `VERDICT: <word>` or the bare word.
+_V = r"^[\s*#>_`]*(?:VERDICT\s*:\s*)?"
+_END = r"[\s*_.`]*$"
+VERDICT_LINES = {
+    "REVISE": re.compile(_V + r"(?:REVISE|CHANGES[_ ]REQUESTED|REQUEST[_ ]CHANGES)" + _END, re.I),
+    "BLOCKED": re.compile(_V + r"(?:BLOCKED|BLOCKER|BLOCK)" + _END, re.I),
+    "PARTIAL_APPROVE": re.compile(_V + r"PARTIAL(?:LY)?[_ ]APPROV(?:E|ED|AL)" + _END, re.I),
+}
+RECORDABLE = ("APPROVE", "PARTIAL_APPROVE", "REVISE", "BLOCKED")
+VERDICT_PREFIX = re.compile(r"^[\s*#>_`]*VERDICT\s*:", re.I)
+
+
+def reply_verdicts(text: str) -> tuple[set[str], bool]:
+    """The verdicts a GPT-PM reply states on lines of their own, and whether it also has a verdict line the ledger
+    cannot record. APPROVE opens delivery; PARTIAL_APPROVE (part accepted, findings remain), REVISE and BLOCKED
+    (a blocker defect, or the review could not be done) are recorded and never open delivery."""
+    lines = text.splitlines()
+    found = {name for name, rx in VERDICT_LINES.items() if any(rx.match(l) for l in lines)}
+    if any(APPROVE_LINE.match(l) for l in lines):
+        found.add("APPROVE")
+    known = [APPROVE_LINE, *VERDICT_LINES.values()]
+    # a line that begins with a negative word, or a VERDICT line with anything but one known word, is no verdict the
+    # ledger can record and refuses the whole reply, as before
+    return found, any((NEGATIVE_LINE.match(l) or VERDICT_PREFIX.match(l)) and not any(rx.match(l) for rx in known)
+                      for l in lines)
 
 
 def pm_bridge_messages() -> Path | None:
@@ -1493,16 +1517,12 @@ def find_pm_review(request_id: str, h: str, project: str, scope: str | None = No
     r = replies[-1]
     text = str(r.get("text") or "")
     lines = text.splitlines()
-    verdicts_found = set()
-    if any(APPROVE_LINE.match(l) for l in lines):
-        verdicts_found.add("APPROVE")
-    if any(re.match(r"^[\s*#>_]*VERDICT\s*:\s*REVISE[\s*_.]*$", l, re.I) for l in lines):
-        verdicts_found.add("REVISE")
-    verdict = next(iter(verdicts_found)) if len(verdicts_found) == 1 else None
-    if (any(re.match(r"^[\s*#>_]*VERDICT\s*:\s*(?:RESEND|BLOCKED)[\s*_.]*$", l, re.I) for l in lines)
-            or any(NEGATIVE_LINE.match(l) and not re.match(r"^[\s*#>_]*VERDICT\s*:\s*REVISE[\s*_.]*$", l, re.I)
-                   for l in lines) or verdict not in verdicts):
-        return None, f"the latest GPT-PM reply to {request_id} is not a bare {' or '.join(verdicts)} (RESEND/BLOCKED/findings or no verdict line)", None
+    verdicts_found, unrecordable = reply_verdicts(text)
+    verdict = next(iter(verdicts_found)) if len(verdicts_found) == 1 and not unrecordable else None
+    if verdict not in verdicts:
+        said = (f"its verdict is {verdict}" if verdict else
+                "it states several verdicts" if len(verdicts_found) > 1 else "it has no verdict line the ledger can record")
+        return None, f"the latest GPT-PM reply to {request_id} is not a bare {' or '.join(verdicts)}: {said}", None
     if scope is not None:
         scopes = [line.strip() for line in out_text.splitlines() if line.strip().startswith("HARNESS_REVIEW_SCOPE:")]
         if scopes != [f"HARNESS_REVIEW_SCOPE: {scope}"]:
@@ -1825,7 +1845,7 @@ def c_review_commit(a, d):
     if not REQ_ID_RE.fullmatch(a.request_id):
         sys.exit("ledger: review-commit needs a valid --request-id UUID")
     reply, why, verdict = find_pm_review(a.request_id, h, d.get("project") or main_root().name,
-                                         f"COMMIT {a.id}", ("APPROVE", "REVISE"))
+                                         f"COMMIT {a.id}", RECORDABLE)
     if not reply:
         sys.exit(f"ledger: commit review refused: {why}")
     receipts = task.setdefault("commit_reviews", {})
