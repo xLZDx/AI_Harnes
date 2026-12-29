@@ -699,6 +699,7 @@ def agent_progress(data: dict) -> tuple[int | None, list[str] | None]:
 
 
 def announce_stop(data: dict, client: str, status: str = "completed", confirmed: bool | None = None) -> None:
+    began = time.time()  # this event is older than every event counted after this moment
     try:
         name = str(data.get("agent_type") or "agent").strip()[:60]
         res = {"secs": 0, "hit": False, "ran": False, "dup": False}
@@ -726,6 +727,7 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
 
         def finish(e: dict) -> bool:
             e["events"] = [*e.get("events", []), mark][-200:]  # counted stops and waits, also across a wait
+            e["event_at"] = time.time()
             if calls is not None:
                 e["tool_calls"] = calls
             if waiting:  # the agent goes on when its own background work ends: this is not the end of the run (B163)
@@ -849,7 +851,9 @@ def announce_stop(data: dict, client: str, status: str = "completed", confirmed:
                         # must not end a run that waits or works again, nor bind old tests to newer code. A new event
                         # moves a recorded end only with more tool calls than at that end (the agent went on). Two
                         # ends with the same words and tasks count once: the earlier end stays.
-                        if mark in e.get("events", []) or e.get("stop") and not (
+                        # An event whose hook began before the last counted one was recorded is out of order: it says
+                        # nothing about the state after that one.
+                        if mark in e.get("events", []) or began <= e.get("event_at", 0) or e.get("stop") and not (
                                 e.get("status") == "completed" and calls is not None
                                 and type(e.get("tool_calls")) is int and calls > e["tool_calls"]):
                             res["dup"] = True
