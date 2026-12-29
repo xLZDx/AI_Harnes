@@ -1460,50 +1460,60 @@ def c_tokens(a, d):
 
 REQ_ID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 HEAD_LINE = re.compile(r"^[\s*#>_]*HEAD\s*:\s*`?([0-9a-f]{7,64})", re.I | re.M)
-# A verdict is read from a line of its own, normalised first: inline Markdown decoration goes (an `_` inside a word, as in
-# PARTIAL_APPROVE, stays), then the leading structure (quote, heading, list marker, numbering, in any combination).
+# Reading a GPT-PM reply. Two questions with two different duties:
+#  * Does it approve? Only when it has an APPROVE line and nothing in it can be read as a refusal. This side is at least
+#    as strict as before the other verdicts existed and as the push hook's reader (harness/hooks/_pm_approval.py).
+#  * If it does not approve, which verdict does it state? REVISE, BLOCKED or PARTIAL_APPROVE on a line of its own; the
+#    findings around it ("BLOCKER: null dereference", "## Changes requested") are prose that agrees with it.
+INVISIBLE_RE = re.compile("[\u200b-\u200f\u2060\ufeff\\\\]")  # zero-width characters and the Markdown escape
+STAR_BULLET = re.compile(r"^(\s*)\*(?=\s)")
 DECORATION_RE = re.compile(r"[`*]|~~|(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])")
-STRUCTURE_RE = re.compile(r"^(?:\s|>|#|[-+](?=\s)|\d{1,3}[.)](?=\s))*")
+STRUCTURE_RE = re.compile(r"^[^A-Za-z]+")  # quote, heading, list marker, numbering, symbols before the first letter
 VERDICT_LABEL = re.compile(r"^(?:FINAL[_ ])?VERDICT\s*:", re.I)
-# Verdicts the ledger records: `VERDICT: <word>` or the bare word, nothing else on the line but a trailing dot.
-VERDICT_WORDS = {
-    "APPROVE": re.compile(r"APPROVED?", re.I),
+APPROVE_LINE = re.compile(r"^[\s#>]*(?:(?:FINAL[_ ])?VERDICT\s*:\s*)?APPROVED?[\s.]*$", re.I)
+OTHER_VERDICTS = {
     "PARTIAL_APPROVE": re.compile(r"PARTIAL(?:LY)?[_ ]APPROV(?:E|ED|AL)", re.I),
     "REVISE": re.compile(r"REVISE|CHANGES[_ ]REQUESTED|REQUEST[_ ]CHANGES", re.I),
-    "BLOCKED": re.compile(r"BLOCKED|BLOCKER|BLOCK", re.I),
+    "BLOCKED": re.compile(r"BLOCKED", re.I),
 }
+LABELLED_ONLY = {"BLOCKED": re.compile(r"BLOCKER|BLOCK", re.I)}  # a bare "Blocker" is a section title, not a verdict
 RECORDABLE = ("APPROVE", "PARTIAL_APPROVE", "REVISE", "BLOCKED")
-NEGATIVE_LINE = re.compile(r"^(?:REVISE|REQUEST[_ ]CHANGES|CHANGES[_ ]REQUESTED|MODIFY|REJECT|RESEND\b|NOT APPROVED)", re.I)
-NOTHING_REQUESTED = re.compile(r"^Changes requested\s*:\s*none\s*\.?\s*$", re.I)
-# these begin a refusal or a qualified approval when more text follows: `BLOCKED: why`, `APPROVE WITH CHANGES`
-QUALIFIED_LINE = re.compile(r"^(?:(?:BLOCKED|BLOCKER|PARTIAL(?:LY)?[_ ]APPROV(?:E|ED|AL))(?:\s*:|\s+-|\s*\u2014)\s*\S"
-                            r"|APPROVED?[_ ]WITH\b)", re.I)
+# next to an APPROVE each of these refuses the reply
+NEGATIVE_LINE = re.compile(r"^[\s#>]*(?:VERDICT\s*:\s*)?(?:REVISE|REQUEST[_ ]CHANGES|MODIFY|REJECT|RESEND\b|NOT APPROVED)", re.I)
+BARE_NEGATIVE = re.compile(r"(?:REVISE|REJECT(?:ED)?|MODIFY|RESEND|BLOCKED|REQUEST[_ ]CHANGES|CHANGES[_ ]REQUESTED|NOT APPROVED)"
+                           r"\s*[.!]?\s*", re.I)
+BLOCKER_WITH_CONTENT = re.compile(r"^[\s#>]*(?:BLOCKER|BLOCKED)\s*[:\-\u2013\u2014]\s*"
+                                  r"(?!(?:none|no|nil|n/a|0|-)\b|[-\u2013\u2014]?\s*$)\S", re.I)
+SHOUTED_REFUSAL = re.compile(r"^[\s#>]*(?:BLOCKED\b|PARTIAL(?:LY)?[_ ]APPROV)")  # upper case only: "Blocked items: none" is prose
+QUALIFIED_APPROVE = re.compile(r"^[\s#>]*(?:(?:FINAL[_ ])?VERDICT\s*:\s*)?APPROVED?[_ ]WITH\b", re.I)
 
 
 def reply_verdicts(text: str) -> tuple[set[str], bool]:
-    """The verdicts a GPT-PM reply states on lines of their own, and whether it also has a line that refuses or that the
-    ledger cannot record. APPROVE opens delivery; PARTIAL_APPROVE (part accepted, findings remain), REVISE and BLOCKED
-    (a blocker defect, or the review could not be done) are recorded and never open delivery."""
-    found: set[str] = set()
-    bad = False
+    """(verdicts stated, refused). APPROVE is in the set only next to no other verdict to open delivery; `refused` is
+    True when an approving reply also has a line that reads as a refusal, or a VERDICT line names no known word."""
+    approve, others, unknown_label, negative = False, set(), False, False
     for raw in text.splitlines():
-        line = DECORATION_RE.sub("", raw)
-        lead = STRUCTURE_RE.match(line).group()
-        line = line[len(lead):].strip()
-        label = VERDICT_LABEL.match(line)
-        word = (line[label.end():] if label else line).strip().rstrip(".").rstrip()
-        name = next((n for n, rx in VERDICT_WORDS.items() if rx.fullmatch(word)), None)
-        if name and (label or "#" not in lead):  # a heading that is only a bare word (`## Blocker`) states nothing
-            found.add(name)
-        elif label:
-            bad = True
-        else:
-            # a findings bullet such as "- Modify the helper" or "1. Reject empty input" is prose, as in the push
-            # hook's reader (_pm_approval.py): only a line that itself begins with the word refuses
-            plain = DECORATION_RE.sub("", raw).lstrip(" \t>#")
-            if (NEGATIVE_LINE.match(plain) and not NOTHING_REQUESTED.match(plain)) or QUALIFIED_LINE.match(plain):
-                bad = True
-    return found, bad
+        clean = STAR_BULLET.sub(r"\1-", INVISIBLE_RE.sub("", raw).replace("\xa0", " "))  # a `*` bullet stays a bullet
+        plain = DECORATION_RE.sub("", clean)
+        bare = STRUCTURE_RE.sub("", plain).strip()
+        label = VERDICT_LABEL.match(bare)
+        word = (bare[label.end():] if label else bare).strip().rstrip(".!").rstrip()
+        heading = plain.lstrip(" \t>").startswith("#")
+        name = next((n for n, rx in OTHER_VERDICTS.items() if rx.fullmatch(word)), None)
+        if not name and label:
+            name = next((n for n, rx in LABELLED_ONLY.items() if rx.fullmatch(word)), None)
+        if APPROVE_LINE.match(plain):
+            approve = True
+        elif name and (label or not heading or name != "REVISE"):  # "## Changes requested" is a section title
+            others.add(name)
+        elif label and not re.fullmatch(r"APPROVED?", word, re.I):
+            unknown_label = True
+        if (NEGATIVE_LINE.match(plain) or BARE_NEGATIVE.fullmatch(bare) or BLOCKER_WITH_CONTENT.match(plain)
+                or SHOUTED_REFUSAL.match(plain) or QUALIFIED_APPROVE.match(plain)):
+            negative = True
+    if approve:
+        return {"APPROVE"} | others, unknown_label or negative
+    return others, unknown_label
 
 
 def pm_bridge_messages() -> Path | None:

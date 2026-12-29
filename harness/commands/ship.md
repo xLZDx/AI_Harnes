@@ -10,7 +10,7 @@ Follow skills `harness-flow`, `agent-consensus`, `gpt-pm-gate`.
    task's criteria.
 2. Apply the consensus rule, fix accepted BLOCKER/MAJOR findings, re-run only affected tests,
    record: `python .harness-tools/ledger.py review <id> --result accepted --findings <n> --by <reviewer roles, comma separated>` (refused unless those reviewer agents finished after the task commit).
-3. For an intermediate task, go to `/next` without a push once its internal review is recorded; task commits get no GPT-PM review of their own.
+3. Reviewers run once per sprint, at the final task: an intermediate task goes to `/next` without a review and without a push. At the final task run step 1 for every task of the sprint, give the reviewers the diffs of all of them, and record step 2 for each task (a reviewer run on the final head counts for every task whose code that head contains). Task commits get no GPT-PM review of their own.
 4. Final task: request a separate GPT-PM review of the full sprint diff against its target `main` or `master`, following `gpt-pm-gate`.
    Include the disposition of findings and final regression evidence. If PM Bridge does not answer: turn it on yourself
    (`pm_bridge_mode_on`), retry once, then keep the work as local commits, start the next sprint task and return

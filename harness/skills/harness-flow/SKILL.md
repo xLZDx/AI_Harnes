@@ -35,7 +35,7 @@ Codex when verifiable lifecycle evidence is required.
 ## /ship
 1. Run `python .harness-tools/route.py --task <id>` to choose reviewers (0-4 by risk). Launch them as real agents with the diff file, the changed-file list and the acceptance criteria. Apply `agent-consensus`.
 2. Fix every accepted BLOCKER/MAJOR in one batch and record `python .harness-tools/ledger.py review <id> --result accepted --findings <n> --by <reviewer roles>`. Use the same client handoff as verification if the current client does not record agent completion.
-3. Intermediate tasks then continue at `/next` without a push; task commits get no GPT-PM review of their own.
+3. Steps 1-2 run once per sprint, at the final task, for every task of the sprint (one reviewer round over all task diffs, one `review` record per task); intermediate tasks go to `/next` without a push. Task commits get no GPT-PM review of their own.
 4. After all sprint tasks finish, run the full sprint regression (`functional-test-reviewer`, plus `e2e-runner` for journey sprints) and record `python .harness-tools/ledger.py sprint-regression <sprint-id> --by <roles> --covered-tasks <task-ids> --evidence "<summary>"`, then run the separate full-sprint review in `gpt-pm-gate` against the target `main` or `master`.
 5. Only after that APPROVE (recorded via `ledger.py approve`), push the sprint branch and open or update its single PR. Merge only the approved head. Every new commit needs a new full-sprint approval.
 

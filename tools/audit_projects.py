@@ -1101,7 +1101,10 @@ def _registration(client: str, built: Path, installed: Path) -> dict:
         raise ValueError(f"build output incomplete (run tools/build.py): no hook entries in {built}")
     error = None
     try:
-        have = _registrations(json.loads(installed.read_text(encoding="utf-8-sig")), client)
+        cfg = json.loads(installed.read_text(encoding="utf-8-sig"))
+        have = _registrations(cfg, client)
+        if isinstance(cfg, dict) and cfg.get("disableAllHooks") is True:
+            have, error = set(), f"{installed} sets disableAllHooks: no registered hook runs"
     except (OSError, ValueError) as e:
         have, error = set(), f"{installed} is missing, unreadable or not JSON ({type(e).__name__})"
     missing = [f"{event} [{matcher}] {command}" for event, matcher, command in sorted(source - have)]

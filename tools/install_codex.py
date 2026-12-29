@@ -219,8 +219,9 @@ def install(home: Path, snap: Path, source: Path) -> int:
             p = home / "skills" / name
             if (source / "skills" / name).exists():
                 continue
-            if p.is_symlink() or p.is_junction():
-                linked.append(f"skills/{name}")
+            if p.is_symlink() or p.is_junction() or (p.is_dir() and any(
+                    q.is_symlink() or q.is_junction() for q in p.rglob("*"))):
+                linked.append(f"skills/{name}")  # a link, or a folder with a link inside: left in place
             elif p.is_dir():
                 _move_out(p, snap / "moved-out" / "skills" / name)
                 moved.append(f"skills/{name}")
