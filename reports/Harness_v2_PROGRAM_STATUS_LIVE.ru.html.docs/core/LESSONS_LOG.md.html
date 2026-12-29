@@ -1150,4 +1150,6 @@ HK-TEST-SPEED | SHORTCOMING | An approval of the whole sprint could not be recor
 HK-TEST-SPEED | SHORTCOMING | The first check after the installation sent `pytest` to a hook that does not judge it, and &quot;allowed&quot; looked like a broken gate. Layer: coordinator. Rule: a check of an installed gate uses an input that this gate must refuse and one that it must let pass.
 
 HK-TEST-SPEED | SUCCESS | Before the installation every target was compared with the source of the last merge, so it was known that no local edit would be lost, and one older file was recognised by its commit. Rule: compare the target with the old source before replacing it, not only with the new one afterwards.
+
+HK-TEST-SPEED | SHORTCOMING | The stand was recorded as having no Citrix, and the operator had to correct it; it is installed there with its protection stopped, which was the best comparison for the cause. Also a reinstall was advised although stopping one service was enough. Layer: coordinator. Rule: before writing that a program is absent on a machine, list its programs, services and drivers there; try the smallest reversible switch before advising a reinstall.
 </pre></main></body></html>
