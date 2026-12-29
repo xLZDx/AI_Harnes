@@ -32,7 +32,18 @@ TOOLS = SRC / "tools"
 TMP_ROOT = Path(r"D:\tmp\harness_v2_tests")
 # One folder per run, with a short name (installer paths come close to the 260 characters of Windows). In one common folder with 100,000 entries every install took 5 s longer, because
 # the installer lists each folder above its target. The parallel mode hands the folder on to its case processes.
-TMP = Path(os.environ.get("HV2_TMP") or TMP_ROOT / uuid.uuid4().hex[:4])
+def _run_folder() -> Path:
+    TMP_ROOT.mkdir(parents=True, exist_ok=True)
+    while True:
+        folder = TMP_ROOT / uuid.uuid4().hex[:4]
+        try:
+            folder.mkdir()  # the short name can exist already: only a folder made here is ours
+            return folder
+        except FileExistsError:
+            continue
+
+
+TMP = Path(os.environ["HV2_TMP"]) if os.environ.get("HV2_TMP") else _run_folder()
 
 
 class R:
@@ -222,10 +233,10 @@ def _inside(script: Path, args: list, cwd, env: dict, inp) -> R:
             sys.path.insert(0, str(script.parent))
             res = runner._run_check(str(script), (inp or "").encode("utf-8"), args[0].split("=")[1])
         return R(types.SimpleNamespace(returncode=res.code, stdout=_text(res.out), stderr=_text(res.err)))
-    stat = script.stat()
-    key = (str(script), stat.st_mtime_ns, stat.st_size)
+    source = script.read_bytes()
+    key = (str(script), hashlib.sha256(source).digest())  # never size and time: a changed script must not run old code
     if key not in _CODE:
-        _CODE[key] = compile(script.read_bytes(), str(script), "exec", dont_inherit=True)
+        _CODE[key] = compile(source, str(script), "exec", dont_inherit=True)
     out, err = io.BytesIO(), io.BytesIO()
     code = 0
     with _isolated(script, cwd, env):
@@ -430,7 +441,8 @@ _track_children()
 
 
 def _kill_children():
-    """Ends the process trees started by this process, and nothing else (the open handle keeps each pid its own)."""
+    """Ends the process trees started by this process, and nothing else (the open handle keeps each pid its own). Limit:
+    a grandchild whose parent has already ended is not found."""
     for proc in list(_CHILDREN):
         try:
             if proc.poll() is not None:
@@ -439,8 +451,8 @@ def _kill_children():
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
             proc.kill()
-        except (OSError, subprocess.SubprocessError):
-            pass
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"cleanup: process {proc.pid} was not ended: {type(e).__name__}", file=sys.__stdout__, flush=True)
 
 
 def limit_of(fn) -> float:
@@ -519,10 +531,20 @@ def run_case(name, fn, remaining=(), out=None) -> bool:
 CASE_ENV = "HV2_CASE"  # set by the parallel mode: the child process runs this one case
 
 
+def _kill_children_of(proc):
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=30)
+        proc.kill()
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"cleanup: process {proc.pid} was not ended: {type(e).__name__}", flush=True)
+
+
 def _run_parallel(g, names, workers):
     """Each case in its own process of the same file, at most `workers` at a time. A case passes only when its process
-    ends with 0 AND printed its PASS line, so a lost or crashed process is a failure with a name."""
-    fails, lock, started, took = [], threading.Lock(), time.monotonic(), {}
+    ends with 0 AND its one result line is PASS. Everything else is a failure with a name: a crash, no result, two
+    results, a process that cannot be started, an error of this runner. The end result counts every case of the file."""
+    passed, lock, started, took = [], threading.Lock(), time.monotonic(), {}
     main_file = Path(sys.modules["__main__"].__file__)
     new_repo(fresh("first"))  # the template exists before the cases start, so none of them builds it again
     notes = TMP_ROOT / "case_times" / (main_file.name + ".json")  # only the order of the starts: the longest case first
@@ -532,8 +554,7 @@ def _run_parallel(g, names, workers):
     except (OSError, ValueError, AttributeError, TypeError):
         last = {}
 
-    def one(name):
-        begun = time.monotonic()
+    def child(name):
         limit = limit_of(g[name]) + 60  # the child keeps the limit itself; this ends a child that cannot
         proc = subprocess.Popen([PY, "-I", str(main_file)], stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
@@ -541,23 +562,31 @@ def _run_parallel(g, names, workers):
         try:
             text = proc.communicate(timeout=limit)[0]
         except subprocess.TimeoutExpired:
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=30)
-            proc.kill()
-            text = f"FAIL {name} (its process did not end within {limit:g} s)\n"
-        lines = [l for l in text.splitlines() if not re.match(r"(OK|FAILED): \d+ failing$", l)]
-        ok = proc.returncode == 0 and f"PASS {name}" in lines
-        if not ok and not any(l.startswith(f"FAIL {name}") for l in lines):
-            lines.insert(0, f"FAIL {name} (exit code {proc.returncode} without a result line)")
+            _kill_children_of(proc)
+            return False, [f"FAIL {name} (its process did not end within {limit:g} s)"]
+        lines = [l for l in text.splitlines() if not l.startswith("SINGLE CASE ")]
+        results = [l for l in lines if re.match(rf"(PASS|FAIL|NOT_RUN) {name}(\s|$)", l)]
+        ok = proc.returncode == 0 and results == [f"PASS {name}"]
+        if not ok and not any(l.startswith("FAIL ") for l in results):
+            lines.insert(0, f"FAIL {name} (exit code {proc.returncode}, result lines: {results or 'none'})")
+        return ok, lines
+
+    def one(name):
+        begun = time.monotonic()
+        try:
+            ok, lines = child(name)
+        except Exception as e:  # the case did not run or its result is lost: that is a failure of the case
+            ok, lines = False, [f"FAIL {name} (the runner: {type(e).__name__}: {e})"]
         with lock:
             took[name] = round(time.monotonic() - begun, 1)
             print("\n".join(lines), flush=True)
-            if not ok:
-                fails.append(name)
+            if ok:
+                passed.append(name)
 
     with ThreadPoolExecutor(workers) as pool:
         for job in [pool.submit(one, n) for n in names]:
-            job.result()
+            job.exception()  # a case whose result was not recorded is missing in `passed` and counts as failed
+    fails = [n for n in names if n not in passed]
     try:
         notes.parent.mkdir(parents=True, exist_ok=True)
         notes.write_text(json.dumps({**last, **took}), encoding="utf-8")
@@ -575,10 +604,12 @@ def run_all(g, workers=1):
     os.environ.pop("HV2_TMP", None)
     single = os.environ.pop(CASE_ENV, "")  # removed: a case that starts another test file must not pass it on
     if single:
-        names = [n for n in names if n == single]
-        if not names:
+        if single not in names:
             print(f"FAIL {single} (no such case in this file)")
             return 1
+        failed = run_case(single, g[single])
+        print(f"SINGLE CASE {single}: {'FAILED' if failed else 'passed'}; the other cases of the file were not asked for")
+        return 1 if failed else 0  # never the line "OK: 0 failing", which stands for the whole file
     elif (count := int(os.environ.get("HV2_WORKERS") or workers)) > 1 and len(names) > 1:
         return _run_parallel(g, names, count)
     for i, name in enumerate(names):

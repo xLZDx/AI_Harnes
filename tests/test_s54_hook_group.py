@@ -540,10 +540,7 @@ def test_c5_install_replaces_singles_keeps_foreign_is_idempotent_and_restores():
                timeout=200)
         assert r.rc == 0, r
         assert (home / "settings.json").read_bytes() == (first if snap == "snap2" else original), snap
-
-
-def test_c5_rollback_to_the_old_build_recognises_and_replaces_the_groups():
-    root, home, new, old, old_cfg, _, _, extra = _c5_home()
+    # rollback to the old build with the current installer, in the same home: the groups are recognised and replaced
     p3 = install(new / "claude", home, root / "snap3", root)
     p4 = install(old / "claude", home, root / "snap4", root)
     assert p3.rc == 0 and p4.rc == 0, (p3, p4)

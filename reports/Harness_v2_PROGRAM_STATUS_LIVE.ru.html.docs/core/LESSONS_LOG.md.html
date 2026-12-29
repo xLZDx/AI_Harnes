@@ -1134,4 +1134,6 @@ HK-TEST-SPEED.2 | FAILURE | The operator was told that one common temp folder do
 HK-TEST-SPEED.2 | SHORTCOMING | A test agent waited 17 minutes on an order to spare another measurement and then ran every file twice. Layer: coordinator. Rule: give a test agent a limit in minutes and the numbers that exist already, and never an idle wait.
 
 HK-TEST-SPEED.2 | SUCCESS | Medians of process starts looked normal while the total was 20 times too long; looking at the outliers showed a fixed 5 s wait, and a kernel trace named the place. Rule: when throughput and median disagree, print the slowest items first; a round number of seconds is a timeout.
+
+HK-TEST-SPEED.2 | FAILURE | A parallel test runner could print &quot;0 failing&quot; for a case whose process never started, because the failure was recorded only after a successful start. It was older than the sprint and was found by GPT-PM while the file was being changed. Rule: a runner counts results against the list of cases it was given; whatever has no result is a failure.
 </pre></main></body></html>

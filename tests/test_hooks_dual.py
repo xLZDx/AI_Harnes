@@ -179,7 +179,7 @@ def run_hook(sb, side, hook, payload, extra_env=None, raw=None, cwd=None) -> Res
     d = sb.old_dir() if side == "old" else NEW
     inp = raw if raw is not None else json.dumps(payload, ensure_ascii=False)
     flag = {"new": ["--harness-client=claude"], "newx": ["--harness-client=codex"]}.get(side, [])  # as build.py wires it
-    if h.INSIDE and (hook, side) in _RAN_AS_PROCESS:
+    if h.INSIDE and side != "old" and (hook, side) in _RAN_AS_PROCESS:  # the original hooks, the yardstick, stay processes
         r = h.inside(d / hook, flag, cwd or sb.root, sb.env(side, extra_env), inp)
         return Res(side, types.SimpleNamespace(returncode=r.rc, stdout=r.out, stderr=r.err))
     cp = subprocess.run([h.PY, "-s", str(d / hook), *flag], input=inp, capture_output=True, text=True, encoding="utf-8",

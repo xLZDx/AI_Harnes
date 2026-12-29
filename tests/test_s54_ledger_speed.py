@@ -1,7 +1,7 @@
 """HK-HOOK-GROUP.3: the fast ledger (bulk history reads kept for one command) decides exactly as main did before the sprint.
 
 Plain Python, no pytest: `python -u tests/test_s54_ledger_speed.py [name-filter]`. Independent tests run at the same
-time in their own processes (WEIGHTS, at most 4 slots). Every repository, ledger, hook state,
+time in their own processes (hv2.run_all). Every repository, ledger, hook state,
 PM Bridge log lives under the hv2 temp folder. The baseline tool is `git archive f2ec681` in a temp folder.
 """
 import contextlib
@@ -976,62 +976,7 @@ def test_only_snapshot_version_5_counts():
 
 
 # slots a test occupies: the processes it keeps busy at once (default 1); the longest come first
-WEIGHTS = {"test_every_command_matches_the_baseline_and_writes_no_new_file": 3,
-           "test_two_writers_lose_no_record_in_12_rounds": 2}
-SLOTS = 4
-
-
-def one(name):
-    t = time.time()
-    fn = globals()[name]
-    watch, failure = h._Watch(name, h.limit_of(fn), [], sys.stdout), None  # one case per process: nothing remains
-    with watch:
-        try:
-            fn()
-        except BaseException:
-            failure = h.traceback.format_exc(limit=4)
-    if not watch.expired:
-        print(f"{'FAIL' if failure else 'PASS'} {name} ({time.time() - t:.0f}s)")
-    if failure:
-        print(failure, end="")
-    return 1 if failure or watch.expired else 0
-
-
-def run_parallel(names):
-    started, free, fails, done = time.time(), [SLOTS], [], threading.Condition()
-
-    def child(name, weight):
-        r = subprocess.run([h.PY, "-u", __file__, "--one", name], capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-        with done:
-            print(r.stdout + r.stderr, end="", flush=True)
-            if r.returncode != 0 or f"PASS {name} " not in r.stdout:
-                fails.append(name)
-            free[0] += weight
-            done.notify_all()
-
-    first = ["test_cut_bulk", "test_a_write", "test_every_command", "test_unusual", "test_is_ancestor"]
-    queue = sorted(names, key=lambda n: next((i for i, p in enumerate(first) if n.startswith(p)), len(first)))
-    threads = []
-    with done:
-        while queue:
-            name = next((n for n in queue if WEIGHTS.get(n, 1) <= free[0]), None)
-            if name is None:
-                done.wait()
-                continue
-            queue.remove(name)
-            free[0] -= WEIGHTS.get(name, 1)
-            threads.append(threading.Thread(target=child, args=(name, WEIGHTS.get(name, 1))))
-            threads[-1].start()
-    for t in threads:
-        t.join()
-    print(f"{'FAILED' if fails else 'OK'}: {len(fails)} failing of {len(names)} in {time.time() - started:.0f}s {fails or ''}")
-    return 1 if fails else 0
-
-
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--one"]:
-        sys.exit(one(sys.argv[2]))
     only = sys.argv[1:]
-    sys.exit(run_parallel([k for k in list(globals())
-                           if k.startswith("test_") and (not only or any(o in k for o in only))]))
+    sys.exit(h.run_all({k: f for k, f in list(globals().items())
+                        if k.startswith("test_") and (not only or any(o in k for o in only))}, workers=8))

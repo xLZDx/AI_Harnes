@@ -149,7 +149,12 @@ def _payloads(repo):
             tool("Agent", {"subagent_type": "general-purpose", "description": "x", "prompt": "y", "model": "opus"}),
             tool("Edit", {"file_path": str(repo / "a.py"), "old_string": "a", "new_string": "b"}),
             {**base, "hook_event_name": "Stop", "last_assistant_message": "Everything works now. Should I run it?"},
-            {**base, "hook_event_name": "UserPromptSubmit", "prompt": "continue with the task"}]
+            {**base, "hook_event_name": "UserPromptSubmit", "prompt": "continue with the task"},
+            tool("Bash", {"command": "ls"}, "PostToolUse", tool_response={"stdout": "token ghp_" + "Ab1" * 12, "stderr": ""}),
+            tool("Bash", {"command": "ls"}, "PostToolUseFailure", error="failed: ghp_" + "Ab1" * 12),
+            {**base, "hook_event_name": "SubagentStop", "agent_type": "code-reviewer", "agent_id": "a1",
+             "last_assistant_message": "Fixed in src/none.py:12, all tests pass."},
+            {**base, "hook_event_name": "PreCompact", "trigger": "auto"}]
 
 
 def _hook_sides():
@@ -233,6 +238,13 @@ def test_state_is_reset_between_inside_calls_and_put_back_after():
     for name in ("claude_probe.py",):
         (d / name).write_text(PROBE, encoding="utf-8", newline="\n")
     (d / "work").mkdir()
+    def project_modules(*more):
+        folders = tuple(os.path.normcase(str(x)) + os.sep for x in (h.HOOKS, h.TOOLS, *more))
+        return {n: id(m) for n, m in sys.modules.items()
+                if os.path.normcase(str(getattr(m, "__file__", None) or "")).startswith(folders)}
+
+    h._group_runner()  # the runner itself is loaded once and stays
+    own_before = project_modules(d)
     before = (dict(os.environ), os.getcwd(), sys.path[:], sys.argv, warnings.filters[:], sys.getrecursionlimit(),
               set(sys.modules), sys.stdin, sys.stdout, sys.stderr, sys.modules["__main__"])
     env = {**os.environ, "TS_PROBE": "clean"}
@@ -244,9 +256,7 @@ def test_state_is_reset_between_inside_calls_and_put_back_after():
     after = (dict(os.environ), os.getcwd(), sys.path[:], sys.argv, warnings.filters[:], sys.getrecursionlimit(),
              set(sys.modules), sys.stdin, sys.stdout, sys.stderr, sys.modules["__main__"])
     names = ("environ", "cwd", "path", "argv", "warnings", "recursion", "modules", "stdin", "stdout", "stderr", "main")
-    assert after[6] - before[6] <= set(sys.modules), after[6] - before[6]
-    leaked = [n for n in after[6] - before[6] if n == "probe_helper"]
-    assert not leaked, leaked
+    assert project_modules(d) == own_before, "modules of the hooks, the tools or the script's folder were left or replaced"
     for i, name in enumerate(names):
         if name != "modules":  # standard library modules may be imported for the first time
             assert before[i] == after[i], name
@@ -359,6 +369,52 @@ def test_limit_is_600_s_by_default_per_case_by_attribute_and_only_lowered_by_env
         os.environ.pop(h.LIMIT_ENV, None)
         if saved is not None:
             os.environ[h.LIMIT_ENV] = saved
+
+
+PARALLEL_FILE = """
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("hv2", HV2)
+h = importlib.util.module_from_spec(spec); sys.modules["hv2"] = h; spec.loader.exec_module(h)
+def test_good(): pass
+def test_other(): pass
+def test_two_results(): print("FAIL test_two_results"); 
+def test_says_pass_then_crashes(): print("PASS test_says_pass_then_crashes", flush=True); os._exit(7)
+def test_silent_exit_0(): sys.stdout.flush(); os._exit(0)
+if __name__ == "__main__":
+    if BREAK == "start": h.PY = "Z:/no/python.exe"
+    sys.exit(h.run_all({n: globals()[n] for n in NAMES}, workers=3))
+"""
+
+
+def _parallel(names, broken="", env=None):
+    f = h.fresh("par") / "test_mini.py"
+    text = PARALLEL_FILE.replace("HV2)", repr(str(Path(h.__file__))) + ")").replace("BREAK", repr(broken)).replace("NAMES", repr(names))
+    f.write_text(text, encoding="utf-8")
+    return h.run([h.PY, "-I", str(f)], f.parent, env)
+
+
+def test_parallel_runner_passes_a_good_file():
+    r = _parallel(["test_good", "test_other"])
+    assert r.rc == 0 and "OK: 0 failing of 2 in" in r.out, r.all
+
+
+def test_parallel_runner_fails_contradictory_lost_and_crashed_results_by_name():
+    bad = ["test_two_results", "test_says_pass_then_crashes", "test_silent_exit_0"]
+    r = _parallel(["test_good", *bad])
+    assert r.rc == 1 and "FAILED: 3 failing of 4 in" in r.out and "PASS test_good" in r.out, r.all
+    for name in bad:
+        assert any(x.startswith(f"FAIL {name}") for x in r.out.splitlines()), (name, r.all)
+
+
+def test_parallel_runner_fails_every_case_that_cannot_be_started():
+    r = _parallel(["test_good", "test_other"], broken="start")
+    assert r.rc == 1 and "FAILED: 2 failing of 2 in" in r.out, r.all
+    assert "FAIL test_good (the runner: " in r.out and "FAIL test_other (the runner: " in r.out, r.all
+
+
+def test_a_single_case_never_reads_like_the_whole_file():
+    r = _parallel(["test_good", "test_two_results"], env={"HV2_CASE": "test_good"})
+    assert r.rc == 0 and "SINGLE CASE test_good: passed" in r.out and "OK: " not in r.out, r.all
 
 
 if __name__ == "__main__":
