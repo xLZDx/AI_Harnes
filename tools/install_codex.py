@@ -6,12 +6,13 @@
 What it does (nothing is deleted without a copy in the snapshot folder):
   AGENTS.md, config.toml, hooks.json, agents/, skills/, prompts/, hooks/  -> copied to <snapshot> first, with restore.ps1
   AGENTS.md, agents/*.toml, skills/<name>, prompts/*.md, hooks/*          -> overwritten from out/codex
-  agents/*.toml that the harness does not ship                           -> moved to <snapshot>/moved-out/agents
+  agents and skills listed as dropped in harness/manifest.json           -> moved to <snapshot>/moved-out/
+      (any other agent or skill the harness does not ship is the operator's own and stays in place)
   hooks.json                                                              -> merged: entries running a script the
       harness replaces are dropped, every other entry (for example a SessionEnd hook) is kept, harness entries added
 It never edits config.toml and never writes a hook trust hash: Codex runs new or changed hooks only after the
 operator approves them (CLI: /hooks or the startup screen "Hooks need review"; app: Settings -> Hooks or "Review hooks"). Before touching anything it checks: the snapshot folder does not exist,
-out/codex is complete, hooks.json (old and new) has the expected shape and the merge works, and config.toml has
+out/codex is complete, harness/manifest.json is readable, hooks.json (old and new) has the expected shape and the merge works, and config.toml has
 `hooks = true` under [features]. restore.ps1 does not restore config.toml (the install never changes it, and Codex
 may have changed it since: trust state).
 """
@@ -159,6 +160,7 @@ def install(home: Path, snap: Path, source: Path) -> int:
         hp = home / "hooks.json"
         old_cfg = json.loads(hp.read_text(encoding="utf-8-sig")) if hp.is_file() else {"hooks": {}}
         merged = merge_hooks(old_cfg, new_cfg)
+        manifest = json.loads((ROOT / "harness" / "manifest.json").read_text(encoding="utf-8-sig"))
     except (ValueError, OSError) as e:
         print(f"install stopped before any change: {e}")
         return 1
@@ -184,8 +186,9 @@ def install(home: Path, snap: Path, source: Path) -> int:
         _copy_file(source / "AGENTS.md", home / "AGENTS.md")
         (home / "agents").mkdir(exist_ok=True)
         ship = {p.name for p in (source / "agents").glob("*.toml")}
+        dropped_agents = set(manifest.get("dropped_agents", []))
         for p in sorted((home / "agents").glob("*.toml")):
-            if p.name not in ship:
+            if p.stem in dropped_agents and p.name not in ship:
                 (snap / "moved-out" / "agents").mkdir(parents=True, exist_ok=True)
                 shutil.move(str(p), str(snap / "moved-out" / "agents" / p.name))
         for p in (source / "agents").glob("*.toml"):
@@ -196,6 +199,11 @@ def install(home: Path, snap: Path, source: Path) -> int:
                 if (home / "skills" / d.name).is_dir():
                     shutil.rmtree(home / "skills" / d.name, onexc=_rm_readonly)
                 _copy_tree(d, home / "skills" / d.name)
+        for name in manifest.get("dropped_skills", []):
+            p = home / "skills" / name
+            if p.is_dir() and not (source / "skills" / name).exists() and not (p.is_symlink() or p.is_junction()):
+                (snap / "moved-out" / "skills").mkdir(parents=True, exist_ok=True)
+                shutil.move(str(p), str(snap / "moved-out" / "skills" / name))
         (home / "prompts").mkdir(exist_ok=True)
         for p in (source / "prompts").glob("*.md"):
             _copy_file(p, home / "prompts" / p.name)

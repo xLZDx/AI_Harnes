@@ -6,6 +6,9 @@
 What it does (custom files are kept; every replaced file is copied to the snapshot first):
   CLAUDE.md              -> copied from out/claude/CLAUDE.md when present.
   agents/*.md            -> copied from out/claude/agents; custom files with other names are left in place.
+  commands/*.md          -> copied from out/claude/commands; custom files with other names are left in place.
+  dropped items           -> agents and skills listed in dropped_agents / dropped_skills of harness/manifest.json
+                             are moved into the snapshot (restore.ps1 brings them back); linked ones are left in place.
   skills/<skill>/**       -> copied file by file from out/claude/skills; extra files inside a skill are left in place.
   settings.json "hooks"   -> the harness groups are replaced by the "hooks" of out/claude/settings.hooks.json.
                              Foreign groups (none of their hooks calls run_hook.py, run_hook_group.py or a file in <home>/hooks,
@@ -15,9 +18,9 @@ What it does (custom files are kept; every replaced file is copied to the snapsh
   hooks/*.py, *.json      -> the built hook files are copied over the files of the same name in <home>/hooks.
                              Hook files that the new set does not use are left in place (just not called).
 Before touching anything it checks: the snapshot folder does not exist, out/claude is complete, settings.json is
-valid JSON with a "hooks" object (or has none), and every hook command in the new set points at a file that will exist
+valid JSON with a "hooks" object (or has none), harness/manifest.json is readable, and every hook command in the new set points at a file that will exist
 in <home>/hooks after the copy. restore.ps1 puts settings.json back first and then CLAUDE.md, agents, skills and hook
-files; it leaves run_hook_group.py in place even when the install added it.
+files (and commands); it leaves run_hook_group.py in place even when the install added it.
 The settings file is written atomically (temp file + replace). Hooks of the OLD set that are not in the new set
 (for example the retired af_cli, rosetta and report hooks) are listed in the output.
 """
@@ -156,6 +159,35 @@ def _generated_payloads(source: Path) -> tuple[list[tuple[Path, Path]], list[tup
                 else:
                     skill_files.append((p, Path("skills") / d.name / p.relative_to(d)))
     return agent_files, skill_files, errors
+
+
+def _generated_commands(source: Path) -> list[tuple[Path, Path]]:
+    """Return the built command files as (source, home-relative path) pairs."""
+    return [(p, Path("commands") / p.name) for p in sorted((source / "commands").glob("*.md")) if p.is_file()]
+
+
+def _dropped_files(home: Path, payloads: list[tuple[Path, Path]]) -> tuple[list[Path], list[str]]:
+    """Home-relative files of agents and skills the manifest lists as dropped, and the linked items left in place."""
+    manifest = json.loads((ROOT / "harness" / "manifest.json").read_text(encoding="utf-8-sig"))
+    shipped = {rel.parts[:2] for _, rel in payloads}
+    files, linked = [], []
+    items = ([Path("agents") / f"{n}.md" for n in manifest.get("dropped_agents", [])]
+             + [Path("skills") / n for n in manifest.get("dropped_skills", [])])
+    for item in items:
+        path = home / item
+        if item.parts in shipped or not os.path.lexists(path):
+            continue
+        entries = [home / item.parts[0], path]
+        if not any(map(_destination_link_kind, entries)) and path.is_dir():
+            for root, dirs, names in os.walk(path):
+                found = [Path(root) / n for n in (*dirs, *names)]
+                entries += found
+                dirs[:] = [d for d in dirs if not _destination_link_kind(Path(root) / d)]
+        if any(map(_destination_link_kind, entries)):
+            linked.append(item.as_posix())
+            continue
+        files += [p.relative_to(home) for p in (entries if path.is_dir() else [path]) if p.is_file()]
+    return files, linked
 
 
 def _payload_destination_errors(home: Path, payloads: list[tuple[Path, Path]]) -> list[str]:
@@ -1598,6 +1630,7 @@ def _install_frozen_source(home: Path, snap: Path, source: Path, home_key: str) 
     if payload_errors:
         print("install stopped, build output incomplete: " + ", ".join(payload_errors))
         return 1
+    command_files = _generated_commands(source)
     settings_path = home / "settings.json"
     try:  # everything that can fail on content fails before the first write
         new_cfg = _check_hooks(json.loads(new_path.read_text(encoding="utf-8-sig")), "built settings.hooks.json")
@@ -1619,13 +1652,15 @@ def _install_frozen_source(home: Path, snap: Path, source: Path, home_key: str) 
                     missing.append(name)
         if missing:
             raise ValueError("the new set calls hook files that are not in the build: " + ", ".join(sorted(set(missing))))
-        payloads = [(p, rel) for p, rel in agent_files] + [(p, rel) for p, rel in skill_files]
+        payloads = [*agent_files, *skill_files, *command_files]
         bad_destinations = _payload_destination_errors(home, payloads)
         if bad_destinations:
-            raise ValueError("Claude home agent/skill destinations are not writable files: " + ", ".join(bad_destinations))
+            raise ValueError("Claude home agent/skill/command destinations are not writable files: "
+                             + ", ".join(bad_destinations))
+        dropped_files, linked_dropped = _dropped_files(home, payloads)
         all_relatives = ([Path("settings.json"), Path("CLAUDE.md"), Path("hooks"),
                           Path("hooks") / MANAGED_HOOKS_MANIFEST]
-                         + [Path("hooks") / n for n in files] + [rel for _, rel in payloads])
+                         + [Path("hooks") / n for n in files] + [rel for _, rel in payloads] + dropped_files)
         # `hooks` is a directory; inspect it separately from file destinations.
         if _destination_link_kind(home / "hooks") or ((home / "hooks").exists() and not (home / "hooks").is_dir()):
             raise ValueError("Claude home hooks destination is not a safe directory")
@@ -1662,7 +1697,7 @@ def _install_frozen_source(home: Path, snap: Path, source: Path, home_key: str) 
         print(f"install stopped before any change: {e}")
         return 1
     old_cmds = _commands(settings.get("hooks") or {})
-    payload_names = [rel.as_posix() for _, rel in payloads]
+    payload_names = [rel.as_posix() for rel in [*(rel for _, rel in payloads), *dropped_files]]
     snapshot_hook_files = [*files, MANAGED_HOOKS_MANIFEST]
     snapshot_created = False
     try:
@@ -1712,6 +1747,15 @@ def _install_frozen_source(home: Path, snap: Path, source: Path, home_key: str) 
             _copy_file(src, home / rel)
         for src, rel in skill_files:
             _copy_file(src, home / rel)
+        for src, rel in command_files:
+            _copy_file(src, home / rel)
+        for rel in dropped_files:  # the snapshot already holds a copy of each
+            os.chmod(home / rel, stat.S_IWRITE)
+            (home / rel).unlink()
+            for parent in rel.parents:
+                if len(parent.parts) < 2 or any((home / parent).iterdir()):
+                    break
+                (home / parent).rmdir()
         if (source / "CLAUDE.md").is_file():  # the core rules (harness/rules/CORE.md); before S13 only Codex got them
             _copy_file(source / "CLAUDE.md", home / "CLAUDE.md")
         tmp_path = home / settings_tmp_name
@@ -1745,10 +1789,15 @@ def _install_frozen_source(home: Path, snap: Path, source: Path, home_key: str) 
                      {n for c in _commands(new_cfg['hooks']) for n in HOOK_FILE_RE.findall(c)})
     n_new = sum(len(g["hooks"]) for v in new_cfg["hooks"].values() for g in v)
     print(f"installed into {home}: {len(agent_files)} agents, {len({rel.parts[1] for _, rel in skill_files})} skills, "
+          f"{len(command_files)} commands, "
           f"settings.json hooks replaced ({len(old_cmds)} old entries -> {n_new} new), "
           f"{len(kept_foreign)} foreign hooks kept, "
           f"{len(files)} hook files copied" + (", CLAUDE.md replaced." if (source / "CLAUDE.md").is_file() else "."))
     print(f"snapshot and restore script: {snap}")
+    for rel in dropped_files:
+        print(f"moved into the snapshot (dropped from the harness): {rel.as_posix()}")
+    for name in linked_dropped:
+        print(f"dropped from the harness but left in place (contains a link): {name}")
     for c in kept_foreign:
         print("kept (not a harness hook): " + c[:160])
     new_texts = {_hook_text(h) for v in new_cfg["hooks"].values() for g in v for h in g.get("hooks", [])}
