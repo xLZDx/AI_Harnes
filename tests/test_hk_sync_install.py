@@ -19,6 +19,7 @@ sys.modules["hv2"] = h
 _spec.loader.exec_module(h)
 
 IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.hkc")
+PYTHON = Path(h.PY).as_posix()  # the interpreter the built hooks name: it has to exist on the machine that runs this
 
 
 def _copy_source(dst):
@@ -32,7 +33,7 @@ def _built():
     if not whole.is_dir():
         made = h.fresh("sb")
         _copy_source(made)
-        r = h.run([h.PY, str(made / "tools" / "build.py"), "--python", "C:/Python314/python.exe"], made)
+        r = h.run([h.PY, str(made / "tools" / "build.py"), "--python", PYTHON], made)
         assert r.rc == 0, r.all
         try:
             made.rename(whole)
@@ -154,7 +155,7 @@ def _all_clients():
         assert r.rc == 0, r.all
         (work / "root").mkdir()
         r = h.run([h.PY, str(build / "tools" / "build.py"), "--antigravity-root", str(work / "root"), "--backup",
-                   str(work / "ag"), "--python", "C:/Python314/python.exe"], build,
+                   str(work / "ag"), "--python", PYTHON], build,
                   {"USERPROFILE": str(home), "HOME": str(home)})
         assert r.rc == 0, r.all
         assert (home / ".gemini" / "config" / "hooks.json").is_file(), "antigravity did not install into the temp home"

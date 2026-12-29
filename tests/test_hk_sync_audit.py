@@ -338,10 +338,107 @@ def test_a3_a_correct_installation_in_a_home_with_a_space_stays_current():
     home.mkdir()
     root.mkdir()
     r = h.run([h.PY, str(build / "tools" / "build.py"), "--antigravity-root", str(root), "--backup", str(backup / "b"),
-               "--python", "C:/Python314/python.exe"], build, {"USERPROFILE": str(home), "HOME": str(home)})
+               "--python", S.PYTHON], build, {"USERPROFILE": str(home), "HOME": str(home)})
     assert r.rc == 0, r.all
     r = S._audit_readonly(home)
     assert r.rc == 0 and S._counts(r.out)["antigravity"][0] == "current", r.all
+
+
+def _antigravity_stale(r, *needles):
+    _only_stale(r, "antigravity")
+    said = [l for l in r.out.splitlines() if "a registered hook" in l]
+    assert len(said) == 1 and all(n in said[0] for n in needles), (needles, r.out)
+
+
+def _interpreter(tokens):
+    return tokens[0] if _adapter(tokens) else None
+
+
+def test_a3_an_antigravity_interpreter_that_does_not_exist_is_stale_and_named():
+    home, _ = S._home()
+    original = (home / REGS["antigravity"]).read_bytes()
+    for new in ((h.fresh("au_py") / "python.exe").as_posix(), "no-such-python-hk"):
+        _replace_in_first(home, _interpreter, new)
+        r = S._audit_readonly(home)
+        _antigravity_stale(r, f"a registered hook starts {new}, which is not there")
+        (home / REGS["antigravity"]).write_bytes(original)
+    r = S._audit_readonly(home)
+    assert r.rc == 0, r.all
+
+
+def test_a3_a_rules_file_that_exists_but_is_not_beside_the_adapter_is_stale_and_named():
+    home, _ = S._home()
+    elsewhere = home / ".gemini" / "config" / "elsewhere" / "CORE.md"
+    S._w(elsewhere, "exists, inside config, not beside the adapter\n")
+    _replace_in_first(home, _rules_file, elsewhere.as_posix())
+    r = S._audit_readonly(home)
+    _antigravity_stale(r, elsewhere.as_posix(), "not the rules file beside its adapter")
+
+
+def test_a2_a_harness_call_registered_again_with_another_timeout_is_stale_and_named_repeated():
+    for client, rel in REGS.items():
+        for as_new_group in (False, True):
+            home, _ = S._home()
+
+            def change(cfg):
+                before = [e for _, e in _entries(client, cfg)]  # several events may hold equal entries
+                _twice(client, cfg, as_new_group)
+                added = [e for _, e in _entries(client, cfg) if not any(e is b for b in before)]
+                assert len(added) == 1, (client, as_new_group, added)
+                added[0]["timeout"] = 9999
+
+            S._edit_json(home / rel, change)
+            r = S._audit_readonly(home)
+            _only_stale(r, client)
+            source, same, missing = S._reg(r.out)[client]
+            assert (same, missing) == (source, 0), (client, as_new_group, r.out)
+            assert len(_lines(r.out, "repeated")) == 1, (client, as_new_group, r.out)
+
+
+# ---- I4: the skills folder itself and the dropped skills, before the first change --
+
+def _rules_only(home):
+    """A previous state with nothing under skills/, so that skills/ itself can be a file or a junction."""
+    S._w(home / ".codex" / "AGENTS.md", "old rules\n")
+    S._w(home / ".codex" / "prompts" / "own.md", "mine\n")
+
+
+def test_i4_codex_stops_before_any_change_when_the_skills_folder_is_a_file():
+    home, snap = _new_home("codex")
+    _rules_only(home)
+    S._w(home / ".codex" / "skills", "not a folder\n")
+    _expect_refusal("codex", home, snap, str((home / ".codex" / "skills").resolve()) + " is a file")
+
+
+def test_i4_codex_stops_before_any_change_when_the_skills_folder_is_a_junction():
+    home, snap = _new_home("codex")
+    _rules_only(home)
+    outside = h.fresh("au_outside")
+    S._w(outside / S._dropped()[1] / "SKILL.md", "dropped, outside\n")
+    link = home / ".codex" / "skills"
+    if S._link(outside, link) is None:
+        raise h.Skip("neither a symlink nor a junction can be made")
+    try:
+        before = S._listing(outside)
+        _expect_refusal("codex", home, snap, f"{link.parent.resolve() / link.name} is a link")
+        assert S._listing(outside) == before, "wrote or moved through the link"
+    finally:
+        os.rmdir(link)
+
+
+def test_i4_codex_installs_normally_when_no_dropped_skill_exists():
+    for own in (False, True):  # no skills folder at all, and one with only the operator's own skill
+        home, snap = _new_home("codex")
+        if own:
+            S._w(home / ".codex" / "skills" / "my-own-skill" / "SKILL.md", "own\n")
+        r = _run_install("codex", home, snap)
+        assert r.rc == 0, (own, r.all)
+        skill = _skill_with_subfolder()[0]
+        assert (home / ".codex" / "skills" / skill / "SKILL.md").is_file(), (own, r.all)
+        assert not (home / ".codex" / "skills" / S._dropped()[1]).exists()
+        assert not (snap / "moved-out" / "skills").exists(), (own, r.all)
+        if own:
+            assert (home / ".codex" / "skills" / "my-own-skill" / "SKILL.md").read_bytes() == b"own\n"
 
 
 # ---- A4 -------------------------------------------------------------------

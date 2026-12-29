@@ -537,6 +537,13 @@ def test_q1_r5_these_lines_keep_the_approval():
     assert not wrong, f"{len(wrong)} case(s):\n" + "\n".join(map(repr, wrong))
 
 
+def test_q1_r7_a_lower_case_partial_approval_with_a_reason_refuses_and_the_prose_about_it_does_not():
+    _refuses_approve(["partial approval: authentication remains unresolved"])
+    line = "Partial approval was considered and rejected as an option"
+    for body in (f"VERDICT: APPROVE\n{line}", f"{line}\nVERDICT: APPROVE"):
+        assert _state(body) == ("usable", "APPROVE"), (body, _state(body))
+
+
 def test_q1_r5_a_refusal_line_without_an_approve_line_is_never_an_approval():
     for line in NOT_REFUSALS:
         assert "APPROVE" not in ledger_mod.reply_verdicts(line + "\n")[0], line
