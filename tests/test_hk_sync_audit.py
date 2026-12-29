@@ -441,6 +441,55 @@ def test_i4_codex_installs_normally_when_no_dropped_skill_exists():
             assert (home / ".codex" / "skills" / "my-own-skill" / "SKILL.md").read_bytes() == b"own\n"
 
 
+# ---- only a plain file is a dropped agent; agents/ and prompts/ are checked first -------------------------
+
+def test_i5_both_installers_leave_a_folder_named_like_a_dropped_agent():
+    names = json.loads((S._built() / "harness" / "manifest.json").read_text(encoding="utf-8-sig"))["dropped_agents"]
+    folder_name, file_name = names[0], names[1]
+    for client, ext in (("claude", "md"), ("codex", "toml")):
+        home, snap = _new_home(client)
+        agents = home / f".{client}" / "agents"
+        S._w(agents / f"{folder_name}.{ext}" / f"inside.{ext}", "mine, inside a folder\n")
+        S._w(agents / f"{file_name}.{ext}", "dropped plain agent\n")  # control in the same run: this one moves
+        before = S._listing(agents / f"{folder_name}.{ext}")
+        r = _run_install(client, home, snap)
+        assert r.rc == 0, (client, r.all)
+        assert (agents / f"{folder_name}.{ext}").is_dir(), (client, "the folder is gone", r.all)
+        assert S._listing(agents / f"{folder_name}.{ext}") == before, (client, "the folder changed", r.all)
+        moved_root = snap if client == "claude" else snap / "moved-out"
+        assert not (moved_root / "agents" / f"{folder_name}.{ext}").exists(), (client, "moved out", r.all)
+        left = [x for x in r.out.splitlines() if x.startswith("dropped from the harness but left in place")]
+        assert [x.rsplit(": ", 1)[1] for x in left] == [f"agents/{folder_name}.{ext}"], (client, r.out)
+        assert f"moved into the snapshot (dropped from the harness): agents/{folder_name}" not in r.out, r.out
+        assert not (agents / f"{file_name}.{ext}").exists(), (client, "plain dropped agent not moved", r.all)
+        assert (moved_root / "agents" / f"{file_name}.{ext}").read_bytes() == b"dropped plain agent\n", client
+        assert f"moved into the snapshot (dropped from the harness): agents/{file_name}.{ext}" in r.out, r.out
+
+
+def test_i5_codex_stops_before_any_change_when_the_agents_folder_is_a_junction():
+    home, snap = _new_home("codex")
+    _rules_only(home)
+    outside = h.fresh("au_outside")
+    S._w(outside / f"{S._dropped()[0]}.toml", "dropped, outside\n")
+    link = home / ".codex" / "agents"
+    if S._link(outside, link) is None:
+        raise h.Skip("neither a symlink nor a junction can be made")
+    try:
+        before = S._listing(outside)
+        _expect_refusal("codex", home, snap, f"{link.parent.resolve() / link.name} is a link")
+        assert S._listing(outside) == before, "wrote or moved through the link"
+    finally:
+        os.rmdir(link)
+
+
+def test_i5_codex_stops_before_any_change_when_prompts_or_hooks_is_a_file():
+    for name in ("prompts", "hooks"):
+        home, snap = _new_home("codex")
+        S._w(home / ".codex" / "AGENTS.md", "old rules\n")
+        S._w(home / ".codex" / name, "not a folder\n")
+        _expect_refusal("codex", home, snap, str((home / ".codex" / name).resolve()) + " is a file")
+
+
 # ---- A4 -------------------------------------------------------------------
 
 DROPPED_LINE = "  dropped from the harness but still installed: "

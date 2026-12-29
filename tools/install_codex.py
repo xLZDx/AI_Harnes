@@ -154,6 +154,11 @@ def _skill_conflicts(source: Path, home: Path) -> list[str]:
             bad.append(f"{dst} is a link")
         elif dst.exists() and dst.is_dir() != src.is_dir():
             bad.append(f"{dst} is a {'folder' if dst.is_dir() else 'file'}")
+    for dst in (home / n for n in ("AGENTS.md", "hooks.json", "hooks.json.tmp")):  # written whole: plain files only
+        if dst.is_symlink() or dst.is_junction():
+            bad.append(f"{dst} is a link")
+        elif dst.exists() and not dst.is_file():
+            bad.append(f"{dst} is not a plain file")
     return bad
 
 
@@ -256,6 +261,8 @@ def install(home: Path, snap: Path, source: Path) -> int:
                 continue
             if name in linked_skills or _holds_link(p):  # asked again right before the move
                 linked.append(f"skills/{name}")  # a link, or a folder with a link inside: left in place
+            elif p.exists() and not p.is_dir():
+                linked.append(f"skills/{name}")  # a file where the dropped folder was: the operator's
             elif p.is_dir():
                 _move_out(p, snap / "moved-out" / "skills" / name)
                 moved.append(f"skills/{name}")

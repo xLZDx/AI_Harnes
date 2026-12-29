@@ -1226,4 +1226,6 @@ HK-SYNC | SHORTCOMING | A sprint planned as three small tasks took ten code comm
 HK-SYNC.1 | SHORTCOMING | A new check in the delivery path asked git about every commit of every task, and the file that counts git starts was not among the tests run after the change; only the sprint regression found it. Layer: coordinator&#x27;s test selection. Rule: a change in ledger.py&#x27;s delivery path also runs tests/test_hk_git_load.py.
 
 HK-SYNC.2 | FAILURE | Four internal review rounds looked at links and missed that a name from the manifest was matched against whatever had that name, a folder included; the external sprint review found it. Layer: internal review. Rule: before an installer moves or removes anything, check the kind of the target (plain file or folder as expected) as well as its name and links.
+
+HK-SYNC.2 | SHORTCOMING | The link and kind check was added folder by folder over two rounds, and the single files the installer writes whole came last. Layer: author. Rule: a pre-flight check is written from the list of every path the installer writes or removes, taken from the code, not from the report of the last defect.
 </pre></main></body></html>

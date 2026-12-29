@@ -260,11 +260,11 @@ def _home(config="[features]\nhooks = true\n", hooks_json=True):
     return root, home
 
 
-def _inst(home, snap, source=None):
+def _inst(home, snap, source=None, env=None):
     args = [PYX, "-s", str(h.SRC / "tools" / "install_codex.py"), "--home", str(home), "--snapshot", str(snap)]
     if source is not None:
         args += ["--source", str(source)]
-    return h.run(args, h.SRC)
+    return h.run(args, h.SRC, env)
 
 
 def _src_files(d):
@@ -430,13 +430,13 @@ def test_install_source_folder_missing_stops():
 def test_install_failure_half_way_prints_restore_path_and_exits_1():
     src = _build_global()
     root, home = _home()
-    shutil.rmtree(home / "prompts")
-    _w(home / "prompts", "a file where a folder is needed\n")  # mkdir of prompts fails after AGENTS.md was overwritten
     snap = root / "snap"
     cfg_before = (home / "config.toml").read_bytes()
-    res = _inst(home, snap, src)
+    # the second write step fails, after AGENTS.md was overwritten (a file in place of a folder is refused earlier now)
+    res = _inst(home, snap, src, {"HARNESS_INSTALL_FAIL_AFTER": "2"})
     assert res.rc == 1, res.all
-    assert str(snap / "restore.ps1") in res.all, res.all
+    assert "install FAILED half-way" in res.all and str(snap / "restore.ps1") in res.all, res.all
+    assert (home / "AGENTS.md").read_bytes() != b"old agents md\n", "the failure came before the first write"
     assert (snap / "restore.ps1").is_file()
     assert (snap / "AGENTS.md").read_bytes() == b"old agents md\n", "snapshot taken before any change"
     assert (home / "config.toml").read_bytes() == cfg_before
