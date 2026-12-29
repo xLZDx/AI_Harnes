@@ -166,6 +166,38 @@ def _generated_commands(source: Path) -> list[tuple[Path, Path]]:
     return [(p, Path("commands") / p.name) for p in sorted((source / "commands").glob("*.md")) if p.is_file()]
 
 
+def _raise_listing(error: OSError):
+    raise error  # an unlisted folder would be skipped silently: the install stops before any change
+
+
+def _empty_dropped(home: Path, payloads: list[tuple[Path, Path]]) -> list[str]:
+    """Skills the manifest lists as dropped that hold no file at all, only (empty) folders, and no link."""
+    manifest = json.loads((ROOT / "harness" / "manifest.json").read_text(encoding="utf-8-sig"))
+    shipped = {rel.parts[:2] for _, rel in payloads}
+    out = []
+    for name in manifest.get("dropped_skills", []):
+        path = home / "skills" / name
+        if (("skills", name) in shipped or _destination_link_kind(home / "skills") or _destination_link_kind(path)
+                or not path.is_dir()):
+            continue
+        empty = True
+        for root, dirs, names in os.walk(path, onerror=_raise_listing):
+            if names or any(_destination_link_kind(Path(root) / d) for d in dirs):
+                empty = False
+                break
+        if empty:
+            out.append((Path("skills") / name).as_posix())
+    return out
+
+
+def _remove_empty_tree(path: Path) -> None:
+    """Remove a folder and its subfolders when none holds anything; a folder that holds something stays."""
+    for root, _, _ in os.walk(path, topdown=False, onerror=_raise_listing):
+        if not any(Path(root).iterdir()):
+            os.chmod(root, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+            os.rmdir(root)
+
+
 def _dropped_files(home: Path, payloads: list[tuple[Path, Path]]) -> tuple[list[Path], list[str]]:
     """Home-relative files of agents and skills the manifest lists as dropped, and the linked items left in place."""
     manifest = json.loads((ROOT / "harness" / "manifest.json").read_text(encoding="utf-8-sig"))
@@ -179,7 +211,7 @@ def _dropped_files(home: Path, payloads: list[tuple[Path, Path]]) -> tuple[list[
             continue
         entries = [home / item.parts[0], path]
         if not any(map(_destination_link_kind, entries)) and path.is_dir():
-            for root, dirs, names in os.walk(path):
+            for root, dirs, names in os.walk(path, onerror=_raise_listing):
                 found = [Path(root) / n for n in (*dirs, *names)]
                 entries += found
                 dirs[:] = [d for d in dirs if not _destination_link_kind(Path(root) / d)]
@@ -1658,6 +1690,7 @@ def _install_frozen_source(home: Path, snap: Path, source: Path, home_key: str) 
             raise ValueError("Claude home agent/skill/command destinations are not writable files: "
                              + ", ".join(bad_destinations))
         dropped_files, linked_dropped = _dropped_files(home, payloads)
+        empty_dropped = _empty_dropped(home, payloads)
         all_relatives = ([Path("settings.json"), Path("CLAUDE.md"), Path("hooks"),
                           Path("hooks") / MANAGED_HOOKS_MANIFEST]
                          + [Path("hooks") / n for n in files] + [rel for _, rel in payloads] + dropped_files)
@@ -1756,6 +1789,10 @@ def _install_frozen_source(home: Path, snap: Path, source: Path, home_key: str) 
                 if len(parent.parts) < 2 or any((home / parent).iterdir()):
                     break
                 (home / parent).rmdir()
+        for name in sorted({"/".join(rel.parts[:2]) for rel in dropped_files if rel.parts[0] == "skills"}
+                           | set(empty_dropped)):
+            if (home / name).is_dir():  # only empty subfolders are left of it
+                _remove_empty_tree(home / name)
         if (source / "CLAUDE.md").is_file():  # the core rules (harness/rules/CORE.md); before S13 only Codex got them
             _copy_file(source / "CLAUDE.md", home / "CLAUDE.md")
         tmp_path = home / settings_tmp_name
@@ -1796,6 +1833,8 @@ def _install_frozen_source(home: Path, snap: Path, source: Path, home_key: str) 
     print(f"snapshot and restore script: {snap}")
     for rel in dropped_files:
         print(f"moved into the snapshot (dropped from the harness): {rel.as_posix()}")
+    for name in empty_dropped:
+        print(f"removed, held only empty folders (dropped from the harness): {name}")
     for name in linked_dropped:
         print(f"dropped from the harness but left in place (contains a link): {name}")
     for c in kept_foreign:

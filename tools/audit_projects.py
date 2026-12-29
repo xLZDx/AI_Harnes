@@ -961,11 +961,23 @@ CLIENT_HEADER = ("Installed clients vs build: sha256 of file bytes; skills are c
                  "extra = installed but not in the build (never a failure).")
 
 
-def _files(root: Path, pattern: str = "**/*") -> dict[str, Path]:
+def _raise_listing(error: OSError):
+    raise error
+
+
+def _files(root: Path, pattern: str = "**/*", strict: bool = False) -> dict[str, Path]:
+    """Files under root ("*": the top level only). strict (the build side): a folder that cannot be listed raises, so
+    the source set is never silently smaller."""
     if not root.is_dir():
         return {}
-    return {p.relative_to(root).as_posix(): p for p in root.glob(pattern)
-            if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"}
+    found: dict[str, Path] = {}
+    for folder, dirs, names in os.walk(root, onerror=_raise_listing if strict else None):
+        for p in (Path(folder) / n for n in names):
+            if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc":
+                found[p.relative_to(root).as_posix()] = p
+        if pattern == "*":
+            break
+    return found
 
 
 def _digest(data: bytes) -> str:
@@ -995,7 +1007,7 @@ def _group(source: dict[str, bytes], installed: dict[str, Path], extra: dict[str
 
 
 def _tree(src: Path, dst: Path, pattern: str = "**/*") -> dict:
-    return _group({n: p.read_bytes() for n, p in _files(src, pattern).items()}, _files(dst, pattern))
+    return _group({n: p.read_bytes() for n, p in _files(src, pattern, strict=True).items()}, _files(dst, pattern))
 
 
 def _rules(data: bytes, dst: Path) -> dict:
@@ -1014,8 +1026,8 @@ def _antigravity(build: Path, config: Path) -> dict:
     core = re.sub(rb"\A---\n.*?\n---\n\n", b"", framed, count=1, flags=re.S)
     text = (_read(config / "hooks.json") or b"").decode("utf-8", "replace").replace("\\\\", "/").replace("\\", "/")
     found = sorted(set(re.findall(r"harness-v2-antigravity(?:-versions/v-[\w.-]+)?(?=/antigravity_adapter\.py)", text)))
-    hooks = {n: p.read_bytes() for n, p in _files(src / "harness-hooks").items()}
-    skills = {n: p.read_bytes() for n, p in _files(src / "skills").items()}
+    hooks = {n: p.read_bytes() for n, p in _files(src / "harness-hooks", strict=True).items()}
+    skills = {n: p.read_bytes() for n, p in _files(src / "skills", strict=True).items()}
     groups: dict[str, dict] = {}
     for rel in found or [None]:  # no active folder named by hooks.json: everything is missing
         active = config / rel if rel else None
@@ -1036,6 +1048,66 @@ def _antigravity(build: Path, config: Path) -> dict:
             "active": [str(config / r) for r in found] or ["none named by hooks.json"]}
 
 
+# The Claude and Codex installers merge the built entries unchanged (no path is rewritten), so they are compared as they
+# are. The Antigravity installer writes its own runtime folder, interpreter and workspace scope: those are normalised.
+
+
+def _antigravity_command(command: str) -> str:
+    """Interpreter -> "python", the adapter -> its file name, `--workspace-root X --rules-file Y` left out."""
+    tokens = [t.strip("\"'") for t in re.findall(r'"[^"]*"|\'[^\']*\'|\S+', command)]
+    out, skip = [], False
+    for n, token in enumerate(tokens):
+        if skip:
+            skip = False
+        elif token in ("--workspace-root", "--rules-file"):
+            skip = True
+        else:
+            name = token.replace("\\", "/").rsplit("/", 1)[-1]
+            if n == 0 and re.fullmatch(r"python[\d.]*(?:\.exe)?|py(?:\.exe)?", name, re.I):
+                token = "python"
+            out.append(name if name == "antigravity_adapter.py" else token)
+    return " ".join(out)
+
+
+def _registrations(cfg: object, client: str) -> set[tuple[str, str, str]]:
+    """(event, matcher, command) of every hook entry of a settings.json / hooks.json. Claude and Codex keep the events
+    under "hooks", Antigravity under named groups. Entries of an unexpected shape are not registrations."""
+    if not isinstance(cfg, dict):
+        return set()
+    tables = list(cfg.values()) if client == "antigravity" else [cfg.get("hooks")]
+    found = set()
+    for table in tables:
+        for event, groups in (table.items() if isinstance(table, dict) else ()):
+            for group in groups if isinstance(groups, list) else ():
+                if not isinstance(group, dict):
+                    continue
+                entries = group.get("hooks") if "hooks" in group else [group]
+                for h in entries if isinstance(entries, list) else ():
+                    if not isinstance(h, dict) or not isinstance(h.get("command"), str):
+                        continue
+                    if client == "antigravity":
+                        command = _antigravity_command(h["command"])
+                    else:
+                        command = json.dumps([h.get(k) for k in ("command", "args", "commandWindows")],
+                                             ensure_ascii=False)
+                    found.add((event, str(group.get("matcher") or ""), command))
+    return found
+
+
+def _registration(client: str, built: Path, installed: Path) -> dict:
+    """Every built hook entry must be in the installed file; the operator's own extra entries are fine."""
+    source = _registrations(json.loads(built.read_text(encoding="utf-8-sig")), client)
+    if not source:
+        raise ValueError(f"build output incomplete (run tools/build.py): no hook entries in {built}")
+    error = None
+    try:
+        have = _registrations(json.loads(installed.read_text(encoding="utf-8-sig")), client)
+    except (OSError, ValueError) as e:
+        have, error = set(), f"{installed} is missing, unreadable or not JSON ({type(e).__name__})"
+    missing = [f"{event} [{matcher}] {command}" for event, matcher, command in sorted(source - have)]
+    return {"source": len(source), "same": len(source & have), "missing": missing, "error": error}
+
+
 def audit_installed(build: Path, home: Path) -> dict:
     """Per client: the groups of built files against the installed ones. Raises ValueError on an incomplete build."""
     ag = build / "antigravity" / ".agents"
@@ -1044,7 +1116,8 @@ def audit_installed(build: Path, home: Path) -> dict:
                 "cline": ("skills", "rules/harness-v2.md")}
     paths = [build / c / n for c, names in required.items() for n in names]
     paths += [ag / "harness-hooks", ag / "skills", ag / "rules" / "harness.md"]
-    bad = [str(p) for p in paths if not (p.is_file() if p.suffix == ".md" else bool(_files(p)))]
+    paths += [build / "claude" / "settings.hooks.json", build / "codex" / "hooks.json", ag / "hooks.json"]
+    bad = [str(p) for p in paths if not (p.is_file() if p.suffix in (".md", ".json") else bool(_files(p, strict=True)))]
     if bad:  # an empty source group would compare as clean
         raise ValueError("build output incomplete (run tools/build.py): " + ", ".join(bad))
     out: dict[str, dict] = {}
@@ -1061,12 +1134,19 @@ def audit_installed(build: Path, home: Path) -> dict:
         groups["skills"] = _tree(src / "skills", dst / "skills")
         groups["rules"] = _rules((src / rules).read_bytes(), dst / rules)
         out[client] = {"groups": groups, "rules_copies": []}
+        if client == "claude":
+            out[client]["registration"] = _registration(client, src / "settings.hooks.json", dst / "settings.json")
+        elif client == "codex":
+            out[client]["registration"] = _registration(client, src / "hooks.json", dst / "hooks.json")
     config = home / ".gemini" / "config"
     out["antigravity"] = _antigravity(build, config) if config.is_dir() else {"status": "absent"}
+    if "status" not in out["antigravity"]:
+        out["antigravity"]["registration"] = _registration("antigravity", ag / "hooks.json", config / "hooks.json")
     for r in out.values():
         if "status" not in r:
             stale = any(g["differs"] or g["missing"] for g in r["groups"].values()) \
-                or any(c["state"] != "equal" for c in r["rules_copies"])
+                or any(c["state"] != "equal" for c in r["rules_copies"]) \
+                or bool(r.get("registration", {}).get("missing"))
             r["status"] = "stale" if stale else "current"
     return out
 
@@ -1081,6 +1161,12 @@ def render_installed(result: dict) -> str:
             lines.append(f"  {name}: source {g['source']}, same {g['same']}, differs {len(g['differs'])}, "
                          f"missing {len(g['missing'])}, extra {len(g['extra'])}")
             lines += [f"    {k}: {', '.join(g[k])}" for k in ("differs", "missing") if g[k]]
+        if "registration" in r:
+            g = r["registration"]
+            lines.append(f"  registration: source {g['source']}, same {g['same']}, missing {len(g['missing'])}")
+            if g["error"]:
+                lines.append(f"    {g['error']}")
+            lines += [f"    missing: {m}" for m in g["missing"]]
         for c in r.get("rules_copies", []):
             size = "unreadable" if c["size"] is None else f"{c['size']} bytes"
             lines.append(f"  rules copy {c['state']} ({size}): {c['path']}")
@@ -1098,6 +1184,9 @@ def main(argv=None) -> int:
     ap.add_argument("--home", type=Path, default=HOME, help="with --clients: user home holding the installs")
     a = ap.parse_args(argv)
     if a.clients:
+        if not a.home.is_dir():
+            print(f"audit_projects: --home {a.home} does not exist or is not a folder", file=sys.stderr)
+            return 2
         try:
             result = audit_installed(a.build.resolve(), a.home.resolve())
         except (ValueError, OSError) as e:

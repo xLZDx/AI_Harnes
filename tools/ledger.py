@@ -1269,11 +1269,27 @@ def _unfinished_runs(entries: list, role: str, project: str, since: float) -> st
     return f"(without a recorded end: {'; '.join(found[-3:])}) " if found else ""
 
 
+def _saw_later_head(head_at_stop: str, prod_hash: str, start: float, task_commit: str, sprint_commits: set[str]) -> bool:
+    """A run that began after `task_commit` and ended on a later head containing it, with no uncommitted product change
+    (the recorded product diff is the empty one), where every commit after `task_commit` is a recorded commit of the
+    sprint or docs-only/tests-only. Any git doubt is False."""
+    try:
+        if (start < _commit_time(task_commit) - 5 or prod_hash != _commit_product_diff_hash(task_commit, task_commit)
+                or not is_ancestor(task_commit, head_at_stop)):
+            return False
+        later = git("rev-list", f"{task_commit}..{head_at_stop}").splitlines()
+    except (GitError, ValueError):
+        return False
+    return all(c in sprint_commits or _docs_or_tests_only(c) for c in later)
+
+
 def require_agent_run(role: str, task_commit: str, what: str, min_start: float | None = None,
-                      field: str = "start") -> float:
+                      field: str = "start", sprint_commits: set[str] | None = None) -> float:
     """A pass/accepted result needs a finished run of that agent role that started after the task's last commit, as
     recorded by the agent_visibility hook. 2026-11-12 incident: a runaway helper session wrote 'verify pass' and
-    'review accepted' for every S14 task with no test or review agent ever run, then closed the sprint."""
+    'review accepted' for every S14 task with no test or review agent ever run, then closed the sprint.
+    `sprint_commits` (reviews only: the review runs once per sprint, at the final task) also counts a run on a later head
+    that contains `task_commit`, see _saw_later_head."""
     try:
         # docs-only and tests-only commits do not make a run stale (logs, backlog, the test agent's own tests are
         # committed after its run); a commit that touches product code does. Same strict rule as recompute (B16).
@@ -1316,6 +1332,9 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
                 if head_at_stop in same_product and prod_hash == _commit_product_diff_hash(cur, cur):
                     runs.append(e)
                     continue
+            if sprint_commits is not None and _saw_later_head(head_at_stop, prod_hash, start, task_commit, sprint_commits):
+                runs.append(e)
+                continue
             # Pre-commit test run bound to the exact product-code diff committed in `cur`. An empty diff from an older
             # commit binds nothing: any earlier clean run would match after a change and its revert (B114).
             if is_ancestor(head_at_stop, cur):
@@ -1415,7 +1434,7 @@ def c_sprint_regression(a, d):
 
 
 def c_review(a, d):
-    _, t = find_task(d, a.id)
+    s, t = find_task(d, a.id)
     if not t["commits"]:
         sys.exit(f"ledger: {a.id} has no commit yet")
     if a.result == "accepted":
@@ -1423,8 +1442,9 @@ def c_review(a, d):
         if not by or not all(is_reviewer(r) for r in by):
             sys.exit("ledger: review accepted needs --by <reviewer role[,role]> (the reviewers route.py chose; "
                      "an implementation, test or general agent is not a reviewer)")
+        sprint_commits = {c for x in s["tasks"] for c in x.get("commits") or []}
         for r in by:
-            require_agent_run(r, t["commits"][-1], "an accepted review")
+            require_agent_run(r, t["commits"][-1], "an accepted review", sprint_commits=sprint_commits)
     t["review"] = {"result": a.result, "findings": a.findings, "at": now(), "task_commit": t["commits"][-1],
                    "by": a.by or None}
     recompute(t)
@@ -1439,34 +1459,51 @@ def c_tokens(a, d):
 
 
 REQ_ID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
-APPROVE_LINE = re.compile(r"^[\s*#>_]*(?:VERDICT\s*:\s*)?APPROVE[D]?[\s*_.]*$", re.I)
-NEGATIVE_LINE = re.compile(r"^[\s*#>_]*(?:VERDICT\s*:\s*)?(?:REVISE|REQUEST[_ ]CHANGES|CHANGES[_ ]REQUESTED|MODIFY|REJECT|RESEND\b"
-                           r"|NOT APPROVED)", re.I)
-# Verdicts the ledger records, each read from a line of its own: `VERDICT: <word>` or the bare word.
-_V = r"^[\s*#>_`]*(?:VERDICT\s*:\s*)?"
-_END = r"[\s*_.`]*$"
-VERDICT_LINES = {
-    "REVISE": re.compile(_V + r"(?:REVISE|CHANGES[_ ]REQUESTED|REQUEST[_ ]CHANGES)" + _END, re.I),
-    "BLOCKED": re.compile(_V + r"(?:BLOCKED|BLOCKER|BLOCK)" + _END, re.I),
-    "PARTIAL_APPROVE": re.compile(_V + r"PARTIAL(?:LY)?[_ ]APPROV(?:E|ED|AL)" + _END, re.I),
+HEAD_LINE = re.compile(r"^[\s*#>_]*HEAD\s*:\s*`?([0-9a-f]{7,64})", re.I | re.M)
+# A verdict is read from a line of its own, normalised first: inline Markdown decoration goes (an `_` inside a word, as in
+# PARTIAL_APPROVE, stays), then the leading structure (quote, heading, list marker, numbering, in any combination).
+DECORATION_RE = re.compile(r"[`*]|~~|(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])")
+STRUCTURE_RE = re.compile(r"^(?:\s|>|#|[-+](?=\s)|\d{1,3}[.)](?=\s))*")
+VERDICT_LABEL = re.compile(r"^(?:FINAL[_ ])?VERDICT\s*:", re.I)
+# Verdicts the ledger records: `VERDICT: <word>` or the bare word, nothing else on the line but a trailing dot.
+VERDICT_WORDS = {
+    "APPROVE": re.compile(r"APPROVED?", re.I),
+    "PARTIAL_APPROVE": re.compile(r"PARTIAL(?:LY)?[_ ]APPROV(?:E|ED|AL)", re.I),
+    "REVISE": re.compile(r"REVISE|CHANGES[_ ]REQUESTED|REQUEST[_ ]CHANGES", re.I),
+    "BLOCKED": re.compile(r"BLOCKED|BLOCKER|BLOCK", re.I),
 }
 RECORDABLE = ("APPROVE", "PARTIAL_APPROVE", "REVISE", "BLOCKED")
-VERDICT_PREFIX = re.compile(r"^[\s*#>_`]*VERDICT\s*:", re.I)
+NEGATIVE_LINE = re.compile(r"^(?:REVISE|REQUEST[_ ]CHANGES|CHANGES[_ ]REQUESTED|MODIFY|REJECT|RESEND\b|NOT APPROVED)", re.I)
+NOTHING_REQUESTED = re.compile(r"^Changes requested\s*:\s*none\s*\.?\s*$", re.I)
+# these begin a refusal or a qualified approval when more text follows: `BLOCKED: why`, `APPROVE WITH CHANGES`
+QUALIFIED_LINE = re.compile(r"^(?:(?:BLOCKED|BLOCKER|PARTIAL(?:LY)?[_ ]APPROV(?:E|ED|AL))(?:\s*:|\s+-|\s*\u2014)\s*\S"
+                            r"|APPROVED?[_ ]WITH\b)", re.I)
 
 
 def reply_verdicts(text: str) -> tuple[set[str], bool]:
-    """The verdicts a GPT-PM reply states on lines of their own, and whether it also has a verdict line the ledger
-    cannot record. APPROVE opens delivery; PARTIAL_APPROVE (part accepted, findings remain), REVISE and BLOCKED
+    """The verdicts a GPT-PM reply states on lines of their own, and whether it also has a line that refuses or that the
+    ledger cannot record. APPROVE opens delivery; PARTIAL_APPROVE (part accepted, findings remain), REVISE and BLOCKED
     (a blocker defect, or the review could not be done) are recorded and never open delivery."""
-    lines = text.splitlines()
-    found = {name for name, rx in VERDICT_LINES.items() if any(rx.match(l) for l in lines)}
-    if any(APPROVE_LINE.match(l) for l in lines):
-        found.add("APPROVE")
-    known = [APPROVE_LINE, *VERDICT_LINES.values()]
-    # a line that begins with a negative word, or a VERDICT line with anything but one known word, is no verdict the
-    # ledger can record and refuses the whole reply, as before
-    return found, any((NEGATIVE_LINE.match(l) or VERDICT_PREFIX.match(l)) and not any(rx.match(l) for rx in known)
-                      for l in lines)
+    found: set[str] = set()
+    bad = False
+    for raw in text.splitlines():
+        line = DECORATION_RE.sub("", raw)
+        lead = STRUCTURE_RE.match(line).group()
+        line = line[len(lead):].strip()
+        label = VERDICT_LABEL.match(line)
+        word = (line[label.end():] if label else line).strip().rstrip(".").rstrip()
+        name = next((n for n, rx in VERDICT_WORDS.items() if rx.fullmatch(word)), None)
+        if name and (label or "#" not in lead):  # a heading that is only a bare word (`## Blocker`) states nothing
+            found.add(name)
+        elif label:
+            bad = True
+        else:
+            # a findings bullet such as "- Modify the helper" or "1. Reject empty input" is prose, as in the push
+            # hook's reader (_pm_approval.py): only a line that itself begins with the word refuses
+            plain = DECORATION_RE.sub("", raw).lstrip(" \t>#")
+            if (NEGATIVE_LINE.match(plain) and not NOTHING_REQUESTED.match(plain)) or QUALIFIED_LINE.match(plain):
+                bad = True
+    return found, bad
 
 
 def pm_bridge_messages() -> Path | None:
@@ -1521,7 +1558,9 @@ def find_pm_review(request_id: str, h: str, project: str, scope: str | None = No
     verdict = next(iter(verdicts_found)) if len(verdicts_found) == 1 and not unrecordable else None
     if verdict not in verdicts:
         said = (f"its verdict is {verdict}" if verdict else
-                "it states several verdicts" if len(verdicts_found) > 1 else "it has no verdict line the ledger can record")
+                "it states several verdicts" if len(verdicts_found) > 1 else
+                "it has a line the ledger reads as a refusal or cannot record" if unrecordable else
+                "it has no verdict line")
         return None, f"the latest GPT-PM reply to {request_id} is not a bare {' or '.join(verdicts)}: {said}", None
     if scope is not None:
         scopes = [line.strip() for line in out_text.splitlines() if line.strip().startswith("HARNESS_REVIEW_SCOPE:")]
@@ -1687,14 +1726,23 @@ def unverified_tasks(sprint: dict) -> list[str]:
     return pending
 
 
-def unreviewed_tasks(sprint: dict) -> list[str]:
-    """Non-blocked tasks without an accepted internal review that still covers their code. A trivial task needs none.
-    With one GPT-PM review per sprint this is the only review a task commit gets before the sprint review."""
+def unreviewed_tasks(sprint: dict, base: str | None = None) -> list[str]:
+    """Tasks without an accepted internal review that still covers their code. With one GPT-PM review per sprint this is
+    the only review a task commit gets before the sprint review. Exempt: a blocked task with no product-code commit
+    outside the published `base` (no base: every commit is outgoing), and a trivial task (also by its routed risk) whose
+    commits are all docs-only or tests-only."""
+    published = set(git("rev-list", base).splitlines()) if base else set()
     pending = []
     for t in sprint.get("tasks", []):
-        r = t.get("review") or {}
-        if not t.get("blocked") and t.get("risk") != "trivial" and (
-                r.get("result") != "accepted" or not _evidence_fresh(t, r.get("task_commit"))):
+        code = [c for c in t.get("commits") or [] if not _docs_or_tests_only(c)]
+        if t.get("blocked"):
+            if all(c in published for c in code):
+                continue
+        elif (t.get("risk") == "trivial" and not code
+              and (t.get("routing") or {}).get("risk") in (None, "trivial")):
+            continue
+        r = t.get("review")
+        if not isinstance(r, dict) or r.get("result") != "accepted" or not _evidence_fresh(t, r.get("task_commit")):
             pending.append(t["id"])
     return pending
 
@@ -1900,7 +1948,7 @@ def c_approve(a, d):
         pending = unverified_tasks(s)
         if pending:
             sys.exit(f"ledger: sprint {sprint_id} has task(s) without a passing verify: {', '.join(pending)}{STALE_HINT}")
-        pending = unreviewed_tasks(s)
+        pending = unreviewed_tasks(s, base)
         if pending:
             sys.exit(f"ledger: sprint {sprint_id} has task(s) without an accepted internal review: {', '.join(pending)}{REVIEW_HINT}")
         reg = s.get("regression") or {}
@@ -2145,7 +2193,7 @@ def c_check_approval(a, d):
             print(f"push blocked: sprint {sprint['id']} has task(s) without a passing verify: {', '.join(pending)}{STALE_HINT}",
                   file=sys.stderr)
             return 1
-        pending = unreviewed_tasks(sprint)
+        pending = unreviewed_tasks(sprint, base)
         if pending:
             print(f"push blocked: sprint {sprint['id']} has task(s) without an accepted internal review: {', '.join(pending)}{REVIEW_HINT}",
                   file=sys.stderr)

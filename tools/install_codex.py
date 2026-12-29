@@ -58,6 +58,18 @@ def _copy_file(src: Path, dst: Path) -> None:
     _tick()
 
 
+def _move_out(src: Path, dst: Path) -> None:
+    """Copy into the snapshot (which may be on another drive), then remove the original, read-only files included."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if src.is_dir():
+        shutil.copytree(src, dst, symlinks=True)
+        shutil.rmtree(src, onexc=_rm_readonly)
+    else:
+        shutil.copy2(src, dst)
+        os.chmod(src, stat.S_IWRITE)
+        src.unlink()
+
+
 def _copy_tree(src: Path, dst: Path) -> None:
     dst.mkdir(parents=True, exist_ok=True)
     for p in src.iterdir():
@@ -182,6 +194,7 @@ def install(home: Path, snap: Path, source: Path) -> int:
     env_n = os.environ.get("HARNESS_INSTALL_FAIL_AFTER", "").strip()
     if env_n.isdigit():
         _FAIL_AFTER = int(env_n)
+    moved, linked = [], []
     try:
         _copy_file(source / "AGENTS.md", home / "AGENTS.md")
         (home / "agents").mkdir(exist_ok=True)
@@ -189,8 +202,11 @@ def install(home: Path, snap: Path, source: Path) -> int:
         dropped_agents = set(manifest.get("dropped_agents", []))
         for p in sorted((home / "agents").glob("*.toml")):
             if p.stem in dropped_agents and p.name not in ship:
-                (snap / "moved-out" / "agents").mkdir(parents=True, exist_ok=True)
-                shutil.move(str(p), str(snap / "moved-out" / "agents" / p.name))
+                if p.is_symlink() or p.is_junction():
+                    linked.append(f"agents/{p.name}")
+                    continue
+                _move_out(p, snap / "moved-out" / "agents" / p.name)
+                moved.append(f"agents/{p.name}")
         for p in (source / "agents").glob("*.toml"):
             _copy_file(p, home / "agents" / p.name)
         (home / "skills").mkdir(exist_ok=True)
@@ -201,9 +217,13 @@ def install(home: Path, snap: Path, source: Path) -> int:
                 _copy_tree(d, home / "skills" / d.name)
         for name in manifest.get("dropped_skills", []):
             p = home / "skills" / name
-            if p.is_dir() and not (source / "skills" / name).exists() and not (p.is_symlink() or p.is_junction()):
-                (snap / "moved-out" / "skills").mkdir(parents=True, exist_ok=True)
-                shutil.move(str(p), str(snap / "moved-out" / "skills" / name))
+            if (source / "skills" / name).exists():
+                continue
+            if p.is_symlink() or p.is_junction():
+                linked.append(f"skills/{name}")
+            elif p.is_dir():
+                _move_out(p, snap / "moved-out" / "skills" / name)
+                moved.append(f"skills/{name}")
         (home / "prompts").mkdir(exist_ok=True)
         for p in (source / "prompts").glob("*.md"):
             _copy_file(p, home / "prompts" / p.name)
@@ -235,6 +255,10 @@ def install(home: Path, snap: Path, source: Path) -> int:
     print(f"installed into {home}: {len(ship)} agents, {len(list((source / 'skills').iterdir()))} skills, "
           f"{len(list((source / 'prompts').glob('*.md')))} prompts, hooks.json with {n_hooks} hook entries.")
     print(f"snapshot and restore script: {snap}")
+    for name in moved:
+        print(f"moved into the snapshot (dropped from the harness): {name}")
+    for name in linked:
+        print(f"dropped from the harness but left in place (it is a link): {name}")
     old_hooks = (old_cfg.get("hooks") or {})
     dropped = [f"{ev}: {h.get('command') or h.get('commandWindows')}" for ev, gs in old_hooks.items() for g in gs
                for h in g.get("hooks", []) if _scripts(h) & replaced_scripts(new_cfg)]
