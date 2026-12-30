@@ -1,6 +1,7 @@
 ---
 name: ds-watch-pr
 description: Track the status of an authorized pull request. Use only when the operator explicitly invokes ds-watch-pr.
+disable-model-invocation: true
 ---
 
 # Track the status of an authorized pull request

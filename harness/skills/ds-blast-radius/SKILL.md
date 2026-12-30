@@ -1,6 +1,7 @@
 ---
 name: ds-blast-radius
 description: Trace what a change could break outside the edited files. Use only when the operator explicitly invokes ds-blast-radius.
+disable-model-invocation: true
 ---
 
 # Trace what a change could break outside the edited files

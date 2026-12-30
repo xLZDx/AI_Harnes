@@ -1,6 +1,7 @@
 ---
 name: ds-revive
 description: Restore an out-of-date pull request. Use only when the operator explicitly invokes ds-revive.
+disable-model-invocation: true
 ---
 
 # Restore an out-of-date pull request

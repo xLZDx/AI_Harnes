@@ -1,6 +1,7 @@
 ---
 name: ds-context-reset
 description: Prepare a minimal handoff when context is exhausted. Use only when the operator explicitly invokes ds-context-reset.
+disable-model-invocation: true
 ---
 
 # Prepare a minimal handoff when context is exhausted

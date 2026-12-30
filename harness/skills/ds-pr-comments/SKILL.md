@@ -1,6 +1,7 @@
 ---
 name: ds-pr-comments
 description: Prepare a pull request review reply. Use only when the operator explicitly invokes ds-pr-comments.
+disable-model-invocation: true
 ---
 
 # Prepare a pull request review reply

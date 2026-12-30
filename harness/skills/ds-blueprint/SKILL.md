@@ -1,6 +1,7 @@
 ---
 name: ds-blueprint
 description: Decide component boundaries before implementation. Use only when the operator explicitly invokes ds-blueprint.
+disable-model-invocation: true
 ---
 
 # Decide component boundaries before implementation

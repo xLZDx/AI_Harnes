@@ -1,6 +1,7 @@
 ---
 name: ds-help
 description: Choose a DeepSeek Stack workflow. Use only when the operator explicitly invokes ds-help.
+disable-model-invocation: true
 ---
 
 # Choose a DeepSeek Stack workflow

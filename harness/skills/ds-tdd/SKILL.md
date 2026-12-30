@@ -1,6 +1,7 @@
 ---
 name: ds-tdd
 description: Specify a regression case before fixing behavior. Use only when the operator explicitly invokes ds-tdd.
+disable-model-invocation: true
 ---
 
 # Specify a regression case before fixing behavior

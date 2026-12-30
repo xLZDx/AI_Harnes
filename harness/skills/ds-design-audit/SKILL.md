@@ -1,6 +1,7 @@
 ---
 name: ds-design-audit
 description: Audit an existing user interface. Use only when the operator explicitly invokes ds-design-audit.
+disable-model-invocation: true
 ---
 
 # Audit an existing user interface

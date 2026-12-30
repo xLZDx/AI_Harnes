@@ -1,6 +1,7 @@
 ---
 name: ds-sharpen
 description: Turn a vague goal into checkable requirements. Use only when the operator explicitly invokes ds-sharpen.
+disable-model-invocation: true
 ---
 
 # Turn a vague goal into checkable requirements

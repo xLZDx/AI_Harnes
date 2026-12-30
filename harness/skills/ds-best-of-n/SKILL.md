@@ -1,6 +1,7 @@
 ---
 name: ds-best-of-n
 description: Compare independent approaches to a difficult change. Use only when the operator explicitly invokes ds-best-of-n.
+disable-model-invocation: true
 ---
 
 # Compare independent approaches to a difficult change

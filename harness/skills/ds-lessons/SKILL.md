@@ -1,6 +1,7 @@
 ---
 name: ds-lessons
 description: Turn a repeated project mistake into a durable correction. Use only when the operator explicitly invokes ds-lessons.
+disable-model-invocation: true
 ---
 
 # Turn a repeated project mistake into a durable correction

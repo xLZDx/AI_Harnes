@@ -1,6 +1,7 @@
 ---
 name: ds-explain
 description: Explain a subsystem in plain language. Use only when the operator explicitly invokes ds-explain.
+disable-model-invocation: true
 ---
 
 # Explain a subsystem in plain language

@@ -1,6 +1,7 @@
 ---
 name: ds-pr
 description: Prepare a pull request from the current branch. Use only when the operator explicitly invokes ds-pr.
+disable-model-invocation: true
 ---
 
 # Prepare a pull request from the current branch

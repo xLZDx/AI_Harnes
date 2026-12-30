@@ -1238,3 +1238,5 @@ HK-CONTEXT.4 | SUCCESS | The two faults seen during the HK-SYNC delivery became 
 HK-CONTEXT.1 | SHORTCOMING | Two reminders were injected on every prompt, about 120 times each in one session, since they were written. Layer: design; no measurement of repeated hook output. Rule: a reminder states how often it is shown, once per session unless a test needs more.
 
 HK-CONTEXT.2 | SHORTCOMING | Reference material sat in the permanent rules file of every session of every client. Layer: design. Rule: the permanent file holds bans, safety, delivery and a pointer that says when to read the rest.
+
+HK-CONTEXT.3 | SHORTCOMING | 29 skills meant only for the operator stayed in the model's list and cost about 2,900 characters in every session. Layer: design. Rule: a skill the operator alone invokes is hidden from the model.

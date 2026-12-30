@@ -1,6 +1,7 @@
 ---
 name: ds-ready
 description: Bring a change to a reviewable pull request. Use only when the operator explicitly invokes ds-ready.
+disable-model-invocation: true
 ---
 
 # Bring a change to a reviewable pull request

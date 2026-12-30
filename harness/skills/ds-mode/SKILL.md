@@ -1,6 +1,7 @@
 ---
 name: ds-mode
 description: Apply a disciplined coding workflow. Use only when the operator explicitly invokes ds-mode.
+disable-model-invocation: true
 ---
 
 # Apply a disciplined coding workflow

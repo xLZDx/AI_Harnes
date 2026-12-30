@@ -1,6 +1,7 @@
 ---
 name: ds-verify-loop
 description: Follow a permitted failure through diagnosis and repair. Use only when the operator explicitly invokes ds-verify-loop.
+disable-model-invocation: true
 ---
 
 # Follow a permitted failure through diagnosis and repair

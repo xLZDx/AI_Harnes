@@ -99,5 +99,5 @@
     {"name": "ds-verify-loop", "from": ["aicodeking/deepseek-stack@d4f1ebe72e8314c3a0c6135bb82f623c650f7218"], "changes": ["opt-in Harness workflow adaptation"]},
     {"name": "ds-watch-pr", "from": ["aicodeking/deepseek-stack@d4f1ebe72e8314c3a0c6135bb82f623c650f7218"], "changes": ["opt-in Harness workflow adaptation"]}
   ],
-  "dropped_skills": ["ci-release-contract", "polyglot-developer-assistant", "software-architect", "implementation-planner", "backend-engineer", "frontend-engineer", "aeve-router", "financial-ml-contract", "ml-engineer"]
+  "dropped_skills": ["ci-release-contract", "polyglot-developer-assistant", "software-architect", "implementation-planner", "backend-engineer", "frontend-engineer", "aeve-router", "financial-ml-contract", "ml-engineer", "pm-gpt-review"]
 }

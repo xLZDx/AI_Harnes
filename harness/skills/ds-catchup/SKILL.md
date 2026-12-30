@@ -1,6 +1,7 @@
 ---
 name: ds-catchup
 description: Summarize a task after an interruption. Use only when the operator explicitly invokes ds-catchup.
+disable-model-invocation: true
 ---
 
 # Summarize a task after an interruption

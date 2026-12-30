@@ -1,6 +1,7 @@
 ---
 name: ds-review-loop
 description: Resolve review feedback in focused rounds. Use only when the operator explicitly invokes ds-review-loop.
+disable-model-invocation: true
 ---
 
 # Resolve review feedback in focused rounds

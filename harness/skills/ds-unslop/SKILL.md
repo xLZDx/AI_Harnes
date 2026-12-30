@@ -1,6 +1,7 @@
 ---
 name: ds-unslop
 description: Tighten prose while preserving its facts. Use only when the operator explicitly invokes ds-unslop.
+disable-model-invocation: true
 ---
 
 # Tighten prose while preserving its facts
