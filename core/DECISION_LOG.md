@@ -2180,3 +2180,6 @@ Fixed: a patch through local_shell_call passed the plan gate (apply_patch added 
 
 ## 2026-12-30 HK-CLOSE: review findings fixed
 Four reviewers (code, silent-failure, Python, reliability): no blocker, one major (the account script's undo stopped at the first failure), minors fixed in one batch. Decision: a failing run of a task's own tests revokes its pass on any head that contains the task commit, recorded or not; a head without the code does not.
+
+## 2026-12-30 HK-CLOSE: bound the whole external call; regression tests for the review fixes
+The external client's deadline now covers response headers (found by a test against a trickling server). Changed existing test test_account_script_undo_without_apply_changes_nothing: for a saved account that does not exist the script now says there is nothing to disable instead of 'would disable'; the unchanged-files-and-rights checks stay.

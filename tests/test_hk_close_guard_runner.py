@@ -431,7 +431,8 @@ def test_account_script_undo_without_apply_changes_nothing():
     before = _files_of(base), _rights(base)
     r = _pwsh(command + " -Undo", env)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "DRY RUN" in r.stdout and "would run: icacls" in r.stdout and "would disable" in r.stdout, r.stdout
+    assert "DRY RUN" in r.stdout and "would run: icacls" in r.stdout, r.stdout
+    assert f"account {name} does not exist; nothing to disable" in r.stdout, r.stdout
     assert (_files_of(base), _rights(base)) == before
     _no_account(name)
 
@@ -439,6 +440,200 @@ def test_account_script_undo_without_apply_changes_nothing():
 def test_account_script_has_an_operator_document():
     text = (h.SRC / "docs" / "SEPARATE_ACCOUNT.md").read_text(encoding="utf-8")
     assert "tools/windows_account_setup.ps1" in text and "-Apply" in text and "-Undo" in text
+
+
+# ---- sprint review findings (HK-CLOSE-1 fix batch) --------------------------------------------------------------
+
+def _take_ledger_lock(r):
+    """Hold the OS lock of the ledger as another writer would; returns the release function."""
+    import msvcrt
+    fd = os.open(r / ".harness" / "ledger.lock.os", os.O_CREAT | os.O_RDWR, 0o600)
+    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+
+    def release():
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        os.close(fd)
+
+    return release
+
+
+def test_review_run_start_is_taken_under_the_ledger_lock():
+    """A verify recorded while run-tests waits for the lock is older than the run."""
+    r = rn._repo("rv_lock", {X: rn.SWITCH}, {})
+    release = _take_ledger_lock(r)
+    try:
+        p = subprocess.Popen([h.PY, "-I", str(h.TOOLS / "ledger.py"), "run-tests", "S1-T1", "--by", rn.TESTER, "--", X],
+                             cwd=r, env=h.base_env(rn._env(r)), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        time.sleep(8)
+        assert p.poll() is None and not rn._records(r), "the run did not wait for the lock"
+        released = time.time()
+    finally:
+        release()
+    out = p.communicate(timeout=120)[0]
+    assert p.returncode == 0, out
+    (record,) = rn._records(r)
+    assert record["start"] >= released, (record["start"], released)
+
+
+KILLABLE = ("import os, signal, sys, time\nif os.environ.get('KILL_LEDGER'):\n"
+            "    os.kill(os.getppid(), signal.SIGTERM)\n    time.sleep(5)\nprint('PASS a')\n")
+
+
+def _interrupt(r, tid="S1-T1"):
+    time.sleep(1.1)
+    res = h.ledger(r, "run-tests", tid, "--by", rn.TESTER, "--", X, env={**rn._env(r), "KILL_LEDGER": "1"})
+    last = h.task(r, tid)["test_runs"][-1]
+    assert res.rc != 0 and [f["why"] for f in last["files"]] == ["started, no result"], (res.all, last)
+    return last["id"]
+
+
+def _edit_ledger(r, change):
+    path = r / ".harness" / "ledger.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    change(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _verified_one(name, body=None):
+    r = rn._repo(name, {X: body or KILLABLE}, {})
+    assert h.ledger(r, "block", "S1-T2", "--class", "EXTERNAL", "--cause", "not part of this case").rc == 0
+    _bound_record(r, X)
+    res = rn._verify(r)
+    assert res.rc == 0, res.all
+    return r
+
+
+def test_review_an_old_verify_without_recorded_still_sees_an_interrupted_run():
+    for name, drop in (("rv_old1", ("recorded",)), ("rv_old2", ("recorded", "run_stop", "run_start"))):
+        r = _verified_one(name)
+
+        def old(data):
+            verify = data["sprints"][0]["tasks"][0]["verify"]
+            for key in drop:
+                del verify[key]
+
+        _edit_ledger(r, old)
+        run = _interrupt(r)
+        time.sleep(1.1)
+        rn._agent(r)
+        res = _regress(r)
+        rn._close(r)
+        assert res.rc != 0 and run in res.all and "without a result" in res.all, (drop, res.all)
+
+
+def test_review_an_old_verify_without_recorded_alone_blocks_nothing():
+    r = _verified_one("rv_old_ok")
+    _edit_ledger(r, lambda d: d["sprints"][0]["tasks"][0]["verify"].pop("recorded"))
+    time.sleep(1.1)
+    _bound_record(r, X)  # a finished run after the verify: it has a result
+    rn._agent(r)
+    res = _regress(r)
+    rn._close(r)
+    assert "without a result" not in res.all and "requires all non-blocked tasks" not in res.all, res.all
+
+
+def _sprint_state(r):
+    return h.load_ledger(r)["sprints"][0].get("state")
+
+
+def test_review_sprint_close_refuses_an_interrupted_run_and_accepts_after_a_rerun():
+    r = rn._repo("rv_close", {X: KILLABLE}, {})
+    for tid in ("S1-T1", "S1-T2"):
+        if tid == "S1-T2":  # committed only after S1-T1 is verified on its own commit
+            time.sleep(1.1)
+            h.commit(r, "b.py", "y = 1\n", "work two", "Task: S1-T2")
+            assert h.ledger_in(r, "commit-hook").rc == 0
+        rn._agent(r)
+        rn._agent(r, "code-reviewer")
+        res = h.ledger(r, "run-tests", tid, "--by", rn.TESTER, "--", X, env=rn._env(r))
+        assert res.rc == 0, res.all
+        rn._close(r)
+        res = h.ledger(r, "verify", tid, "--result", "pass", "--evidence", "e", "--by", rn.TESTER, env=rn._env(r))
+        assert res.rc == 0, res.all
+        res = h.ledger(r, "review", tid, "--result", "accepted", "--findings", "0", "--by", "code-reviewer",
+                       env=rn._env(r))
+        assert res.rc == 0 and h.task(r, tid)["state"] == "done", res.all
+    run = _interrupt(r, "S1-T2")
+    res = h.ledger(r, "sprint-close", "S1", env=rn._env(r))
+    assert res.rc != 0 and run in res.all and "S1-T2" in res.all, res.all
+    assert _sprint_state(r) != "closed"
+    time.sleep(1.1)
+    rn._agent(r)
+    assert h.ledger(r, "run-tests", "S1-T2", "--by", rn.TESTER, "--", X, env=rn._env(r)).rc == 0
+    rn._close(r)
+    for tid in ("S1-T1", "S1-T2"):
+        res = h.ledger(r, "verify", tid, "--result", "pass", "--evidence", "e", "--by", rn.TESTER, env=rn._env(r))
+        assert res.rc == 0, res.all
+    res = h.ledger(r, "sprint-close", "S1", env=rn._env(r))
+    assert res.rc == 0 and _sprint_state(r) == "closed", res.all
+
+
+def test_review_a_failing_own_run_on_a_head_with_the_task_commit_revokes():
+    """The later product commit is not recorded for any task; it still contains the task commit."""
+    r = _verified("rv_with")
+    h.commit(r, "c.py", "z = 1\n", "unrecorded work")
+    res = rn._rt(r, X, env={"BREAK_IT": "1"})
+    assert res.rc == 1 and _verdict(r) == "fail", res.all
+
+
+def test_review_a_failing_own_run_on_a_head_without_the_task_commit_does_not_revoke():
+    r = _verified("rv_without")
+    assert h.git(r, "checkout", "-q", "-b", "side", "HEAD~1").rc == 0
+    assert not (r / "a.py").exists(), "control: this head must not hold the task's code"
+    rn._add(r, {X: rn.SWITCH})
+    assert h.git(r, "commit", "-q", "-m", "tests only here").rc == 0
+    res = rn._rt(r, X, env={"BREAK_IT": "1"})
+    assert res.rc == 1 and "revoked" not in res.out and _verdict(r) == "pass", res.all
+
+
+def test_review_run_tests_refuses_a_task_of_a_closed_sprint():
+    r = _verified_one("rv_closed", rn.SWITCH)
+    res = h.ledger(r, "sprint-close", "S1", "--force", env=rn._env(r))
+    assert res.rc == 0, res.all
+    before = h.load_ledger(r)["sprints"][0]
+    res = rn._rt(r, X, env={"BREAK_IT": "1"})
+    assert res.rc != 0 and "closed sprint" in res.all and "RUN " not in res.out, res.all
+    assert h.load_ledger(r)["sprints"][0] == before, "a refused run changed the closed sprint"
+
+
+def test_review_a_history_entry_with_a_pruned_head_is_skipped_not_fatal():
+    r = rn._repo("rv_pruned", {X: rn.SWITCH}, {})
+    assert h.ledger(r, "block", "S1-T2", "--class", "EXTERNAL", "--cause", "not part of this case").rc == 0
+    _bound_record(r, X)
+    path = Path(rn._env(r)["HARNESS_HOOK_STATE"]) / "agents" / "active.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    pruned = {**data["agents"][-1], "head_at_stop": "0123456789" * 4, "product_diff_hash": "1" * 64}
+    data["agents"].insert(0, pruned)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    res = rn._verify(r)
+    assert res.rc == 0 and "Traceback" not in res.all and _verdict(r) == "pass", res.all
+    data["agents"] = [pruned]  # alone it proves nothing: refused with a message, not a crash
+    path.write_text(json.dumps(data), encoding="utf-8")
+    res = rn._verify(r)
+    assert res.rc != 0 and "no confirmed finished" in res.all and "Traceback" not in res.all, res.all
+
+
+SUBST_FORMS = [f"$(which python) tools/ledger.py {ARGS}",
+               f"\"$(command -v python3)\" tools/ledger.py {ARGS}",
+               f"`which python` tools/ledger.py {ARGS}",
+               f"$(which python) .harness-tools/ledger.py {ARGS}",
+               f"$(which python) $L {ARGS}",
+               f"$(which python) -I tools/ledger.py {ARGS}",
+               f"true && $(which python) tools/ledger.py {ARGS}"]
+
+
+def test_review_an_interpreter_given_by_a_substitution_is_judged_as_run_tests():
+    through = [c for c in SUBST_FORMS if not _gate(c)]
+    denied = [c for c in SUBST_FORMS if _gate(c, rn.TESTER)]
+    assert not through and not denied, (through, denied)
+
+
+def test_review_a_substitution_interpreter_with_another_command_is_allowed():
+    commands = ["$(which python) tools/ledger.py status", "`which python` tools/ledger.py next",
+                "$(which git) log --oneline -3"]
+    denied = [c for c in commands if _gate(c)]
+    assert not denied, denied
 
 
 if __name__ == "__main__":

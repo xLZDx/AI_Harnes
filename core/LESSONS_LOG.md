@@ -1394,3 +1394,6 @@ Facts: written from the acceptance criteria, not the diff. Why it worked: each c
 
 ## 2026-12-30 SHORTCOMING: an undo path was written without partial failure in mind
 Facts: one failed icacls restore stopped the whole undo and a rerun failed at the same place. Root cause: apply and undo shared a helper that throws. Caught by: reliability reviewer. Rule: a restore step continues past failures, reports them and keeps only the failed entries for a retry.
+
+## 2026-12-30 SHORTCOMING: a deadline checked only in the body loop
+Facts: slow headers held the call 14.7 s with a 2 s limit. Root cause: the deadline was added where data is read, not around the exchange. Caught by: independent test. Rule: a time limit wraps the whole operation, tested with a server slow at each phase.

@@ -7,7 +7,7 @@ Without --send nothing is sent: the request is printed. The key is read only fro
 --key-env (default EXTERNAL_REVIEW_API_KEY). --base-url and --model default to EXTERNAL_REVIEW_BASE_URL and
 EXTERNAL_REVIEW_MODEL. Exit code: 0 APPROVE, 1 CHANGES_REQUESTED, 2 no verdict (any error), 3 dry run.
 """
-import argparse, http.client, json, os, sys, time, urllib.error, urllib.parse, urllib.request
+import argparse, http.client, json, os, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
 APPROVED, CHANGES, FAILED, DRY_RUN = 0, 1, 2, 3
@@ -65,6 +65,27 @@ def parse_verdict(content: str) -> dict:
 
 
 def send(url: str, payload: dict, key: str, timeout: float) -> dict:
+    """The whole exchange, headers included, within `timeout`: a server that trickles never trips a socket timeout."""
+    out = []
+
+    def run():
+        try:
+            out.append((True, exchange(url, payload, key, timeout)))
+        except BaseException as e:
+            out.append((False, e))
+
+    worker = threading.Thread(target=run, daemon=True)  # daemon: an abandoned read ends with the process
+    worker.start()
+    worker.join(min(timeout, threading.TIMEOUT_MAX))
+    if not out:
+        raise TimeoutError(f"no complete reply within {timeout:g} seconds")
+    ok, value = out[0]
+    if not ok:
+        raise value
+    return value
+
+
+def exchange(url: str, payload: dict, key: str, timeout: float) -> dict:
     handlers = [NoRedirect()]
     if urllib.parse.urlsplit(url).hostname in LOOPBACK:
         handlers.append(urllib.request.ProxyHandler({}))   # never hand a plain-http request to a proxy

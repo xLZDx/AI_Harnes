@@ -2,6 +2,7 @@
 
 Every hook under test runs as a real process with its state, homes and config inside a temporary folder.
 Run: python -I tests/test_hk_close_events.py"""
+import hashlib
 import importlib.util
 import io
 import json
@@ -448,6 +449,137 @@ def test_stage4_built_clients_run_the_event_log():
             assert p.returncode == 0, (client, h, p.stderr)
         (path,) = log_files(d)
         assert [(r["tool"], r["mutating"]) for r in lines(path)] == [(tool, True)], client
+
+
+# ---------- sprint review findings ----------
+class _FailingReads:
+    """A real open transcript whose reads start to fail after `good` lines."""
+
+    def __init__(self, fh, good):
+        self.fh, self.good = fh, good
+
+    def seek(self, *a):
+        return self.fh.seek(*a)
+
+    def tell(self):
+        return self.fh.tell()
+
+    def readline(self, *a):
+        if self.good <= 0:
+            raise OSError("the device went away")
+        self.good -= 1
+        return self.fh.readline(*a)
+
+
+def _cut_after(good, call):
+    agentio = _report_common.agentio
+    real = agentio.iter_tail_rows
+    agentio.iter_tail_rows = lambda fh, *a, **k: real(_FailingReads(fh, good), *a, **k)
+    old = {k: os.environ.pop(k, None) for k in ("HARNESS_HOOK_STATE", "CLAUDE_HOOK_STATE_DIR")}
+    os.environ["HARNESS_HOOK_STATE"] = str(hv2.fresh("cl-cut-state"))
+    try:
+        return call()
+    finally:
+        agentio.iter_tail_rows = real
+        os.environ.pop("HARNESS_HOOK_STATE", None)
+        os.environ.update({k: v for k, v in old.items() if v is not None})
+
+
+HANDOVER = "Report: reports/x.ru.html https://claude.ai/code/artifact/12345678-1234-1234-1234-123456789abc"
+
+
+def _claude_row(role, text):
+    return {"type": role, "message": {"role": role, "content": [{"type": "text", "text": text}]}}
+
+
+def test_review_a_read_that_fails_part_way_is_not_taken_for_the_whole_transcript():
+    d = hv2.fresh("cl-cut")
+    tp = jsonl(d / "handover.jsonl", [_claude_row("assistant", HANDOVER), _claude_row("user", "thanks, go on")])
+    assert _cut_after(99, lambda: _report_common.unanswered_handover(tp)) is None, "control: answered"
+    only = jsonl(d / "open.jsonl", [_claude_row("assistant", HANDOVER)])
+    assert _cut_after(99, lambda: _report_common.unanswered_handover(only)) == "reports/x.ru.html", "control: open"
+    assert _cut_after(1, lambda: _report_common.unanswered_handover(tp)) is None, \
+        "the handover before the failed read was taken for the last state"
+    assert _cut_after(0, lambda: list(_report_common._tail_rows(tp))) == []
+    try:
+        _cut_after(1, lambda: list(_report_common._tail_rows(tp)))
+    except OSError:
+        pass
+    else:
+        raise AssertionError("a cut read looks like a complete one")
+
+
+def test_review_program_mode_uses_only_what_was_read_before_a_cut():
+    d = hv2.fresh("cl-cut-mode")
+    say = [_claude_row("user", "hello"), _claude_row("user", "AUTONOMOUS PROGRAM AUTHORIZED")]
+    a, b, c = (jsonl(d / f"cut-mode-{n}-{os.getpid()}.jsonl", say) for n in "abc")
+    assert _cut_after(1, lambda: _report_common.program_mode_declared(a)) is False
+    assert _cut_after(2, lambda: _report_common.program_mode_declared(b)) is True, "declared before the cut"
+    assert _cut_after(99, lambda: _report_common.program_mode_declared(c)) is True
+
+
+def _session_log(d, session):
+    return d / "state" / "event_log" / (hashlib.sha256(session.encode()).hexdigest()[:32] + ".jsonl")
+
+
+def test_review_pruning_a_session_log_removes_its_lock_and_temporary_files():
+    d = hv2.fresh("cl-prune")
+    log_event(d, post(session="first"))
+    folder = _session_log(d, "first").parent
+    for n in range(70):
+        log = folder / f"old{n:03}.jsonl"
+        for f in (log, folder / f"{log.name}.lock.os", folder / f".{log.name}.ab12.tmp"):
+            f.write_text("{}\n", encoding="utf-8")
+        (folder / f"{log.name}.lock").mkdir()
+        os.utime(log, (1000 + n, 1000 + n))
+    log_event(d, post(session="second"))
+    logs = {p.name for p in folder.glob("*.jsonl")}
+    assert len(logs) == 64 and _session_log(d, "second").name in logs and "old069.jsonl" in logs
+    orphans = sorted(p.name for p in folder.iterdir()
+                     if p.name.lstrip(".").startswith("old") and p.name.lstrip(".").split(".")[0] + ".jsonl" not in logs)
+    assert not orphans, orphans[:8]
+    kept = {p.name for p in folder.iterdir() if "old069" in p.name}
+    assert kept == {"old069.jsonl", "old069.jsonl.lock.os", ".old069.jsonl.ab12.tmp", "old069.jsonl.lock"}, kept
+
+
+def test_review_a_logging_failure_leaves_one_line_without_content():
+    d = hv2.fresh("cl-errline")
+    session = "SECRET-SESSION"
+    _session_log(d, session).mkdir(parents=True)  # the log cannot be opened for writing
+    error = d / "state" / "event_log" / "error.txt"
+    for _ in range(2):
+        log_event(d, post(session=session))  # asserts exit 0 and no output
+        text = error.read_text(encoding="utf-8")
+        assert len(text.splitlines()) == 1 and "Error" in text, text
+        assert "SECRET" not in text and str(d) not in text and _session_log(d, session).stem not in text, text
+
+
+def test_review_a_successful_write_leaves_no_error_line():
+    d = hv2.fresh("cl-noerr")
+    log_event(d, post())
+    assert not (d / "state" / "event_log" / "error.txt").exists()
+
+
+def test_review_a_dotted_pin_is_read_as_its_version():
+    old = ("claude-sonnet-4.5", "claude-sonnet-5.4", "claude-3.5-sonnet", "claude-3.7-sonnet-latest")
+    new = ("claude-sonnet-5.5", "claude-sonnet-5.6", "claude-sonnet-6.0")
+    d = gate_dir("cl-dotted", tiers())
+    wrong = [p for p in old if not alias_denied(d, p)]
+    assert not wrong, ("allowed below the floor", wrong)
+    wrong = [p for p in new if alias_denied(d, p)]
+    assert not wrong, ("denied at or above the floor", wrong)
+
+
+def test_review_edited_paths_reads_a_patch_kept_as_raw():
+    """Codex arguments that are not JSON are kept as {"raw": text}; the patch in them still names its files."""
+    d = hv2.fresh("cl-rawpatch")
+    tp = jsonl(d / "t.jsonl", [item({"type": "function_call", "name": "apply_patch", "call_id": "p1",
+                                     "arguments": PATCH})])
+    (call,) = [r for r in _agentio.records(tp) if r["kind"] == "tool_use"]
+    assert call["input"] == {"raw": PATCH}
+    got = _agentio.edited_paths({"tool_name": "apply_patch", "tool_input": call["input"]})
+    assert got == ["src/app.py"], got
+    assert _agentio.edited_paths({"tool_name": "apply_patch", "tool_input": {"raw": "no patch here"}}) == []
 
 
 if __name__ == "__main__":

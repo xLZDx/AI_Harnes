@@ -399,5 +399,88 @@ def test_an_out_of_range_timeout_is_no_verdict():
             assert p.returncode == 2, (value, p.returncode, p.stderr[-200:])
 
 
+# ---------- sprint review finding: the time limit is for the whole reply ----------
+class Trickle(Fake):
+    """Sends `payload` in small pieces, `pause` seconds apart, so no single read ever waits long.
+    mode: "length" (announced size), "chunked", "close" (ends with the connection), "headers" (slow header lines)."""
+
+    def __init__(self, payload, mode, pause=0.25, pieces=40):
+        step = max(1, len(payload) // pieces)
+        parts = [payload[i:i + step] for i in range(0, len(payload), step)]
+        stop = self.stop = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1" if mode == "chunked" else "HTTP/1.0"
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+
+                def out(data, wait=True):
+                    self.wfile.write(data)
+                    self.wfile.flush()
+                    if wait and stop.wait(pause):
+                        raise OSError("test over")
+
+                try:
+                    out(b"HTTP/1.1 200 OK\r\nConnection: close\r\n", wait=False)
+                    if mode == "headers":
+                        for n in range(len(parts)):
+                            out(f"X-Slow-{n}: 1\r\n".encode())
+                    if mode == "chunked":
+                        out(b"Transfer-Encoding: chunked\r\n\r\n", wait=False)
+                        for part in parts:
+                            out(f"{len(part):x}\r\n".encode() + part + b"\r\n")
+                        out(b"0\r\n\r\n", wait=False)
+                        return
+                    if mode != "close":
+                        out(f"Content-Length: {len(payload)}\r\n".encode(), wait=False)
+                    out(b"\r\n", wait=False)
+                    if mode == "headers":
+                        out(payload, wait=False)
+                    else:
+                        for part in parts:
+                            out(part)
+                except OSError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+
+    def __exit__(self, *exc):
+        self.stop.set()
+        super().__exit__(*exc)
+
+
+def _late(mode):
+    """A valid APPROVE that takes about 10 s to arrive, against a 2 s limit."""
+    with Trickle(reply(APPROVE)[1], mode) as s:
+        began = time.monotonic()
+        p = review(s.url, "--timeout", "2")
+        took = time.monotonic() - began
+    assert p.returncode == 2 and not p.stdout.strip() and "Traceback" not in p.stderr, \
+        (mode, p.returncode, round(took, 1), p.stdout[:100], p.stderr[-200:])
+    assert took < 7, (mode, took)
+
+
+def test_review_a_trickled_body_is_cut_off_at_the_overall_deadline():
+    for mode in ("length", "chunked", "close"):
+        _late(mode)
+
+
+def test_review_trickled_headers_are_cut_off_at_the_overall_deadline():
+    _late("headers")
+
+
+def test_review_a_slow_reply_inside_the_deadline_is_accepted():
+    for mode in ("length", "chunked", "close"):
+        with Trickle(reply(APPROVE)[1], mode, pause=0.05, pieces=10) as s:
+            p = review(s.url, "--timeout", "30")
+        assert p.returncode == 0 and json.loads(p.stdout) == APPROVE, (mode, p.returncode, p.stderr[-200:])
+
+
 if __name__ == "__main__":
     sys.exit(hv2.run_all(globals()))
