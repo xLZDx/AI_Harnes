@@ -14,6 +14,7 @@ HARNESS_EVIDENCE_GUARD=off switches it off (the operator's switch). Fails open o
 from __future__ import annotations
 
 import fnmatch
+import functools
 import json
 import os
 import re
@@ -39,6 +40,7 @@ ALLOWED = {
     "receipts": "Only the PM Bridge review CLI writes the review receipts.",
     "hookspath": "Only the operator can change or unset core.hooksPath; the one allowed value is the main checkout's "
                  ".harness-tools/githooks.",
+    "nested": "Shell commands nested this deep are not analysed; write the inner command directly.",
 }
 
 # protected in any repository: (components, is_dir, category)
@@ -74,7 +76,12 @@ OUTPUT_FLAGS = {"sort": {"-o", "--output"}, "curl": {"-o", "--output"}, "wget": 
                 "expand-archive": {"-destinationpath"}}
 UNRESOLVED_RE = re.compile(r"[$`]|%[^%/]+%")
 WILD_RE = re.compile(r"[*?\[]")
+ICACLS_WRITE_RE = re.compile(r"/(grant|deny|remove|setowner|reset|inheritance|setintegritylevel|restore|substitute)", re.I)
 PS_ASSIGN_RE = re.compile(r"^(?:[\s({]*(?:\[[\w.\[\]]+\]\s*)?\$\{?[\w:.]+\}?\s*[-+*/]?=)+\s*")
+
+
+def log_error(where: str) -> None:
+    log({"verdict": "hook-error", "where": where, "traceback": traceback.format_exc()[-1500:]})
 
 
 def log(rec: dict) -> None:
@@ -116,18 +123,36 @@ def _expand(token: str, cwd: str) -> str:
         t = t[4:]
     if t == "~" or t.startswith("~/"):
         t = home + t[1:]
-    t = msys_path(t)
+    if os.name == "nt":
+        t = msys_path(t)
     if not os.path.isabs(t):
         t = os.path.join(str(cwd), t)
     return os.path.normpath(t)
 
 
+def _cd(target: str, cur: str) -> str:
+    from rules_gate import resolve_dir
+    t = target.strip().strip("\"'")
+    if os.name != "nt" and t.startswith("/"):  # resolve_dir reads /d/x as a Git Bash drive
+        return os.path.normpath(t)
+    return resolve_dir(target, cur)
+
+
+def _unresolved_at(parts: list[str]) -> int:
+    """Index of the last part that still holds a variable; an existing folder whose name has a `$` is not one. -1: none."""
+    for i in range(len(parts) - 1, -1, -1):
+        if UNRESOLVED_RE.search(parts[i]) and (parts[i].startswith("//") or not os.path.exists("/".join(parts[:i + 1]))):
+            return i
+    return -1
+
+
 def _forms(path: str) -> list[str]:
     """The lexical path and the path with links resolved (a wildcard or variable tail is kept as written)."""
     parts = path.replace("\\", "/").split("/")
-    cut = next((i for i, p in enumerate(parts) if WILD_RE.search(p) or UNRESOLVED_RE.search(p)), len(parts))
+    cut = next((i for i, p in enumerate(parts) if WILD_RE.search(p) or
+                UNRESOLVED_RE.search(p) and not os.path.exists("/".join(parts[:i + 1]))), len(parts))
     out = [_norm(path)]
-    if cut:
+    if cut and not out[0].startswith("//"):  # resolving a UNC path goes to the network
         head = "/".join(parts[:cut])
         if head.endswith(":"):
             head += "/"
@@ -140,12 +165,13 @@ def _forms(path: str) -> list[str]:
     return out
 
 
-def _temp_roots() -> list[str]:
+@functools.lru_cache(maxsize=None)
+def _temp_roots() -> tuple[str, ...]:
     roots = []
     for x in (tempfile.gettempdir(), os.environ.get("TEMP"), os.environ.get("TMP")):
         if x and os.path.isabs(x) and len(Path(x).parts) > 1:
             roots.extend(_forms(os.path.normpath(x)))
-    return roots
+    return tuple(roots)
 
 
 def _temp_exempt(form: str) -> bool:
@@ -164,8 +190,11 @@ class Guard:
         state = Path(os.environ.get("HARNESS_HOOK_STATE") or home / ".harness-hooks")
 
         def add(path, category, is_dir=False):
-            for form in _forms(_expand(str(path), cwd)):
-                self.fixed.append((form, is_dir, category))
+            try:
+                for form in _forms(_expand(str(path), cwd)):
+                    self.fixed.append((form, is_dir, category))
+            except Exception:
+                log_error("protected path")
 
         if os.environ.get("HARNESS_LEDGER"):
             add(os.environ["HARNESS_LEDGER"], "ledger")
@@ -218,7 +247,7 @@ class Guard:
 
     def _unresolved(self, form: str) -> str | None:
         parts = form.split("/")
-        last = max(i for i, p in enumerate(parts) if UNRESOLVED_RE.search(p))
+        last = _unresolved_at(parts)
         tail = parts[last + 1:]
         if not tail:
             return None
@@ -239,7 +268,7 @@ class Guard:
         for path, _is_dir, category in self.fixed:
             if path.startswith(form + "/") and os.path.exists(path):
                 return category
-        if _temp_exempt(form + "/x") or not os.path.isdir(form):
+        if form.startswith("//") or _temp_exempt(form + "/x") or not os.path.isdir(form):
             return None
         base_name = form.rsplit("/", 1)[-1]
         for want, _is_dir, category in REPO_PATTERNS:
@@ -249,6 +278,21 @@ class Guard:
                 return category
             if len(want) == 2 and base_name == want[0] and os.path.exists(f"{form}/{want[1]}"):
                 return category
+        return None
+
+    def _wild_parent(self, head: str, last: str) -> str | None:
+        try:
+            with os.scandir(head + "/") as entries:
+                for e in entries:
+                    name = e.name
+                    if name.startswith(".") and not self.ps and not last.startswith("."):
+                        continue
+                    if fnmatch.fnmatchcase(_norm(name), last) and e.is_dir():
+                        category = self._parent(f"{head}/{_norm(name)}")
+                        if category:
+                            return category
+        except OSError:
+            log_error("wildcard folder")
         return None
 
     def check_tree(self, token: str, cwd: str) -> tuple[str, str] | None:
@@ -270,26 +314,28 @@ class Guard:
         return None
 
     def check(self, token: str, cwd: str, parent: bool = False) -> tuple[str, str] | None:
-        """(category, path) when writing (parent: also removing or moving) this target touches a protected file."""
+        """(category, path) when writing (parent: also removing or moving) this target touches a protected file.
+        An error on one target is logged and does not stop the others."""
+        try:
+            return self._check(token, cwd, parent)
+        except Exception:
+            log_error("target")
+            return None
+
+    def _check(self, token: str, cwd: str, parent: bool) -> tuple[str, str] | None:
         if not token or token.startswith("&"):
             return None
         path = _expand(token, cwd)
         for form in _forms(path):
-            if UNRESOLVED_RE.search(form):
+            if _unresolved_at(form.split("/")) >= 0:
                 category = self._unresolved(form)
             else:
                 category = self._direct(form)
                 if not category and parent:
                     category = self._parent(form)
                     head, _, last = form.rpartition("/")
-                    if not category and WILD_RE.search(last) and os.path.isdir(head + "/"):
-                        for name in os.listdir(head + "/"):
-                            if name.startswith(".") and not self.ps and not last.startswith("."):
-                                continue
-                            if fnmatch.fnmatchcase(_norm(name), last):
-                                category = self._parent(f"{head}/{_norm(name)}")
-                                if category:
-                                    break
+                    if not category and WILD_RE.search(last) and not form.startswith("//") and os.path.isdir(head + "/"):
+                        category = self._wild_parent(head, last)
             if category:
                 return category, path
         return None
@@ -297,10 +343,37 @@ class Guard:
 
 # ---- shell -------------------------------------------------------------------------------------------------------
 
+def _drop_here_strings(cmd: str) -> str:
+    """A here-string body is data; of an expandable one only the $(...) parts run."""
+    if "@'" not in cmd and '@"' not in cmd:
+        return cmd
+    from rules_gate import extract_subst
+    out, body, quote = [], [], ""
+    for line in cmd.split("\n"):
+        if not quote:
+            end = line.rstrip()
+            if end.endswith(("@'", '@"')):
+                quote, body = end[-1], []
+                out.append(end[:-2] + "x")
+            else:
+                out.append(line)
+        elif line.startswith(quote + "@"):
+            if quote == '"':
+                out[-1] += "".join(f" $({i})" for i in extract_subst("\n".join(body).replace("'", " "))[1])
+            out[-1] += line[2:]
+            quote = ""
+        else:
+            body.append(line)
+    return "\n".join(out)
+
+
 def _clean_shell_text(cmd: str, ps: bool) -> str:
     """Join continued lines, read backslashes as path separators, drop comments, make `>|` a plain redirect and split
     at spaced braces, so the split into segments sees every write."""
-    cmd = cmd.replace("\r\n", "\n").replace("`\n" if ps else "\\\n", " ")
+    cmd = cmd.replace("\r\n", "\n")
+    if ps:
+        cmd = _drop_here_strings(cmd)
+    cmd = cmd.replace("`\n" if ps else "\\\n", " ")
     cmd = re.sub(r"\\(?![\"'$`\\\s;&|<>()])", "/", cmd)
     out, quote, i = [], "", 0
     while i < len(cmd):
@@ -345,7 +418,7 @@ def _redirects(seg: str) -> tuple[str, list[str]]:
         start, end = m.span(1)
         targets.append(seg[start:end].strip("\"'").rstrip(")}\"'"))
         spans.append(m.span())
-    spans += [m.span() for m in re.finditer(r"\d*>&[\d-]|(?<!<)<(?!<)\s*[^\s<>]+", masked)]
+    spans += [m.span() for m in re.finditer(r"(?<!\d)\d*>&[\d-]|(?<!<)<(?!<)\s*[^\s<>]+", masked)]
     chars = list(seg)
     for start, end in spans:
         chars[start:end] = " " * (end - start)
@@ -414,6 +487,10 @@ def _targets(name: str, args: list[str], cwd: str, ps: bool) -> list[tuple[str, 
             if d.endswith(("/", "\\")) or os.path.isdir(_expand(d, cwd)):
                 out += [(f"{d.rstrip('/')}/{s.rstrip('/').rsplit('/', 1)[-1]}", False) for s in sources]
         return out
+    if name == "attrib" and not any(re.fullmatch(r"[+-][A-Za-z]", a) for a in args):
+        return []
+    if name == "icacls" and not any(ICACLS_WRITE_RE.match(a) for a in args):
+        return []
     if name in WRITE_ALL:
         return [(a, False) for a in pos]
     if name in WRITE_FIRST:
@@ -428,7 +505,11 @@ def _targets(name: str, args: list[str], cwd: str, ps: bool) -> list[tuple[str, 
         return [(a, False) for a in pos]
     if name == "dd":
         return [(a[3:], False) for a in args if a.startswith("of=")]
-    if name == "tar":  # -C (also bundled, -xC) changes folder; -c only creates an archive
+    if name == "tar":  # -C (also bundled, -xC) is written into only when extracting
+        extract = any(a in ("--extract", "--get") or re.fullmatch(r"-[A-Za-wyz]*x[A-Za-z]*", a) for a in args) \
+            or bool(args) and not args[0].startswith("-") and "x" in args[0]
+        if not extract:
+            return []
         out = [(args[i + 1], False) for i, a in enumerate(args[:-1])
                if a == "--directory" or re.fullmatch(r"-[A-Za-z]*C", a)]
         return out + [(v, False) for v in values.get("--directory", []) if "--directory" not in args]
@@ -476,8 +557,7 @@ def _find(guard: Guard, args: list[str], cwd: str):
             paths = [f"{top}/{'/'.join(want)}"]
             if len(want) == 2 and _norm(top).rsplit("/", 1)[-1] == want[0]:
                 paths.append(f"{top}/{want[1]}")
-            named = any(_norm(n) == want[-1] for n in names) and want[-1] in LONE_TAILS
-            found += [p for p in paths if named or os.path.exists(p)]
+            found += [p for p in paths if os.path.exists(p)]
         for p in found:
             hit = guard.check(p, cwd)
             if hit:
@@ -502,12 +582,11 @@ def _hookspath_allowed(value: str, cwd: str) -> bool:
 
 def _git(guard: Guard, args: list[str], cwd: str):
     """(category, what) for a git command that changes core.hooksPath or writes a protected path, else None."""
-    from rules_gate import resolve_dir
     i, sub, gcwd, overrides = 0, "", cwd, []
     while i < len(args):
         a = args[i]
         if a == "-C" and i + 1 < len(args):
-            gcwd = resolve_dir(args[i + 1], gcwd)
+            gcwd = _cd(args[i + 1], gcwd)
             i += 2
         elif a in ("-c", "--config-env") and i + 1 < len(args):
             overrides.append((a, args[i + 1]))
@@ -562,6 +641,15 @@ def _git(guard: Guard, args: list[str], cwd: str):
             return "settings", ".git/config"
         return None
     if sub in ("checkout", "restore", "reset", "stash", "merge", "rm", "mv", "clean"):
+        opts = rest[:rest.index("--")] if "--" in rest else rest
+        short = "".join(a[1:] for a in opts if re.fullmatch(r"-[A-Za-z]+", a))
+        if sub in ("clean", "rm", "mv") and ("n" in short.split("e")[0] or "--dry-run" in opts):
+            return None
+        if sub == "rm" and "--cached" in opts:
+            return None
+        if sub == "restore" and ("--staged" in opts or "S" in short) and not ("--worktree" in opts or "W" in short):
+            return None
+        index_only = sub == "reset" and not {"--hard", "--merge", "--keep"} & set(opts)  # only a named file counts
         skip = False
         for a in rest:
             if skip:
@@ -569,7 +657,10 @@ def _git(guard: Guard, args: list[str], cwd: str):
             elif a in ("-m", "--message", "-s", "--source", "-b", "-B", "-X", "--strategy"):
                 skip = True
             elif not a.startswith("-"):
-                hit = guard.check(a, gcwd, True) if sub in ("rm", "mv", "clean") else guard.check_tree(a, gcwd)
+                if sub in ("rm", "mv", "clean"):
+                    hit = guard.check(a, gcwd, True)
+                else:
+                    hit = guard.check(a, gcwd) if index_only else guard.check_tree(a, gcwd)
                 if hit:
                     return hit
     return None
@@ -577,67 +668,75 @@ def _git(guard: Guard, args: list[str], cwd: str):
 
 def analyze(guard: Guard, command: str, cwd: str, ps: bool, depth: int = 0):
     """(category, path) of the first protected write in the command, else None. Follows cd like rules_gate.analyze."""
-    from rules_gate import (WRAPPERS, base, clean_tokens, extract_subst, is_flag, resolve_dir, split_segments,
+    from rules_gate import (WRAPPERS, base, clean_tokens, extract_subst, is_flag, split_segments,
                             strip_heredocs, strip_wrapper, tokenize)
     if depth > MAX_DEPTH:
-        return None
+        log({"verdict": "deny", "where": "nesting limit"})
+        return "nested", command[:80]
     guard.ps = ps
     cur = cwd
     outer, inners = extract_subst(strip_heredocs(_clean_shell_text(command, ps)))
     for inner in inners:
-        hit = analyze(guard, inner, cwd, ps, depth + 1)
+        try:
+            hit = analyze(guard, inner, cwd, ps, depth + 1)
+        except Exception:
+            log_error("substitution")
+            continue
         if hit:
             return hit
     for seg in split_segments(outer):
-        guard.ps = ps
-        seg, redirected = _redirects(seg)
-        for target in redirected:
-            hit = guard.check(target, cur)
+        try:
+            guard.ps = ps
+            seg, redirected = _redirects(seg)
+            for target in redirected:
+                hit = guard.check(target, cur)
+                if hit:
+                    return hit
+            if ps:  # `$x = Remove-Item ...` still runs the command
+                seg = PS_ASSIGN_RE.sub("", seg)
+            toks = clean_tokens(tokenize(re.sub(r"\{([^{}\s$'\",]*,[^{}\s'\"]*)\}", "*", seg)))
+            while toks and (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", toks[0]) or toks[0] in ("&", ".", "call")):
+                toks = toks[1:]
+            for _ in range(4):  # env / sudo / timeout ... in front of the command
+                if not toks or base(toks[0]) not in WRAPPERS:
+                    break
+                toks = strip_wrapper(base(toks[0]), toks[1:])
+            if not toks:
+                continue
+            name, args = base(toks[0]), toks[1:]
+            hit = None
+            if name in CD_NAMES:
+                vals = [a for a in args if not is_flag(a)]
+                if len(vals) > 1 and vals[0].lower() == "/d":
+                    vals = vals[1:]
+                if vals:
+                    cur = _cd(vals[0], cur)
+                continue
+            if name in SHELL_NAMES:
+                inner_ps = name in ("pwsh", "powershell")
+                for i, a in enumerate(args):
+                    if a.lower() in ("-c", "-lc", "-command", "/c", "/k", "-cmd") and i + 1 < len(args):
+                        hit = analyze(guard, " ".join(args[i + 1:]), cur, inner_ps, depth + 1)
+                        break
+            elif name == "eval":
+                hit = analyze(guard, " ".join(args), cur, ps, depth + 1)
+            elif name in ("apply_patch", "applypatch"):
+                import _agentio
+                for a, b in _agentio.PATCH_PATH_RE.findall(command.replace("\r\n", "\n")):
+                    hit = hit or guard.check(a or b, cur)
+            elif name == "find":
+                hit = _find(guard, args, cur)
+            elif name == "git":
+                hit = _git(guard, args, cur)
+            else:
+                for target, parent in dict.fromkeys(_targets(name, args, cur, ps)):
+                    hit = guard.check(target, cur, parent)
+                    if hit:
+                        break
             if hit:
                 return hit
-        if ps:  # `$x = Remove-Item ...` still runs the command
-            seg = PS_ASSIGN_RE.sub("", seg)
-        toks = clean_tokens(tokenize(re.sub(r"\{([^{}\s$'\"]*,[^{}\s'\"]*)\}", "*", seg)))
-        while toks and (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", toks[0]) or toks[0] in ("&", ".", "call")):
-            toks = toks[1:]
-        for _ in range(4):  # env / sudo / timeout ... in front of the command
-            if not toks or base(toks[0]) not in WRAPPERS:
-                break
-            toks = strip_wrapper(base(toks[0]), toks[1:])
-        if not toks:
-            continue
-        name, args = base(toks[0]), toks[1:]
-        hit = None
-        if name in CD_NAMES:
-            vals = [a for a in args if not is_flag(a)]
-            if len(vals) > 1 and vals[0].lower() == "/d":
-                vals = vals[1:]
-            if vals:
-                cur = resolve_dir(vals[0], cur)
-            continue
-        if name in SHELL_NAMES:
-            inner_ps = name in ("pwsh", "powershell")
-            for i, a in enumerate(args):
-                if a.lower() in ("-c", "-lc", "-command", "/c", "/k", "-cmd") and i + 1 < len(args):
-                    hit = analyze(guard, " ".join(args[i + 1:]), cur, inner_ps, depth + 1)
-                    break
-        elif name == "eval":
-            hit = analyze(guard, " ".join(args), cur, ps, depth + 1)
-        elif name in ("apply_patch", "applypatch"):
-            import _agentio
-            for a, b in _agentio.PATCH_PATH_RE.findall(command.replace("\r\n", "\n")):
-                hit = hit or guard.check(a or b, cur)
-        elif name == "find":
-            hit = _find(guard, args, cur)
-        elif name == "git":
-            hit = _git(guard, args, cur)
-        else:
-            for target, parent in _targets(name, args, cur, ps):
-                hit = guard.check(target, cur, parent)
-                if hit:
-                    break
-        if hit:
-            return hit
+        except Exception:
+            log_error("segment")
     return None
 
 
@@ -671,10 +770,13 @@ def main() -> int:
     try:
         if os.environ.get(SWITCH, "").strip().lower() == "off":
             return 0
-        reason = decide(_agentio.read_stdin())
+        data = _agentio.read_stdin()
+        if not data:
+            log({"verdict": "hook-error", "where": "empty or unparsed payload"})
+        reason = decide(data)
         if reason:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                     "permissionDecisionReason": reason}}, ensure_ascii=False))
+                                                     "permissionDecisionReason": reason}}, ensure_ascii=True))
     except Exception:
         log({"verdict": "hook-error", "traceback": traceback.format_exc()[-1500:]})
     return 0

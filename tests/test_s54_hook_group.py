@@ -448,6 +448,23 @@ TOOLS_UNDER_TEST = ["Bash", "PowerShell", "Read", "Grep", "Glob", "Edit", "Write
                     "mcp__other__lookup", "mcp__other__Edit", "NotebookRead", "AgentX", "Skill", "KillShell", "KillBash", "TaskStop"]
 
 
+# Hooks added after BASE_REF: the only difference from that build the comparisons below allow.
+ADDED_SINCE_BASE = {"evidence_guard.py"}  # HK-EVIDENCE
+
+
+def without_added(cfg):
+    """(cfg without the hooks of ADDED_SINCE_BASE, what was removed as (event, matcher) pairs) for a Codex hooks.json."""
+    hooks, removed = {}, []
+    for event, groups in cfg["hooks"].items():
+        hooks[event] = []
+        for g in groups:
+            kept = [h for h in g["hooks"] if not any(n in json.dumps(h) for n in ADDED_SINCE_BASE)]
+            removed += [(event, g.get("matcher"))] * (len(g["hooks"]) - len(kept))
+            if kept:
+                hooks[event].append({**g, "hooks": kept})
+    return {**cfg, "hooks": hooks}, removed
+
+
 # ================================================================================================ criterion 1
 def test_c1_every_tool_runs_its_registry_checks_once():
     cfg = read_json(builds()[1] / "claude" / "settings.hooks.json")
@@ -456,8 +473,10 @@ def test_c1_every_tool_runs_its_registry_checks_once():
         for tool in TOOLS_UNDER_TEST:
             old = [s for e in entries_for(before, event, tool) for s in scripts_of(e)]
             new = [scripts_of(e) for e in entries_for(cfg, event, tool)]
-            assert sorted(s for e in new for s in e) == sorted(old), (event, tool, "new", new, "old", old)
-            for e in new:
+            assert not ADDED_SINCE_BASE & set(old), (event, tool, "old", old)
+            kept = [[s for s in e if s not in ADDED_SINCE_BASE] for e in new]
+            assert sorted(s for e in kept for s in e) == sorted(old), (event, tool, "new", new, "old", old)
+            for e in kept:
                 assert e == [s for s in old if s in e], (event, tool, "order", e, "old", old)
     for event in (PRE, POST, FAIL):
         for tool in TOOLS_UNDER_TEST:
@@ -483,7 +502,9 @@ def test_c1_every_tool_runs_its_registry_checks_once():
 # ================================================================================================ criterion 6 (builds)
 def test_c6_codex_and_ungrouped_claude_events_are_unchanged():
     _, new, old = builds()
-    assert read_json(new / "codex" / "hooks.json") == read_json(old / "codex" / "hooks.json")
+    codex, removed = without_added(read_json(new / "codex" / "hooks.json"))
+    assert removed == [(PRE, "Bash|apply_patch")], removed
+    assert codex == read_json(old / "codex" / "hooks.json")
     assert not (new / "codex" / "hooks" / "run_hook_group.py").exists()
     a, b = read_json(new / "claude" / "settings.hooks.json")["hooks"], read_json(old / "claude" / "settings.hooks.json")["hooks"]
     assert set(a) == set(b)

@@ -105,3 +105,23 @@ them or switch the guard off.
 
 Further gaps to be listed by the tests: MCP file tools and computer use are outside the matchers; hard links,
 `\\localhost\C$` paths, `::$DATA` suffixes, and trailing dots or spaces may name a file the guard does not recognise.
+
+## Gaps confirmed by the adversarial tests (HK-EVIDENCE)
+
+Refused or detected: a hand-edited approval (invented request or moved to a newer commit) is refused at push; a
+verification with no agent run is refused; a malformed or unconfirmed history line is refused; the guard denies
+shell writes to the message log and the run history and commands that re-point or remove the push hook.
+
+Not stopped:
+
+- a well-formed run-history line copied from a real run with the role changed is accepted by `verify`;
+- message-log lines written by another process are accepted as an approval;
+- if a command gets past the guard, an unapproved push succeeds after re-pointing `core.hooksPath`, deleting
+  `pre-push`, or using `--no-verify`;
+- `xargs rm`, a PowerShell pipeline into `Remove-Item`, `[IO.File]` calls, `git apply`, a whole path held in a
+  variable, `bash <<<`, `<>` redirects, `rsync --delete` with an empty source, `git restore .`, `git checkout -f`;
+- scripts and inline programs (`python forge.py`, `python -c`, `node -e`);
+- `::$DATA` suffixes and hard links; MCP file tools and computer use; setting `HARNESS_EVIDENCE_GUARD=off` for a
+  later session with `export` or `setx`.
+
+The hook has not been exercised inside a live Claude Code or Codex session.

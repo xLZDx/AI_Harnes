@@ -1309,4 +1309,7 @@ Facts: several shell forms still write protected files. Root cause: a command pa
 
 ## 2026-12-30 HK-E2: FAILURE common shell forms passed the guard
 Facts: the tester found find -delete, Remove-Item -Path: and an assigned Remove-Item allowed, and tar -c denied. Root cause: the author diagnosed only the forms the author thought of; flags compared in lower case. Layer: tests (tester). Rule: for a command guard, try each verb with attached-value flags, an assignment in front and a case-sensitive flag pair before calling it done.
+
+## 2026-12-30 HK-EVIDENCE: FAILURE one unreadable folder switched the whole guard off
+Facts: two reviewers found that a PermissionError on one target let every later write in the same command through. Root cause: one catch-all around the whole decision in a fail-open hook. Layer: reviewers (author and tester missed it). Rule: in a fail-open guard, isolate errors per checked item so that a later deny still wins.
 </pre></main></body></html>
