@@ -87,3 +87,16 @@ ledger entry, with the limits named in DESIGN_EVIDENCE_PROTECTION.md. Sprint reg
 - A test file is `test_*.py`, `*_test.py` or `*_test.dart` by its name; being under `tests/` is not enough.
 - An unreadable sprint baseline refuses the run, the verify and the regression.
 - The record used by verify lies inside a run that the verify itself accepts.
+
+## Changes for backlog B203 and B204 (they replace the text above where they differ)
+
+- A pass clears an earlier failure only from a record that could qualify as evidence: every file in it passed, each
+  is a test file by name with the built-in command, the role is `functional-test-reviewer` or `tdd-guide`, and it lies
+  inside an agent run bound to this product code by the same snapshot check that `verify` applies.
+- A recorded file that is not a test file by name counts as failed.
+- A failing run turns a recorded verify pass into a fail, for its task and for every task of the sprint whose product
+  code it ran on; the sprint regression and an approval of that sprint are dropped. An interrupted run made after a
+  verify leaves that task unverified for regression, approval and push until the verify is recorded again.
+- The rules gate also treats `run-tests` as a test run when the word before it is held in a variable or a command
+  substitution, or the command itself is a variable. Not recognised: `run-tests` or the whole command held in a
+  variable, `eval`, and a script that calls `ledger.py`.

@@ -1376,3 +1376,6 @@ Facts: a Codex command in bash -lc form passed the plan gate's stop check. Root 
 
 ## 2026-12-30 HK-EVENTS: SUCCESS the new drift command found what the old check missed
 Facts: after the client install it reported a stale shared module in 23 projects; the previous four-file check would have called them current. Why it worked: it takes the file list from the installer. Layer: tool. Rule: run audit_projects.py --drift after every install.
+
+## 2026-12-30 SHORTCOMING: runner failure after a pass did not revoke it
+Facts: GPT-PM review of HK-RUNNER found it (B203). Root cause: the pass check and the failure-clearing check were written separately. Caught by: external review. Rule: evidence that sets a state and evidence that clears it go through one shared check.

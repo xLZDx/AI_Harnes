@@ -2162,3 +2162,6 @@ Decision: one validation of model_tiers.json for the build and the gate (effort 
 ## 2026-12-30 HK-EVENTS delivered and installed
 
 PR 48 merged at 998ba6d, approved head b4248bd (GPT-PM request 0948fafa; findings non-blocking, B208 and B209). Snapshots D:/Backup/harness-snap-20261230-events-{claude,codex,cline,antigravity} and -project-tools; the drift command showed a stale _agentio.py in every project before the project install, and afterwards only ERP_MCP (B186). The scope (stages 1 to 3) was accepted automatically while the operator was silent.
+
+## 2026-12-30 HK-CLOSE-1: stricter runner evidence, guard limits, account script
+The operator asked to finish all of proposals 3-7. Scan limits of the evidence guard are documented and logged, not closed (refusing every large folder removal would block clean-up). A failing runner record after a verify pass revokes it. The separate-account script is dry-run by default, is run only by the operator, and is not a boundary: no ledger service exists.

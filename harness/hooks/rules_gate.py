@@ -76,6 +76,8 @@ TEST_VFLAGS = {"-c", "--config", "--configLoader", "-p", "--plugin", "--rootdir"
                "--coverage-dir", "--coverageDirectory", "--changed", "--dom", "--watch-ignore", "--logHeapUsage"}
 LEAD_KW = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "(", "}", ")", "fi", "done", "esac", ";;"}
 TEST_DIRS = {"tests", "__tests__"}
+VAR_REF_RE = re.compile(r"\$[A-Za-z_{(@*0-9]|%[A-Za-z_]\w*%|^![A-Za-z_]\w*!$")  # sh, PowerShell, cmd
+SUBST = "x"  # what extract_subst leaves in place of $(...) and backticks
 VAR_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:\"([^\"]+)\"|'([^']+)'|\\?([A-Za-z_][\w.-]*))")
 
@@ -585,10 +587,12 @@ def classify_plain(tokens: list[str], cwd: str, depth: int = 0, command_env: boo
             return [(k, f"{b} {sub}", cwd)]
         return classify(args, cwd, depth + 1, True) if b in ("pnpm", "yarn", "bun") else []
 
-    # `ledger.py run-tests` runs the named test files, so it is judged like running them
-    words = [b, *rest] if b == "ledger.py" else rest if b in PY_BASES else []
-    if any(base(w).rsplit(".", 1)[-1] == "ledger" or base(w) == "ledger.py" for w, n in zip(words, words[1:])
-           if n == "run-tests"):
+    # `ledger.py run-tests` runs the named test files, so it is judged like running them. A path or an interpreter held
+    # in a variable cannot be read, so `run-tests` right after it is judged the same way.
+    held = bool(VAR_REF_RE.search(toks[0]))
+    words = [toks[0] if held else b, *rest] if held or b == "ledger.py" else rest if b in PY_BASES else []
+    if any(base(w).rsplit(".", 1)[-1] == "ledger" or base(w) == "ledger.py" or VAR_REF_RE.search(w) or w == SUBST
+           for w, n in zip(words, words[1:]) if n == "run-tests"):
         return [("named-test", "ledger.py run-tests", cwd)]
 
     # python family: python -m mod ..., python script.py

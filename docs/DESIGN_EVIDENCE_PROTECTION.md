@@ -44,6 +44,9 @@ and is not stopped. Decide on option 3 after those results; option 2 alone adds 
 
 Option 3 creates a Windows account and a service: both are the operator's actions.
 
+Option 3 exists as an operator script without a ledger service: what it does and does not protect is in
+[SEPARATE_ACCOUNT.md](SEPARATE_ACCOUNT.md).
+
 ## Sprint HK-EVIDENCE: what option 1 is
 
 A new PreToolUse hook `evidence_guard.py` for Claude Code and Codex.
@@ -140,3 +143,18 @@ The hook has not been exercised inside a live Claude Code or Codex session.
 - Named gap (accepted, delta review of `a901074`): a command that creates a symbolic link to a protected file or
   folder and writes through it in the same command (`ln -s .harness h && echo '{}' > h/ledger.json`) is not stopped,
   because the link does not exist when the command is checked.
+
+## Limits of the folder scan (backlog B200)
+
+Removing or moving a folder, the guard looks for protected repository files below it. These limits are kept on
+purpose: refusing every removal of a large or deep folder would block ordinary clean-up. Past them the call is allowed.
+
+- Depth `SCAN_DEPTH` = 5: a repository up to 5 levels below the removed folder is found, one at level 6 or deeper is
+  not. The first cut of a scan is logged in `guard.log` as `scan-limit` with `limit: depth`.
+- `SCAN_ENTRIES` = 20 000 directory entries, shared by all scans of one call; logged with `limit: entries`.
+- `node_modules` and `.git` folders are not entered, and links and junctions are not followed; nothing is logged.
+- Both constants are read at call time, so a test can lower them after importing the module.
+- Other repositories under the system temporary folder stay exempt (test fixtures).
+- `mklink /J` and `fsutil hardlink create` are parsed, but no test covers them yet.
+
+HK-CLOSE also protects `agent_model_gate/` (remembered model tiers) and `event_log/` under the hook state folder.
