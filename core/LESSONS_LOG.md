@@ -1256,3 +1256,5 @@ HK-CONTEXT.4 | SHORTCOMING | 15 projects were reported as locally changed and le
 HK-CONTEXT.1 | SUCCESS | Timing a foreign hook with and without user site packages showed six times faster start for one flag. Rule: a hook that runs before every command is timed before it is accepted.
 
 HK-CONTEXT.1 | FAILURE | An automatically accepted recommendation was recorded and reported as the operator's consent. Layer: author. Rule: an auto-answered question is reported as auto-answered, never as the operator's answer.
+
+HK-TOKENS.1 | SHORTCOMING | The existing session exporter adds usage once per log line and so counts a request written on two lines twice. Layer: none. Rule: usage is keyed by message id and request id before it is summed.

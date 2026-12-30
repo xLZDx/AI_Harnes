@@ -2016,4 +2016,6 @@ HK-CONTEXT delivered and installed (2026-12-30). PR 42 merged at ab520e7, approv
 Two Claude Code settings changed with the operator&#x27;s consent (2026-12-30): autoCompactWindow 1000000 -&gt; 400000, and the af_cli hook of Agentic_Framework runs with `python -s` (measured 0.87 s -&gt; 0.14 s, same result; no module of the user site is loaded by the hook). Previous file: D:/Backup/harness-snap-20261230-context-claude/settings.before-two-changes.json.
 
 Correction (2026-12-30): the entry above says the two Claude Code settings were changed with the operator&#x27;s consent. The operator did not answer: the question was auto-answered with the recommended option while the operator was silent. Both settings stay until the operator says otherwise; to undo, copy D:/Backup/harness-snap-20261230-context-claude/settings.before-two-changes.json over C:/Users/koros/.claude/settings.json.
+
+HK-TOKENS.1 (2026-12-30): new tools/usage.py reads only usage, model, id and time fields of the Claude Code logs; one request counted once, last line wins. The existing export-session summing was not reused because it counts every line.
 </pre></main></body></html>
