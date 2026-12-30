@@ -123,7 +123,7 @@ def test_expected_failure_passes_and_is_recorded():
 
 
 def test_refusals_leave_no_record():
-    r = _repo("run_ref", {"tests/test_x.py": OK_FILE, "tests/x.dart": "x\n"})
+    r = _repo("run_ref", {"tests/test_x.py": OK_FILE, "tests/x_test.js": "x\n"})
     _refused(_rt(r), r, "never runs a whole suite")
     (r / "tests" / "test_new.py").write_text(OK_FILE, encoding="utf-8")
     _refused(_rt(r, "tests/test_x.py"), r, "clean tree")
@@ -134,15 +134,19 @@ def test_refusals_leave_no_record():
     assert h.git(r, "checkout", "--", "a.py").rc == 0
     _refused(_rt(r, "-x.py"), r, "not a test file")
     _refused(_rt(r, str(Path(__file__))), r, "not a test file")
-    _refused(_rt(r, "tests/x.dart"), r, "no runner")
+    _refused(_rt(r, "tests/x_test.js"), r, "no runner")
     _refused(_rt(r, "tests/test_x.py", by="implementation-engineer"), r, "test agent role")
 
 
-def test_configured_runner_from_commit_is_used_and_uncommitted_one_is_not():
-    r = _repo("run_runner", {"tests/x.dart": "print('PASS d')\n"}, {"runners": {".dart": [h.PY]}})
-    res = _rt(r, "tests/x.dart")
-    assert res.rc == 0, res.all
-    assert _records(r)[0]["files"][0]["command"] == [h.PY, "tests/x.dart"]
+RUNNERS = {"runners": {".py": ["cmd", "/c", "exit", "0"]}}
+
+
+def test_runners_key_is_refused_at_run_and_at_verify():
+    for name, kw in (("run_runner", {"config": RUNNERS}), ("run_runner_base", {"base_config": RUNNERS})):
+        r = _repo(name, **kw)
+        _refused(_rt(r, "tests/test_x.py"), r, '"runners" is not supported')
+        _agent(r)
+        _blocked(_verify(r), r, '"runners" is not supported')
 
 
 def test_working_tree_config_cannot_add_an_expected_failure():
@@ -411,14 +415,13 @@ SWITCH = ("import os, sys\nif os.environ.get('BREAK_IT'):\n    print('FAIL a'); 
 
 
 def test_baseline_config_wins_over_the_tested_commit():
-    r = _repo("base_exp", {"tests/test_x.py": FAIL_FILE, "tests/x.dart": "print('PASS d')\n"},
-              {**EXPECT_B, "runners": {".dart": [h.PY]}}, base_config={})
-    _refused(_rt(r, "tests/x.dart"), r, "no runner")
+    r = _repo("base_exp", {"tests/test_x.py": FAIL_FILE}, EXPECT_B, base_config={})
     _fails(r, _rt(r, "tests/test_x.py"), "unexpected failures: t_b")
 
 
 def test_a_file_that_is_not_a_test_file_is_refused():
-    r = _repo("not_test", {"tools/helper.py": OK_FILE, "contest.py": OK_FILE})
+    r = _repo("not_test", {"tools/helper.py": OK_FILE, "contest.py": OK_FILE, "tests/helper.py": OK_FILE})
+    _refused(_rt(r, "tests/helper.py"), r, "is not a test file")
     _refused(_rt(r, "tools/helper.py"), r, "is not a test file")
     _refused(_rt(r, "contest.py"), r, "is not a test file")
 
@@ -506,6 +509,46 @@ def test_a_missing_job_object_fails_the_file():
                                               dict(os.environ), 60)
         assert code is None and not timed_out and b"no job object" in text, (code, timed_out, text)
         assert led._judge(code, timed_out, text.decode(), [])[2], "judged as a pass"
+
+
+def test_unreadable_baseline_refuses_run_verify_and_regression():
+    r = _repo("base_gone", config={})
+    assert h.ledger(r, "block", "S1-T2", "--class", "EXTERNAL", "--cause", "not part of this case").rc == 0
+    _agent(r)
+    path = r / ".harness" / "ledger.json"
+
+    def set_base(value):
+        d = h.load_ledger(r)
+        old, d["sprints"][0]["base"] = d["sprints"][0]["base"], value
+        path.write_text(json.dumps(d), encoding="utf-8")
+        return old
+
+    good = set_base("0" * 40)
+    _refused(_rt(r, "tests/test_x.py"), r, "cannot read the baseline")
+    _blocked(_verify(r), r, "cannot read the baseline")
+    set_base(good)
+    assert _rt(r, "tests/test_x.py").rc == 0
+    _close(r)
+    res = _verify(r)
+    assert res.rc == 0, res.all
+    time.sleep(1.1)
+    _agent(r)
+    set_base("0" * 40)
+    res = h.ledger(r, "sprint-regression", "S1", "--by", TESTER, "--covered-tasks", "S1-T1", "--evidence", "e", env=_env(r))
+    assert res.rc != 0 and "cannot read the baseline" in res.all, res.all
+
+
+def test_a_record_inside_a_run_that_verify_does_not_accept_is_refused():
+    r = _repo("v_unaccepted", config={})
+    _agent(r)  # accepted: bound to the task commit, but over before the record
+    _close(r)
+    _agent(r)  # holds the record, but is bound to other product code
+    path = Path(_env(r)["HARNESS_HOOK_STATE"]) / "agents" / "active.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["agents"][-1]["product_diff_hash"] = "1" * 64
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert _rt(r, "tests/test_x.py").rc == 0
+    _blocked(_verify(r), r, "needs a passing")
 
 
 # ---- rules gate -------------------------------------------------------------------------------------------------

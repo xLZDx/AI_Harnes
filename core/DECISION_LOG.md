@@ -2116,3 +2116,7 @@ Decision: tests/test_hk_runner.py gets one negative case per new rule; the case 
 ## 2026-12-30 HK-RUNNER: configurable runner commands removed
 
 Decision: GPT-PM answered CHANGES_REQUESTED on dd3b868 (request a0d12085). harness-runner.json can no longer define commands (a configured command could start a prohibited suite); only Python and Dart test files run, by built-in commands. An unreadable baseline refuses; verify binds the runner record to its own accepted runs.
+
+## 2026-12-30 HK-RUNNER: tests for the three remaining findings
+
+Decision: tests/test_hk_runner.py drops the cases that configured runners or relied on the tests folder rule and adds negative cases for the three findings, because the behaviour they described was removed.

@@ -1343,3 +1343,6 @@ Facts: 43 of 43 pass with a case for every new refusal. Why it worked: each exte
 
 ## 2026-12-30 HK-RUNNER: FAILURE a configurable command reopened a forbidden action
 Facts: two external rounds were needed: restricting where the command came from did not restrict what it did. Root cause: a flexibility nobody asked for was added to the design. Layer: author (design). Rule: do not add a configurable command to a tool that enforces a restriction.
+
+## 2026-12-30 HK-RUNNER: SUCCESS removing the option made the tests simpler
+Facts: 45 of 45 pass with fewer configuration cases. Layer: tester. Rule: prefer removing an option to validating it.
