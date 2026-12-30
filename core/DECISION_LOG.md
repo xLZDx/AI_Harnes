@@ -2158,3 +2158,7 @@ Decision: the implementation of stages 1 to 3 is committed: one tail reader and 
 ## 2026-12-30 HK-EVENTS: review and test findings fixed, tests added
 
 Decision: one validation of model_tiers.json for the build and the gate (effort must stay medium); a Codex local_shell_call wrapped in bash, powershell or cmd is read as its script. New tests tests/test_hk_events.py. 17 older cases fail the same way on e47f806.
+
+## 2026-12-30 HK-EVENTS delivered and installed
+
+PR 48 merged at 998ba6d, approved head b4248bd (GPT-PM request 0948fafa; findings non-blocking, B208 and B209). Snapshots D:/Backup/harness-snap-20261230-events-{claude,codex,cline,antigravity} and -project-tools; the drift command showed a stale _agentio.py in every project before the project install, and afterwards only ERP_MCP (B186). The scope (stages 1 to 3) was accepted automatically while the operator was silent.

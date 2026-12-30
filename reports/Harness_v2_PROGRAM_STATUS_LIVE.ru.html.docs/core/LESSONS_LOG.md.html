@@ -1375,4 +1375,7 @@ Facts: the log said the question was answered; the answer was automatic. This al
 
 ## 2026-12-30 HK-EVENTS: FAILURE a wrapped shell command was not seen as a change
 Facts: a Codex command in bash -lc form passed the plan gate&#x27;s stop check. Root cause: the argv was joined with its wrapper before a pattern match. Layer: tester. Rule: unwrap a shell wrapper before judging what a command does.
+
+## 2026-12-30 HK-EVENTS: SUCCESS the new drift command found what the old check missed
+Facts: after the client install it reported a stale shared module in 23 projects; the previous four-file check would have called them current. Why it worked: it takes the file list from the installer. Layer: tool. Rule: run audit_projects.py --drift after every install.
 </pre></main></body></html>
