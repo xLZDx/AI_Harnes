@@ -149,7 +149,7 @@ def test_working_tree_config_cannot_add_an_expected_failure():
     r = _repo("run_wt", {"tests/test_x.py": FAIL_FILE}, {"expected_failures": {}})
     assert h.git(r, "update-index", "--skip-worktree", "harness-runner.json").rc == 0
     (r / "harness-runner.json").write_text(json.dumps(EXPECT_B), encoding="utf-8")
-    _fails(r, _rt(r, "tests/test_x.py"), "unexpected failures: t_b")
+    _refused(_rt(r, "tests/test_x.py"), r, "marked assume-unchanged or skip-worktree")
 
 
 # ---- HK-R1: false passes ----------------------------------------------------------------------------------------
@@ -392,6 +392,120 @@ def test_deleted_failing_file_still_needs_a_passing_record():
     assert h.git(r, "rm", "-q", "tests/test_old.py").rc == 0
     assert h.git(r, "commit", "-q", "-m", "remove the obsolete test").rc == 0
     _blocked(_verify(r), r, "ledger:")  # which refusal is printed is not part of the contract
+
+
+# ---- rules added after the external review -----------------------------------------------------------------------
+
+def _close(r):
+    """End the open agent runs now."""
+    path = Path(_env(r)["HARNESS_HOOK_STATE"]) / "agents" / "active.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for e in data["agents"]:
+        e["stop"] = min(e["stop"], time.time())
+    path.write_text(json.dumps(data), encoding="utf-8")
+    time.sleep(0.2)
+
+
+SWITCH = ("import os, sys\nif os.environ.get('BREAK_IT'):\n    print('FAIL a'); print('FAILED: 1 failing'); sys.exit(1)\n"
+          "print('PASS a')\n")
+
+
+def test_baseline_config_wins_over_the_tested_commit():
+    r = _repo("base_exp", {"tests/test_x.py": FAIL_FILE, "tests/x.dart": "print('PASS d')\n"},
+              {**EXPECT_B, "runners": {".dart": [h.PY]}}, base_config={})
+    _refused(_rt(r, "tests/x.dart"), r, "no runner")
+    _fails(r, _rt(r, "tests/test_x.py"), "unexpected failures: t_b")
+
+
+def test_a_file_that_is_not_a_test_file_is_refused():
+    r = _repo("not_test", {"tools/helper.py": OK_FILE, "contest.py": OK_FILE})
+    _refused(_rt(r, "tools/helper.py"), r, "is not a test file")
+    _refused(_rt(r, "contest.py"), r, "is not a test file")
+
+
+def test_a_hidden_mark_on_any_tracked_file_is_refused():
+    r = _repo("hidden_other")
+    assert h.git(r, "update-index", "--assume-unchanged", "a.py").rc == 0
+    _refused(_rt(r, "tests/test_x.py"), r, "marked assume-unchanged or skip-worktree")
+
+
+def test_a_hidden_mark_set_during_the_run_fails_the_file():
+    body = ("import subprocess\nsubprocess.run(['git', 'update-index', '--assume-unchanged', 'a.py'], check=True)\n"
+            "print('PASS a')\n")
+    _one("hidden_mid", body, "changed during the run")
+
+
+def test_e2e_runner_record_does_not_qualify():
+    r = _repo("v_e2e", config={})
+    _agent(r, "e2e-runner")
+    _agent(r, TESTER)
+    assert _rt(r, "tests/test_x.py", by="e2e-runner").rc == 0
+    _blocked(_verify(r, "e2e-runner," + TESTER), r, "needs a passing")
+
+
+def test_a_pass_outside_an_agent_run_does_not_clear_a_failure():
+    r = _repo("v_clear", {"tests/test_x.py": SWITCH, "tests/test_y.py": OK_FILE}, {})
+    _agent(r)
+    assert _rt(r, "tests/test_y.py").rc == 0
+    assert _rt(r, "tests/test_x.py", env={"BREAK_IT": "1"}).rc == 1
+    _close(r)
+    assert _rt(r, "tests/test_x.py").rc == 0
+    _blocked(_verify(r), r, "latest recorded test run fails for tests/test_x.py")
+
+
+def test_a_failure_outside_an_agent_run_still_counts():
+    r = _repo("v_anyfail", {"tests/test_x.py": SWITCH}, {})
+    _agent(r)
+    assert _rt(r, "tests/test_x.py").rc == 0
+    _close(r)
+    assert _rt(r, "tests/test_x.py", env={"BREAK_IT": "1"}).rc == 1
+    _blocked(_verify(r), r, "latest recorded test run fails for tests/test_x.py")
+
+
+def test_a_failing_file_removed_with_product_code_still_blocks():
+    r = _repo("v_gone_code", {"tests/test_x.py": OK_FILE, "tests/test_old.py": FAIL_FILE}, {})
+    _agent(r)
+    assert _rt(r, "tests/test_x.py").rc == 0
+    assert _rt(r, "tests/test_old.py").rc == 1
+    assert h.git(r, "rm", "-q", "tests/test_old.py").rc == 0
+    h.commit(r, "a.py", "x = 3\n", "drop the test with a code change")
+    _blocked(_verify(r), r, "latest recorded test run fails for tests/test_old.py")
+
+
+def test_sprint_regression_needs_its_own_passing_record():
+    r = _repo("v_regr", config={})
+    assert h.ledger(r, "block", "S1-T2", "--class", "EXTERNAL", "--cause", "not part of this case").rc == 0
+    _agent(r)
+    assert _rt(r, "tests/test_x.py").rc == 0
+    _close(r)
+    res = _verify(r)
+    assert res.rc == 0, res.all
+    time.sleep(1.1)
+    _agent(r)
+    args = ("sprint-regression", "S1", "--by", TESTER, "--covered-tasks", "S1-T1", "--evidence", "e")
+    res = h.ledger(r, *args, env=_env(r))
+    assert res.rc != 0 and "needs a passing" in res.all, res.all
+    assert _rt(r, "tests/test_x.py").rc == 0
+    res = h.ledger(r, *args, env=_env(r))
+    assert res.rc == 0, res.all
+
+
+def test_a_missing_job_object_fails_the_file():
+    if os.name != "nt":
+        raise h.Skip("Windows job objects only")
+    spec = importlib.util.spec_from_file_location("hk_ledger", h.TOOLS / "ledger.py")
+    led = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(led)
+
+    def broken(proc):
+        raise OSError("denied")
+
+    for job_for in (lambda proc: None, broken):
+        led._job_for = job_for
+        code, timed_out, text = led._run_file([h.PY, "-c", "import time; time.sleep(30)"], str(h.SRC),
+                                              dict(os.environ), 60)
+        assert code is None and not timed_out and b"no job object" in text, (code, timed_out, text)
+        assert led._judge(code, timed_out, text.decode(), [])[2], "judged as a pass"
 
 
 # ---- rules gate -------------------------------------------------------------------------------------------------

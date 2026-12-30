@@ -2108,3 +2108,7 @@ Decision: verify asks for a passing run of the test files that exist when the fa
 ## 2026-12-30 HK-RUNNER: seven findings of the external review fixed
 
 Decision: GPT-PM answered CHANGES_REQUESTED on 28fbd09 (request 9a9f7d4a). All seven are fixed in tools/ledger.py, the most serious: configured runners and expected failures now come from the merged baseline, so an implementation cannot authorize its own command or its own failing case. Consequence: a sparse checkout cannot use run-tests.
+
+## 2026-12-30 HK-RUNNER: tests for the seven external findings
+
+Decision: tests/test_hk_runner.py gets one negative case per new rule; the case test_working_tree_config_cannot_add_an_expected_failure changes its expectation from a recorded failure to a refusal, because skip-worktree is now refused.

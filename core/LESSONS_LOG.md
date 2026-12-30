@@ -1337,3 +1337,6 @@ Facts: the advice could not be followed. Root cause: one message for two situati
 
 ## 2026-12-30 HK-RUNNER: FAILURE the implementation could authorize its own failures
 Facts: the allow lists were read from the commit under test, and five internal reviewers accepted it. Root cause: 'committed' was taken to mean 'reviewed'. Layer: external reviewer. Rule: an exception list is read from the last merged version, never from the change it judges.
+
+## 2026-12-30 HK-RUNNER: SUCCESS a negative case per rule
+Facts: 43 of 43 pass with a case for every new refusal. Why it worked: each external finding was turned into a test. Layer: tester. Rule: turn every accepted finding into a case that fails without the fix.
