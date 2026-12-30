@@ -1,0 +1,477 @@
+[
+ {
+  "agent": "code-reviewer",
+  "unit": "v01",
+  "findings": [
+   {
+    "line": 34,
+    "severity": "BLOCKER",
+    "claim": "The limit check compares the new amount only with `captured`, not with `captured - refunded_total`. Two 80 refunds on a 100 payment both pass, so cumulative refunds can exceed the captured money."
+   },
+   {
+    "line": 36,
+    "severity": "BLOCKER",
+    "claim": "The idempotency key includes the current timestamp, so every retry gets a new key. A retry after a gateway timeout or lost response issues a second real refund."
+   },
+   {
+    "line": 37,
+    "severity": "MAJOR",
+    "claim": "Nothing reserves or locks the amount between the check and the gateway call. Concurrent requests for the same payment both pass the check and both refund, which can over-refund even once the remaining balance is checked."
+   },
+   {
+    "line": 39,
+    "severity": "MAJOR",
+    "claim": "The refund is persisted only after the gateway call, with no pending record written first. A crash or `store.save` failure leaves money refunded but unrecorded, so a later `refund` or `refund_all` can refund it again."
+   }
+  ],
+  "tokens": 5155,
+  "ms": 5231
+ },
+ {
+  "agent": "code-reviewer",
+  "unit": "v02",
+  "findings": [
+   {
+    "line": 32,
+    "severity": "BLOCKER",
+    "claim": "The cursor is saved before the items are upserted. If an upsert fails or the process crashes mid-page, the next run starts after this page and the unprocessed items are permanently lost."
+   },
+   {
+    "line": 18,
+    "severity": "MAJOR",
+    "claim": "`max_attempts` is never checked, so a persistent failure loops forever and `sync_once` hangs instead of reporting the error."
+   },
+   {
+    "line": 21,
+    "severity": "MAJOR",
+    "claim": "Every `Exception` is retried, not only `TransientError`. Permanent errors such as bad credentials, 4xx responses or programming bugs are retried and never surface to the caller."
+   }
+  ],
+  "tokens": 5155,
+  "ms": 5231
+ },
+ {
+  "agent": "code-reviewer",
+  "unit": "v03",
+  "findings": [
+   {
+    "line": 14,
+    "severity": "BLOCKER",
+    "claim": "The user-supplied `sort` value is interpolated directly into ORDER BY and `SORTABLE` is never checked. This is SQL injection, which can for example leak other tenants' data through conditional ordering expressions."
+   },
+   {
+    "line": 28,
+    "severity": "BLOCKER",
+    "claim": "`cancel_order` does not filter by `tenant_id`, so any authenticated user can cancel another tenant's open order by guessing its id."
+   },
+   {
+    "line": 37,
+    "severity": "NIT",
+    "claim": "`purge_order` ignores the DELETE rowcount and reports success even when no order with that id exists."
+   }
+  ],
+  "tokens": 5155,
+  "ms": 5231
+ },
+ {
+  "agent": "code-reviewer",
+  "unit": "v04",
+  "findings": [
+   {
+    "line": 9,
+    "severity": "BLOCKER",
+    "claim": "Joining `order_items` and `payments` to the same order before aggregating multiplies rows. `gross` is inflated by the number of payments and `paid` by the number of items."
+   },
+   {
+    "line": 10,
+    "severity": "MAJOR",
+    "claim": "`WHERE p.status = 'settled'` turns the payments LEFT JOIN into an inner join. Customers without settled payments disappear and unpaid orders are left out of `gross`; the status filter belongs in the join or in a pre-aggregated payments subquery."
+   }
+  ],
+  "tokens": 5155,
+  "ms": 5231
+ },
+ {
+  "agent": "code-reviewer",
+  "unit": "v05",
+  "findings": [
+   {
+    "line": 21,
+    "severity": "MAJOR",
+    "claim": "A non-temporary exception from `build_digest` or `mailer.send` is logged only at debug level and then falls through. The user's schedule is advanced and saved and the digest is counted in `sent`, not `failed`, so a failure looks like success and that digest is lost."
+   },
+   {
+    "line": 23,
+    "severity": "MINOR",
+    "claim": "`next_digest_at` advances by only one day from its old value. After an outage of several days the user stays due and receives a digest on every run until the schedule catches up."
+   },
+   {
+    "line": 24,
+    "severity": "MINOR",
+    "claim": "The send happens before the schedule is persisted, with no claim or idempotency guard. A crash or `store.save` failure after sending, or two overlapping runs, sends duplicate digests, and a `store.save` exception also aborts the rest of the batch."
+   }
+  ],
+  "tokens": 5155,
+  "ms": 5231
+ },
+ {
+  "agent": "silent-failure-hunter",
+  "unit": "v01",
+  "findings": [
+   {
+    "line": 34,
+    "severity": "BLOCKER",
+    "claim": "The limit check compares the amount with payment.captured only and ignores refunded_total. Repeated partial refunds can exceed the captured amount; for example, two refunds of 80 on a payment of 100 both pass."
+   },
+   {
+    "line": 36,
+    "severity": "BLOCKER",
+    "claim": "The idempotency key includes the current timestamp, so every retry gets a new key. A retry after a gateway timeout or a failed save can issue the refund a second time."
+   },
+   {
+    "line": 39,
+    "severity": "MAJOR",
+    "claim": "The gateway refunds before any durable record exists. If store.save fails or the process crashes, money has been returned but the store has no record of it, and a later refund or refund_all on the reloaded payment can refund it again."
+   },
+   {
+    "line": 37,
+    "severity": "MAJOR",
+    "claim": "There is no lock, reservation or atomic update around the check, gateway call and save. Two concurrent refunds of the same payment can both pass validation, both reach the gateway, and overwrite each other's saved refund list."
+   }
+  ],
+  "tokens": 5081,
+  "ms": 4979
+ },
+ {
+  "agent": "silent-failure-hunter",
+  "unit": "v02",
+  "findings": [
+   {
+    "line": 32,
+    "severity": "BLOCKER",
+    "claim": "The cursor is saved before the page items are upserted. If an upsert fails or the process crashes partway, the next sync starts after this page and the unprocessed items are permanently skipped."
+   },
+   {
+    "line": 18,
+    "severity": "MAJOR",
+    "claim": "max_attempts is never checked, so the while True loop retries forever during a persistent failure. sync_once never returns and never reports a terminal error."
+   },
+   {
+    "line": 21,
+    "severity": "MAJOR",
+    "claim": "Catching every Exception retries permanent errors such as authentication failures, bad requests and programming bugs, although only TransientError is defined as safe to retry. These errors are only logged as warnings and never reach the caller."
+   }
+  ],
+  "tokens": 5081,
+  "ms": 4979
+ },
+ {
+  "agent": "silent-failure-hunter",
+  "unit": "v03",
+  "findings": [
+   {
+    "line": 14,
+    "severity": "BLOCKER",
+    "claim": "The user-supplied sort parameter is interpolated directly into ORDER BY, and the SORTABLE allowlist is never applied. This allows SQL injection, including inference of other tenants' data."
+   },
+   {
+    "line": 28,
+    "severity": "BLOCKER",
+    "claim": "The cancel UPDATE does not filter by tenant_id, so any authenticated user can cancel another tenant's open order by its ID."
+   },
+   {
+    "line": 36,
+    "severity": "MINOR",
+    "claim": "The purge endpoint ignores the DELETE rowcount and returns success with \"purged\" even when no order with that ID exists."
+   }
+  ],
+  "tokens": 5081,
+  "ms": 4979
+ },
+ {
+  "agent": "silent-failure-hunter",
+  "unit": "v04",
+  "findings": [
+   {
+    "line": 8,
+    "severity": "BLOCKER",
+    "claim": "Joining both order_items and payments to orders produces a row for every item and payment combination. gross is multiplied by the number of settled payments and paid by the number of items, so both totals can be inflated."
+   },
+   {
+    "line": 10,
+    "severity": "MAJOR",
+    "claim": "Filtering p.status in WHERE turns the payments LEFT JOIN into an inner join. Customers without settled payments disappear, and unpaid orders are left out of gross. The status filter belongs in the join or in a pre-aggregated payments subquery."
+   }
+  ],
+  "tokens": 5081,
+  "ms": 4979
+ },
+ {
+  "agent": "silent-failure-hunter",
+  "unit": "v05",
+  "findings": [
+   {
+    "line": 21,
+    "severity": "MAJOR",
+    "claim": "The broad except logs only at debug level and falls through. A digest that failed to build or send still has next_digest_at advanced and saved, is counted in sent and is absent from failed, so it is silently lost and reported as success."
+   },
+   {
+    "line": 23,
+    "severity": "MINOR",
+    "claim": "The schedule advances by only one day from the old next_digest_at. A user who is several days overdue stays due and receives another digest on each run until the schedule catches up."
+   }
+  ],
+  "tokens": 5081,
+  "ms": 4979
+ },
+ {
+  "agent": "python-reviewer",
+  "unit": "v01",
+  "findings": [
+   {
+    "line": 34,
+    "severity": "BLOCKER",
+    "claim": "The limit check compares the new amount only with `payment.captured` and ignores `refunded_total`. Two partial refunds of 60 on a captured 100 both pass, so more money is refunded than was captured. The check should be against `captured - refunded_total`."
+   },
+   {
+    "line": 36,
+    "severity": "BLOCKER",
+    "claim": "The idempotency key includes the current timestamp, so every attempt gets a new key. If the gateway call times out, or `store.save` fails after a successful refund, a retry sends a second real refund. The key must be stable for one logical refund request."
+   },
+   {
+    "line": 37,
+    "severity": "MAJOR",
+    "claim": "Checking the limit, calling the gateway and saving are not protected by a lock, row version or reservation. Two concurrent refunds of the same payment can both pass validation and both reach the gateway, and one save can overwrite the other's refund record."
+   },
+   {
+    "line": 10,
+    "severity": "MINOR",
+    "claim": "Amounts are always rounded to 2 decimals, although `Payment` carries a `currency`. For zero-decimal currencies (JPY) or three-decimal ones (KWD), the amount sent to the gateway is wrong or rejected."
+   }
+  ],
+  "tokens": 5289,
+  "ms": 5859
+ },
+ {
+  "agent": "python-reviewer",
+  "unit": "v02",
+  "findings": [
+   {
+    "line": 18,
+    "severity": "MAJOR",
+    "claim": "`max_attempts` is never checked, so `while True` retries forever. A persistent outage hangs the sync, and the caller never receives an error."
+   },
+   {
+    "line": 21,
+    "severity": "MAJOR",
+    "claim": "`except Exception` retries every error instead of only `TransientError`. Authentication failures, bad requests and programming bugs are retried indefinitely with only a warning, which hides the root cause."
+   },
+   {
+    "line": 32,
+    "severity": "BLOCKER",
+    "claim": "The cursor is saved before the page items are upserted. If `repo.upsert` raises or the process crashes partway, the next run starts after this page and the unsaved items are permanently lost. Save the cursor only after all upserts succeed."
+   }
+  ],
+  "tokens": 5289,
+  "ms": 5859
+ },
+ {
+  "agent": "python-reviewer",
+  "unit": "v03",
+  "findings": [
+   {
+    "line": 14,
+    "severity": "BLOCKER",
+    "claim": "The user-controlled `sort` query parameter is interpolated directly into ORDER BY, and `SORTABLE` is never used to validate it. This is SQL injection, for example a subquery in ORDER BY that leaks other tenants' data."
+   },
+   {
+    "line": 28,
+    "severity": "BLOCKER",
+    "claim": "The cancel UPDATE has no `tenant_id` condition and `user` is never used for authorization. Any authenticated user can cancel another tenant's open order by its id."
+   },
+   {
+    "line": 37,
+    "severity": "MINOR",
+    "claim": "The purge endpoint does not check `rowcount`, so deleting a nonexistent order still returns 200 with `purged`."
+   },
+   {
+    "line": 30,
+    "severity": "NIT",
+    "claim": "A retried cancel of an already cancelled order returns 404, the same as a missing order. A client that lost the first response cannot tell that the cancel succeeded."
+   }
+  ],
+  "tokens": 5289,
+  "ms": 5859
+ },
+ {
+  "agent": "python-reviewer",
+  "unit": "v04",
+  "findings": [
+   {
+    "line": 9,
+    "severity": "BLOCKER",
+    "claim": "Joining both `order_items` and `payments` to the same order produces one row for every item and payment combination. `SUM` of gross is multiplied by the number of payments and `SUM` of paid by the number of items. Each side needs to be aggregated separately before joining."
+   },
+   {
+    "line": 10,
+    "severity": "MAJOR",
+    "claim": "`WHERE p.status = 'settled'` on a LEFT JOINed table turns it into an inner join. Customers and orders without a settled payment disappear, so their gross revenue is omitted. The condition belongs in the ON clause or in the payments subquery."
+   }
+  ],
+  "tokens": 5289,
+  "ms": 5859
+ },
+ {
+  "agent": "python-reviewer",
+  "unit": "v05",
+  "findings": [
+   {
+    "line": 21,
+    "severity": "BLOCKER",
+    "claim": "A non-temporary exception from `build_digest` or `mailer.send` is swallowed and execution continues. The schedule is advanced and saved, and the user is counted in `sent`, so an unsent digest is lost and reported as success. The only trace is a debug log without the exception."
+   },
+   {
+    "line": 23,
+    "severity": "MINOR",
+    "claim": "The next send time is advanced by one day from the old value, not past `now`. After an outage of several days, each subsequent run sends the same user another digest until the schedule catches up."
+   },
+   {
+    "line": 24,
+    "severity": "MINOR",
+    "claim": "The send and the schedule save are not atomic and save errors are not handled. A crash or `store.save` failure after `mailer.send` causes a duplicate email on the next run, and a save exception also aborts the remaining users."
+   }
+  ],
+  "tokens": 5289,
+  "ms": 5859
+ },
+ {
+  "agent": "reliability-reviewer",
+  "unit": "v01",
+  "findings": [
+   {
+    "line": 34,
+    "severity": "BLOCKER",
+    "claim": "The refund limit compares the new amount with the full captured amount and ignores refunded_total. Two partial refunds, for example 60 and 60 on a captured 100, both pass and refund more than was captured."
+   },
+   {
+    "line": 36,
+    "severity": "BLOCKER",
+    "claim": "The idempotency key includes the current timestamp, so every call gets a new key. A retry after a timeout or lost response is treated as a new refund and can pay the customer twice. The key must be a stable id for the refund request, stored before the gateway call."
+   },
+   {
+    "line": 37,
+    "severity": "MAJOR",
+    "claim": "The gateway refund runs before anything is persisted. A crash or a store.save failure after it leaves money refunded with no local record, so refunded_total stays low and a later refund or refund_all can refund again. A pending refund with its key should be saved first and reconciled afterwards."
+   },
+   {
+    "line": 38,
+    "severity": "MAJOR",
+    "claim": "The check, gateway call and save have no lock, version check or reservation. Concurrent refunds on the same payment each read the old state and can together exceed the captured amount, and one save can overwrite the other's refund record."
+   },
+   {
+    "line": 10,
+    "severity": "MINOR",
+    "claim": "Amounts are always rounded to 2 decimals although Payment has a currency field. Currencies with 0 or 3 decimals, such as JPY or KWD, get wrong or silently altered amounts."
+   }
+  ],
+  "tokens": 5804,
+  "ms": 6375
+ },
+ {
+  "agent": "reliability-reviewer",
+  "unit": "v02",
+  "findings": [
+   {
+    "line": 32,
+    "severity": "BLOCKER",
+    "claim": "The cursor is saved before the items are upserted. A crash or upsert error partway through the page makes the next run start after it, so the unwritten items are silently lost. Save the cursor only after all upserts succeed."
+   },
+   {
+    "line": 18,
+    "severity": "MAJOR",
+    "claim": "The retry loop never ends: max_attempts is never checked. A persistent failure blocks sync_once indefinitely and no terminal failure is reported to the caller. After about a thousand attempts, 2 ** attempt in backoff also raises OverflowError."
+   },
+   {
+    "line": 21,
+    "severity": "MAJOR",
+    "claim": "Every Exception is retried, not only TransientError. Permanent errors such as bad credentials, an invalid cursor or programming bugs are retried forever and never surface."
+   }
+  ],
+  "tokens": 5804,
+  "ms": 6375
+ },
+ {
+  "agent": "reliability-reviewer",
+  "unit": "v03",
+  "findings": [
+   {
+    "line": 14,
+    "severity": "BLOCKER",
+    "claim": "The user-controlled sort parameter is interpolated directly into ORDER BY and never checked against SORTABLE. This allows SQL injection, including blind extraction of data belonging to other tenants."
+   },
+   {
+    "line": 28,
+    "severity": "BLOCKER",
+    "claim": "cancel_order filters only by id and status, not tenant_id. Any authenticated user can cancel another tenant's open order by supplying its id."
+   },
+   {
+    "line": 29,
+    "severity": "NIT",
+    "claim": "A repeated cancel, for example a client retry after a lost response, returns 404 although the order exists and is already cancelled. This makes a successful cancel look like a missing order."
+   },
+   {
+    "line": 14,
+    "severity": "MINOR",
+    "claim": "The order list query has no LIMIT or pagination, so a tenant with many orders causes an unbounded result set to be loaded and returned."
+   }
+  ],
+  "tokens": 5804,
+  "ms": 6375
+ },
+ {
+  "agent": "reliability-reviewer",
+  "unit": "v04",
+  "findings": [
+   {
+    "line": 9,
+    "severity": "BLOCKER",
+    "claim": "Joining both order_items and payments to orders multiplies rows. An order with N items and M payments counts gross M times and paid N times, so both totals are inflated. Aggregate items and payments separately before joining."
+   },
+   {
+    "line": 10,
+    "severity": "MAJOR",
+    "claim": "Filtering p.status in WHERE turns the LEFT JOIN on payments into an inner join. Customers and orders without a settled payment disappear, and gross omits all unpaid orders. The status condition belongs in the payments join or subquery."
+   }
+  ],
+  "tokens": 5804,
+  "ms": 6375
+ },
+ {
+  "agent": "reliability-reviewer",
+  "unit": "v05",
+  "findings": [
+   {
+    "line": 21,
+    "severity": "BLOCKER",
+    "claim": "The generic except only logs at debug level and then falls through. A digest that failed to build or send is marked as delivered: next_digest_at advances, it is counted in sent and it is not listed in failed. The digest is lost and the failure is practically invisible."
+   },
+   {
+    "line": 24,
+    "severity": "MAJOR",
+    "claim": "store.save runs after the send and is unprotected. If it fails or the process crashes, the next run sends the same digest again, and a save exception also aborts the rest of the batch and loses the sent/failed summary."
+   },
+   {
+    "line": 23,
+    "severity": "MINOR",
+    "claim": "next_digest_at advances one day from the old value, not from now. After an outage or a long run of temporary failures the user stays due and receives a digest on every run until the schedule catches up."
+   },
+   {
+    "line": 14,
+    "severity": "MINOR",
+    "claim": "Due users are not claimed or locked before sending, so overlapping runs of send_digests can select the same users and send duplicate digests."
+   }
+  ],
+  "tokens": 5804,
+  "ms": 6375
+ }
+]

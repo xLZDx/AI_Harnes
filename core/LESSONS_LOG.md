@@ -1349,3 +1349,6 @@ Facts: 45 of 45 pass with fewer configuration cases. Layer: tester. Rule: prefer
 
 ## 2026-12-30 HK-RUNNER: SUCCESS two refusals by the external reviewer improved the gate
 Facts: three external rounds; the accepted version removed a configurable command and reads allow lists from the merged baseline. Why it worked: the reviewer was asked how a false pass could be recorded. Layer: external reviewer. Rule: ask that question for every evidence gate.
+
+## 2026-12-30 HK-MEASURE: SHORTCOMING the seeded set is too easy to rank reviewers
+Facts: all four roles found all ten defects. Root cause: single-file textbook cases. Layer: author of the set. Rule: a benchmark that every candidate passes fully does not support removing a candidate.
