@@ -1266,4 +1266,6 @@ HK-TOKENS.2 | SHORTCOMING | 126 tasks have no tokens because the figure was type
 HK-TOKENS.3 | SUCCESS | Missing data is shown as not recorded instead of zero. Rule: a report never prints zero for something it did not measure.
 
 HK-TOKENS.4 | SUCCESS | A wording note of the internal review was recorded and closed in the next sprint. Rule: a deferred finding gets a backlog row the same day.
+
+HK-TOKENS.2 | FAILURE | The keep-what-was-stored rule worked per session, not per log file, so a deleted subagent log lost its figures silently. Layer: author; found by the tester. Rule: a recompute that replaces stored figures compares them at the grain of the source file.
 </pre></main></body></html>

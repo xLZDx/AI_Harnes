@@ -1,0 +1,254 @@
+"""HK-TOKENS.2 (tools/ledger.py with tools/usage.py): session on events, attribution to tasks, repeat, loss, concurrency."""
+import importlib.util
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+_s = importlib.util.spec_from_file_location("hk_tokens_fixtures", Path(__file__).resolve().parent / "hk_tokens_fixtures.py")
+f = importlib.util.module_from_spec(_s)
+_s.loader.exec_module(f)
+h = f.h
+
+
+def _task_total(r, tid):
+    return h.task(r, tid)["tokens"]["by_role"]
+
+
+def _rest(r):
+    return h.load_ledger(r)["tokens_unassigned"]["by_role"]
+
+
+def _usage(r, cfg):
+    res = h.ledger(r, "usage", env=cfg.env())
+    assert res.rc == 0, res.all
+    return res
+
+
+def _events(r, kind):
+    return [e for e in h.load_ledger(r)["events"] if e["kind"] == kind]
+
+
+def _start_and_commit(env):
+    r = h.mk_repo("hk_ev")
+    h.setup_tasks(r, 1, run=h.ledger_in)
+    assert h.ledger(r, "start", "S1-T1", env=env).rc == 0
+    h.commit(r, "a.py", "x=1\n", "x", "Task: S1-T1")
+    res = h.ledger(r, "commit-hook", env=env)
+    assert res.rc == 0, res.all
+    return _events(r, "start") + _events(r, "commit")
+
+
+def test_start_and_commit_events_carry_session_and_client():
+    events = _start_and_commit({"CLAUDE_CODE_SESSION_ID": "sess-1", "CLAUDECODE": "1"})
+    assert [(e["kind"], e.get("session"), e.get("client")) for e in events] == [
+        ("start", "sess-1", "claude-code"), ("commit", "sess-1", "claude-code")]
+
+
+def test_events_omit_what_the_client_does_not_name():
+    for env, client in (({}, None), ({"CLAUDECODE": "1"}, "claude-code"), ({"CODEX_THREAD_ID": "t1"}, "codex")):
+        events = _start_and_commit(env)
+        assert len(events) == 2
+        for e in events:
+            assert "session" not in e, (env, e)
+            assert e.get("client") == client, (env, e)
+            assert client or "client" not in e, e
+
+
+def _two_tasks():
+    """One session: T1 started 10:00, verified 11:00; T2 started 12:00, review accepted 13:00."""
+    cfg = f.Cfg()
+    r = f.mk_ledger("hk_two", [
+        f.start("S1-T1", "10:00:00", "s1"),
+        {"at": f.at("11:00:00"), "kind": "verify", "task": "S1-T1", "result": "pass", "session": "s1"},
+        f.start("S1-T2", "12:00:00", "s1"),
+        {"at": f.at("13:00:00"), "kind": "review", "task": "S1-T2", "result": "accepted", "session": "s1"},
+    ])
+    cfg.main("s1", [f.row("before", "09:00:00", 1), f.row("t1a", "10:00:00", 10), f.row("t1b", "10:59:59", 20),
+                    f.row("between", "11:30:00", 100), f.row("t2", "12:30:00", 1000), f.row("after", "14:00:00", 10000)])
+    return r, cfg
+
+
+def test_two_tasks_of_one_session_get_only_their_own_requests():
+    r, cfg = _two_tasks()
+    _usage(r, cfg)
+    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(30, 0, 0, 0)}}
+    assert _task_total(r, "S1-T2") == {"main": {"m-main": f.tok(1000, 0, 0, 0)}}
+    assert _rest(r) == {"main": {"m-main": f.tok(10101, 0, 0, 0)}}  # 1 + 100 + 10000
+    assert h.task(r, "S1-T1")["tokens"]["complete"] and h.task(r, "S1-T2")["tokens"]["complete"]
+
+
+def test_next_start_ends_the_window_of_an_unfinished_task_and_subagent_follows_its_start():
+    cfg = f.Cfg()
+    r = f.mk_ledger("hk_next", [f.start("S1-T1", "10:00:00", "s1"), f.start("S1-T2", "12:00:00", "s1")])
+    cfg.main("s1", [f.row("a", "11:00:00", 1), f.row("b", "12:30:00", 2)])
+    cfg.sub("s1", "x", [f.row("x1", "11:50:00", 40), f.row("x2", "12:40:00", 50)], role="e2e-runner")
+    _usage(r, cfg)
+    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(1, 0, 0, 0)},
+                                       "e2e-runner": {"m-main": f.tok(90, 0, 0, 0)}}
+    assert _task_total(r, "S1-T2") == {"main": {"m-main": f.tok(2, 0, 0, 0)}}
+
+
+def test_block_closes_the_window():
+    cfg = f.Cfg()
+    r = f.mk_ledger("hk_block", [f.start("S1-T1", "10:00:00", "s1"),
+                                 {"at": f.at("11:00:00"), "kind": "block", "task": "S1-T1", "session": "s1"}])
+    cfg.main("s1", [f.row("a", "10:30:00", 1), f.row("b", "11:30:00", 2)])
+    _usage(r, cfg)
+    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(1, 0, 0, 0)}}
+    assert _rest(r) == {"main": {"m-main": f.tok(2, 0, 0, 0)}}
+
+
+def test_collecting_twice_gives_the_same_totals():
+    r, cfg = _two_tasks()
+    _usage(r, cfg)
+    first = h.load_ledger(r)
+    _usage(r, cfg)
+    second = h.load_ledger(r)
+    for d in (first, second):
+        d["tokens_unassigned"].pop("collected_at")
+        for t in d["sprints"][0]["tasks"]:
+            t["tokens"].pop("collected_at")
+    assert first == second
+
+
+def test_resumed_session_repeating_messages_is_counted_once():
+    cfg = f.Cfg()
+    r = f.mk_ledger("hk_resume", [f.start("S1-T1", "10:00:00", "s1"), f.start("S1-T1", "11:00:00", "s2")])
+    cfg.main("s1", [f.row("a", "10:30:00", 5)])
+    cfg.main("s2", [f.row("a", "10:30:00", 5), f.row("b", "11:30:00", 7)])
+    _usage(r, cfg)
+    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(12, 0, 0, 0)}}
+
+
+def test_manual_counts_survive_collection_and_manual_record_keeps_collected():
+    r, cfg = _two_tasks()
+    assert h.ledger(r, "tokens", "S1-T1", "--code", "5", "--tests", "6", "--docs", "7").rc == 0
+    _usage(r, cfg)
+    t = h.task(r, "S1-T1")["tokens"]
+    assert (t["code"], t["tests"], t["docs"]) == (5, 6, 7)
+    assert h.ledger(r, "tokens", "S1-T1", "--code", "8", "--tests", "9", "--docs", "1").rc == 0
+    t2 = h.task(r, "S1-T1")["tokens"]
+    assert t2["by_role"] == t["by_role"] and t2["code"] == 8
+
+
+def _verify_and_close(r, cfg):
+    """`verify --result fail` and `sprint-close --force`: both collect usage and need no agent run."""
+    d = h.load_ledger(r)
+    for t in d["sprints"][0]["tasks"]:
+        t["commits"] = [h.head(r)]
+    f.save(r, d)
+    out = []
+    for args in (("verify", "S1-T1", "--result", "fail", "--evidence", "e"), ("sprint-close", "S1", "--force")):
+        res = h.ledger(r, *args, env=cfg.env())
+        assert res.rc == 0, res.all
+        out.append(res)
+    assert h.load_ledger(r)["sprints"][0]["state"] == "closed"
+    return out
+
+
+def test_verify_collects_usage_by_itself():
+    r, cfg = _two_tasks()
+    d = h.load_ledger(r)
+    d["sprints"][0]["tasks"][0]["commits"] = [h.head(r)]
+    f.save(r, d)
+    res = h.ledger(r, "verify", "S1-T1", "--result", "fail", "--evidence", "e", env=cfg.env())
+    assert res.rc == 0, res.all
+    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(30, 0, 0, 0)}}
+
+
+def test_sprint_close_collects_usage_by_itself():
+    r, cfg = _two_tasks()
+    res = h.ledger(r, "sprint-close", "S1", "--force", env=cfg.env())
+    assert res.rc == 0, res.all
+    assert _task_total(r, "S1-T2") == {"main": {"m-main": f.tok(1000, 0, 0, 0)}}
+
+
+def test_missing_logs_do_not_fail_commands_and_keep_stored_totals():
+    r, cfg = _two_tasks()
+    _usage(r, cfg)
+    stored = _task_total(r, "S1-T1"), _task_total(r, "S1-T2"), _rest(r)
+    shutil.rmtree(cfg.dir / "projects")
+    _verify_and_close(r, cfg)
+    assert (_task_total(r, "S1-T1"), _task_total(r, "S1-T2"), _rest(r)) == stored
+    for tid in ("S1-T1", "S1-T2"):
+        assert h.task(r, tid)["tokens"]["complete"] is False
+    assert h.load_ledger(r)["tokens_unassigned"]["complete"] is False
+
+
+def test_unreadable_log_does_not_fail_commands_and_keeps_stored_totals():
+    r, cfg = _two_tasks()
+    _usage(r, cfg)
+    stored = _task_total(r, "S1-T1"), _rest(r)
+    log = cfg.project / "s1.jsonl"
+    log.unlink()
+    log.mkdir()  # opening it is an OSError
+    _verify_and_close(r, cfg)
+    assert (_task_total(r, "S1-T1"), _rest(r)) == stored
+    assert h.task(r, "S1-T1")["tokens"]["complete"] is False
+
+
+def test_missing_logs_with_nothing_stored_add_no_empty_totals():
+    cfg = f.Cfg()
+    r = f.mk_ledger("hk_nolog", [f.start("S1-T1", "10:00:00", "gone")])
+    _verify_and_close(r, cfg)
+    d = h.load_ledger(r)
+    assert "tokens_unassigned" not in d
+    assert all(not t.get("tokens") for t in d["sprints"][0]["tasks"])
+
+
+def test_concurrent_collections_leave_a_valid_ledger():
+    r, cfg = _two_tasks()
+    env = h.base_env(cfg.env())
+    for n in range(4):
+        procs = [subprocess.Popen([h.PY, "-I", str(h.TOOLS / "ledger.py"), *args], cwd=str(r), env=env,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                 for args in (("usage",), ("usage",), ("task-add", "--title", f"extra {n}", "--risk", "local"))]
+        for p in procs:
+            _, err = p.communicate(timeout=60)
+            assert p.returncode == 0, err
+            assert b"not collected" not in err, err
+    d = h.load_ledger(r)  # parses
+    titles = [t["title"] for t in d["sprints"][0]["tasks"]]
+    assert [x for x in titles if x.startswith("extra")] == [f"extra {n}" for n in range(4)]  # no lost write
+    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(30, 0, 0, 0)}}
+    assert _rest(r) == {"main": {"m-main": f.tok(10101, 0, 0, 0)}}
+
+
+def test_end_to_end_with_real_event_times():
+    cfg = f.Cfg()
+    r = h.mk_repo("hk_e2e")
+    h.setup_tasks(r, 1, run=h.ledger_in)
+    env = cfg.env(CLAUDE_CODE_SESSION_ID="live")
+    assert h.ledger(r, "start", "S1-T1", env=env).rc == 0
+    when = _events(r, "start")[0]["at"]
+    early, late = dict(f.row("early", "00:00:00", 3), timestamp="2000-01-01T00:00:00Z"), dict(
+        f.row("late", "00:00:00", 4), timestamp=when)
+    cfg.main("live", [early, late])
+    res = h.ledger(r, "usage", env=env)
+    assert res.rc == 0 and "1 task(s) from 1 session(s), complete=true" in res.out, res.all
+    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(4, 0, 0, 0)}}
+    assert _rest(r) == {"main": {"m-main": f.tok(3, 0, 0, 0)}}
+
+
+def test_tool_files_installed_in_a_project_are_enough_to_collect():
+    spec = importlib.util.spec_from_file_location("hk_build", h.TOOLS / "build.py")
+    build = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(h.TOOLS))
+    try:
+        spec.loader.exec_module(build)
+    finally:
+        sys.path.remove(str(h.TOOLS))
+    assert "usage.py" in build.TOOL_FILES
+    r, cfg = _two_tasks()
+    folder = h.fresh("hk_installed")
+    for name in build.TOOL_FILES:
+        shutil.copy(h.TOOLS / name, folder / name)
+    res = h.run([h.PY, "-I", str(folder / "ledger.py"), "usage"], r, env=cfg.env())
+    assert res.rc == 0 and "not collected" not in res.all, res.all
+    assert _task_total(r, "S1-T2") == {"main": {"m-main": f.tok(1000, 0, 0, 0)}}
+
+
+if __name__ == "__main__":
+    sys.exit(h.run_all(globals()))

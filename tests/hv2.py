@@ -84,6 +84,10 @@ os.environ["PYTHONNOUSERSITE"] = "1"
 os.environ["TEMP"] = os.environ["TMP"] = tempfile.tempdir = str(TMP / "t")
 os.environ["HARNESS_METRICS_DIR"] = str(SINK / "metrics")  # in-process hook calls
 os.environ.setdefault("HARNESS_HOOK_STATE", str(SINK / "state"))
+# A run inside an agent session inherits its ids: ledger.py would record them on events and read that session's real
+# logs after verify/review/sprint-close. A test that needs one passes it in `env`.
+for _name in ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CODEX_THREAD_ID"):
+    os.environ.pop(_name, None)
 
 
 def base_env(extra=None):
