@@ -2189,3 +2189,6 @@ go_gate treats a transcript cut part way as 'no GO' for Claude and runs the othe
 
 ## 2026-12-30 HK-CLOSE: tests for the delta fixes
 Added a go gate test for a half-read transcript (fails on the old code). Changed existing test test_hk_git_load.py: both() also strips verify.recorded, a timestamp added in this sprint. Failures that also occur at base 998ba6d were left unchanged and go to the backlog.
+
+## 2026-12-30 HK-CLOSE: backlog updated, lesson headers reformatted
+The harness review items B200 and B203-B209 are marked closed; B211-B214 record what stays open. This sprint session wrote lesson headers in a form the global store cannot read; they are rewritten as "title (KIND)".
