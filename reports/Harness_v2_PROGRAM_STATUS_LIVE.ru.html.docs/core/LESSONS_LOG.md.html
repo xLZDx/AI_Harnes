@@ -1234,4 +1234,6 @@ HK-SYNC.2 | SUCCESS | Asking the tester to remove the new check and see which te
 HK-SYNC.1 | FAILURE | `ledger.py approve` accepted a review request that the push gate refused (two HEAD lines in the request), so the mismatch showed only at push. Layer: delivery gate. Rule: a review request names the reviewed commit on one line only, and the two readers of one approval must apply the same conditions (HK-CONTEXT.4).
 
 HK-SYNC.3 | SHORTCOMING | `worktree_gc.py` treats the scratch `_quarantine` folder like any worktree and removed two quarantined copies after a merge. Layer: none; seen in the merge output. Rule: every cleaner states which folders it never touches, and a test holds it (HK-CONTEXT.4).
+
+HK-CONTEXT.4 | SUCCESS | The two faults seen during the HK-SYNC delivery became a task of the next sprint the same hour, with the gate&#x27;s own condition copied instead of a second rule being written. Rule: two readers of one approval share their conditions.
 </pre></main></body></html>
