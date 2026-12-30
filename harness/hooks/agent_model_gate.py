@@ -8,15 +8,20 @@ mechanism exists, so it fails closed. Haiku/Fable and anything else are denied. 
 
 Codex (operator rule 2026-11-11): subagents run only on the latest Luna model at medium effort. The `spawn_agent`
 branch denies an explicit model or effort that differs, and an agent TOML that declares something else. The
-required values of both clients come from model_tiers.json next to this file (build.py reads and ships it). Any
-other tool_name passes.
+required values of both clients come from model_tiers.json next to this file (build.py reads and ships it). The
+version floor also applies to the 'sonnet' alias when ANTHROPIC_DEFAULT_SONNET_MODEL pins it to a versioned id. A
+bad tiers file is reported and never lowers the last valid tiers. Any other tool_name passes.
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import io
 import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -28,6 +33,9 @@ except Exception:  # pragma: no cover - helper missing: behave as Claude
 HOME = Path(os.environ.get("CLAUDE_CONTROL_PLANE_HOME") or (Path.home() / ".claude"))
 SONNET_ID = re.compile(r"^claude-sonnet-(\d+)-(\d+)(?:-\d{8})?$")
 EFFORTS = {"low", "medium", "high", "xhigh"}
+TIERS_VERSION = 1
+SONNET_VERSIONS = (re.compile(r"sonnet-(\d{1,2})(?:-(\d{1,2})(?!\d))?(?!\d)"), re.compile(r"claude-(\d)-(\d)-sonnet"))
+TIERS_WARNING = ""  # set when model_tiers.json could not be used; shown with the decision
 
 
 DEFAULT_TIERS = {"claude": {"model": "sonnet", "min_version": [5, 5], "effort": "medium"},
@@ -36,8 +44,11 @@ DEFAULT_TIERS = {"claude": {"model": "sonnet", "min_version": [5, 5], "effort": 
 
 def valid_tiers(data) -> dict:
     """The "agent" tier of a parsed model_tiers.json; the one validation for this gate and build.py. Raises
-    ValueError unless Claude is Sonnet 5.5+, Codex is Luna 6+ and both efforts are exactly the default ones."""
+    ValueError unless the file version is known, Claude is Sonnet 5.5+, Codex is Luna 6+ and both efforts are exactly
+    the default ones."""
     try:
+        if type(data["version"]) is not int or data["version"] != TIERS_VERSION:
+            raise ValueError(f"model_tiers.json: version {data['version']!r} is not supported")
         tier = data["tiers"]["agent"]
         claude, codex = tier["claude"], tier["codex"]
         floor = claude["min_version"]
@@ -52,27 +63,95 @@ def valid_tiers(data) -> dict:
     raise ValueError("model_tiers.json: a model or effort is weaker than or differs from what the policy requires")
 
 
-def tiers() -> dict:
-    """model_tiers.json next to this file; a missing or malformed one gives the strict defaults as a whole."""
+def _state_file(name: str) -> Path | None:
+    """A state file of this installation (Claude and Codex each have their own hooks folder and tiers file)."""
+    if agentio is None:
+        return None
+    install = hashlib.sha256(str(Path(__file__).resolve().parent).encode("utf-8", "replace")).hexdigest()[:16]
+    return agentio.state_dir("agent_model_gate") / f"{install}-{name}"
+
+
+def _last_valid_tiers() -> dict:
     try:
-        path = Path(__file__).resolve().parent / "model_tiers.json"
-        return valid_tiers(json.loads(path.read_text(encoding="utf-8")))
+        saved = json.loads(_state_file("last_tiers.json").read_text(encoding="utf-8"))
+        return valid_tiers({"version": TIERS_VERSION, "tiers": {"agent": saved}})  # never below the defaults
     except Exception:
         return DEFAULT_TIERS
 
 
+def tiers() -> dict:
+    """model_tiers.json next to this file. When it is missing, unreadable or invalid the last valid tiers seen here
+    apply (else the strict defaults), raised to a higher Claude floor the bad file still states, and it is reported."""
+    data = None
+    try:
+        path = Path(__file__).resolve().parent / "model_tiers.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        tier = valid_tiers(data)
+    except Exception as exc:
+        tier = json.loads(json.dumps(_last_valid_tiers()))
+        try:
+            floor = data["tiers"]["agent"]["claude"]["min_version"]
+            if len(floor) == 2 and all(type(n) is int for n in floor) and floor > tier["claude"]["min_version"]:
+                tier["claude"]["min_version"] = floor
+        except (KeyError, TypeError):
+            pass
+        _report_bad_tiers(exc, tier)
+        return tier
+    try:
+        if tier != _last_valid_tiers() or not _state_file("last_tiers.json").is_file():
+            agentio.atomic_write_text(_state_file("last_tiers.json"), json.dumps(tier))
+    except Exception:
+        pass  # remembering is for a later bad file; it never changes this decision
+    return tier
+
+
+def _report_bad_tiers(exc: Exception, tier: dict) -> None:
+    global TIERS_WARNING
+    if TIERS_WARNING:
+        return
+    floor = ".".join(str(n) for n in tier["claude"]["min_version"])
+    TIERS_WARNING = (f"agent_model_gate: model_tiers.json is unusable ({type(exc).__name__}); applying Sonnet {floor}+ "
+                     f"and {tier['codex']['model']} from the last valid file or the defaults. Rebuild or repair it.")
+    sys.stderr.write(TIERS_WARNING + "\n")
+    try:
+        with _state_file("tiers.log").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "warning": TIERS_WARNING}) + "\n")
+    except Exception:
+        pass
+
+
+def pinned_sonnet() -> str:
+    """The model id the 'sonnet' alias is pinned to, '' when nothing pins it."""
+    env = os.environ.get("ANTHROPIC_DEFAULT_SONNET_MODEL")
+    if env:
+        return env
+    try:
+        s = json.loads((HOME / "settings.json").read_text(encoding="utf-8-sig"))
+        return str((s.get("env") or {}).get("ANTHROPIC_DEFAULT_SONNET_MODEL") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
 def model_ok(model: str) -> bool:
     m = (model or "").strip().lower()
+    floor = tuple(tiers()["claude"]["min_version"])
     if m == "sonnet":
-        return True
+        # the alias has no version of its own; it can be judged only when something pins it to an id
+        pinned = pinned_sonnet().strip().lower()
+        hit = next((h for rx in SONNET_VERSIONS if (h := rx.search(pinned))), None)
+        if hit:
+            return (int(hit.group(1)), int(hit.group(2) or 0)) >= floor
+        return not any(other in pinned for other in ("opus", "haiku", "fable"))
     hit = SONNET_ID.match(m)
-    return bool(hit) and (int(hit.group(1)), int(hit.group(2))) >= tuple(tiers()["claude"]["min_version"])
+    return bool(hit) and (int(hit.group(1)), int(hit.group(2))) >= floor
 
 
 def deny(reason: str) -> None:
-    sys.stdout.write(json.dumps({"hookSpecificOutput": {
-        "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}},
-        separators=(",", ":")))
+    out = {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}
+    if TIERS_WARNING:
+        out["systemMessage"] = TIERS_WARNING
+    sys.stdout.write(json.dumps(out, separators=(",", ":")))
     raise SystemExit(0)
 
 
@@ -255,6 +334,26 @@ def main() -> int:
             sys.stderr.write(f"agent_model_gate: internal error {exc!r}; failing closed\n")
             return 2
     # S7-T6: the spawn was allowed; show which agent starts. Printing only, never changes the decision.
+    shown = io.StringIO()
+    with contextlib.redirect_stdout(shown):
+        _announce(data)
+    _emit_allowed(shown.getvalue())
+    return 0
+
+
+def _emit_allowed(shown: str) -> None:
+    """The client reads one JSON object: the tiers warning joins the start line's systemMessage."""
+    if TIERS_WARNING:
+        try:
+            out = json.loads(shown) if shown.strip() else {}
+            out["systemMessage"] = "\n".join(t for t in (TIERS_WARNING, out.get("systemMessage")) if t)
+            shown = json.dumps(out, ensure_ascii=False)
+        except (ValueError, TypeError, AttributeError):
+            pass
+    sys.stdout.write(shown)
+
+
+def _announce(data: dict) -> None:
     try:
         if data.get("tool_name") in ("Agent", "spawn_agent"):
             import agent_visibility
@@ -272,7 +371,6 @@ def main() -> int:
                 pass
     except Exception:
         pass
-    return 0
 
 
 if __name__ == "__main__":

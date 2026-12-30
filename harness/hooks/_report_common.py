@@ -273,16 +273,14 @@ def _tail_rows(transcript_path: str | Path | None, *, full: bool = False):
     try:
         if not path.is_file():
             return
-        with path.open("rb") as fh:
-            rows = agentio.tail_rows(fh, None if full else TRANSCRIPT_TAIL_BYTES, text=True)
+        with path.open("rb") as fh:  # row by row: a full read of a long log must not hold every row
+            for row in agentio.iter_tail_rows(fh, None if full else TRANSCRIPT_TAIL_BYTES, text=True):
+                if isinstance(row, dict) and row.get("type") == "response_item":
+                    yield from _codex_row_as_claude(row)  # Codex transcript row -> Claude-shaped row(s)
+                else:
+                    yield row
     except OSError:
         return
-
-    for row in rows:
-        if isinstance(row, dict) and row.get("type") == "response_item":
-            yield from _codex_row_as_claude(row)  # Codex transcript row -> Claude-shaped row(s)
-        else:
-            yield row
 
 
 def _codex_row_as_claude(row: dict):

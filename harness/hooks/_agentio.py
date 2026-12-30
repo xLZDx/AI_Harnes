@@ -18,6 +18,7 @@ import re
 import sys
 import tempfile
 import time
+from collections import deque
 from pathlib import Path
 
 def load_machine_config() -> None:
@@ -369,9 +370,11 @@ def _codex_records(obj: dict):
         args = p.get("arguments", p.get("input", p.get("action", {})))
         if isinstance(args, str):
             try:
-                args = json.loads(args)
-            except ValueError:
-                args = {"input": args}
+                parsed = json.loads(args)
+            except (ValueError, RecursionError):
+                parsed = None
+            # what cannot be read as an object is kept: a function call's arguments as "raw", free tool input as "input"
+            args = parsed if isinstance(parsed, dict) else {"raw" if pt == "function_call" else "input": args}
         yield {"kind": "tool_use", "name": p.get("name") or pt, "input": args if isinstance(args, dict) else {}}
     elif pt in ("function_call_output", "custom_tool_call_output", "local_shell_call_output"):
         yield {"kind": "tool_result", "text": _text_of(p.get("output"))}
@@ -463,29 +466,39 @@ def records(transcript_path) -> list[dict]:
     return out
 
 
-def tail_rows(fh, max_bytes=None, *, text=False, last_lines=None) -> list:
-    """Parsed JSON rows of the last `max_bytes` of an open binary transcript (all of it when None), oldest first.
-    The limit is the caller's own. A line cut by the limit and a line that does not parse are skipped. `text` decodes
-    with errors replaced before splitting; `last_lines` keeps only that many lines before parsing."""
+def iter_tail_rows(fh, max_bytes=None, *, text=False, last_lines=None):
+    """Parsed JSON rows of the last `max_bytes` of an open binary transcript (all of it when None), oldest first, one
+    at a time: the reader holds one line, not the file. The limit is the caller's own. A line cut by the limit and a
+    line that does not parse are skipped. `text` decodes with errors replaced before splitting; `last_lines` keeps only
+    that many lines before parsing."""
     fh.seek(0, 2)
     size = fh.tell()
     cut = max_bytes is not None and size > max_bytes
     fh.seek(size - max_bytes if cut else 0)
-    data = fh.read()
-    lines = data.decode("utf-8", errors="replace").splitlines() if text else data.split(b"\n")
-    if cut:
-        lines = lines[1:]
-    if last_lines is not None:
-        lines = lines[-last_lines:]
-    rows = []
-    for line in lines:
+
+    def lines():
+        left, first = size - fh.tell(), True
+        while left > 0:
+            raw = fh.readline(left)  # never past the size seen at the start: the log may still be growing
+            if not raw:
+                return
+            left -= len(raw)
+            parts = raw.decode("utf-8", errors="replace").splitlines() if text else [raw]
+            yield from parts[1:] if first and cut else parts
+            first = False
+
+    for line in (lines() if last_lines is None else deque(lines(), maxlen=last_lines)):
         line = line.strip()
         if line:
             try:
-                rows.append(json.loads(line))
+                yield json.loads(line)
             except (ValueError, RecursionError):
                 pass
-    return rows
+
+
+def tail_rows(fh, max_bytes=None, *, text=False, last_lines=None) -> list:
+    """iter_tail_rows() as a list, for callers with a limit."""
+    return list(iter_tail_rows(fh, max_bytes, text=text, last_lines=last_lines))
 
 
 # ---- partial readers ----------------------------------------------------------------------------------------------

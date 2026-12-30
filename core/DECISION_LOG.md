@@ -2168,3 +2168,6 @@ The operator asked to finish all of proposals 3-7. Scan limits of the evidence g
 
 ## 2026-12-30 HK-CLOSE-2: measurement records, harder seeded set, external reviewer client
 160 negative verdicts reproduce; the old '133 about code' cannot be reproduced (labels and prompt were never stored), a new rule gives 126 by a different method. The external client sends nothing without --send and was never pointed at a real provider.
+
+## 2026-12-30 HK-CLOSE-3: transcript and tier defects, event log
+Stage 4 is done in a strictness-only form: the log is read only when the transcript shows no change, so a missing or forged log cannot turn a refusal into a pass. Rejected: replacing transcript reading with the log.

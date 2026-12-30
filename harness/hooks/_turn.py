@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -33,6 +34,7 @@ def _rows(path: str) -> list[dict]:
             if key in _ROWS_MEMO:
                 return _ROWS_MEMO[key]
             out = _agentio.tail_rows(fh, TAIL_BYTES)
+            _ROWS_MEMO.clear()  # one snapshot is kept, not one per size the growing log had
     except (OSError, TypeError):
         return out
     _ROWS_MEMO[key] = out
@@ -66,21 +68,30 @@ def _script_of(command) -> str:
         return str(command)
     words = [str(w) for w in command]
     shell = words[0].replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe") if words else ""
-    posix = shell in ("bash", "sh", "zsh")
-    flags = ("-c", "-lc") if posix else {"powershell": ("-command", "-c"), "pwsh": ("-command", "-c"),
-                                          "cmd": ("/c",)}.get(shell, ())
+    if shell in ("bash", "sh", "zsh"):
+        command_flag, i = False, 1
+        while i < len(words) and len(words[i]) > 1 and words[i][0] in "-+":
+            if words[i] == "--":
+                i += 1
+                break
+            command_flag |= bool(re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", words[i]))  # -c, -lc, -ilc, -cl
+            i += 2 if re.fullmatch(r"[-+][A-Za-z]*[oO]", words[i]) else 1  # -o takes the next word
+        if command_flag and i < len(words):
+            return words[i]
+        return " ".join(words)  # a script file: what follows are its own arguments
+    flags = {"powershell": ("-command", "-c"), "pwsh": ("-command", "-c"), "cmd": ("/c",)}.get(shell, ())
     for i, word in enumerate(words[1:-1], start=1):
         if word.lower() in flags:
-            return words[i + 1] if posix else " ".join(words[i + 1:])
-        if posix and not word.startswith("-"):
-            break  # a script file: what follows are its own arguments
+            return " ".join(words[i + 1:])
     return " ".join(words)
 
 
 def read_turn(path: str) -> dict:
     """{'human_text','marker','calls','assistant_texts'} for the turn after the last genuine human message."""
     rows = _rows(path)
-    if any(r.get("type") == "response_item" for r in rows[-8:]):
+    # the last conversation row tells the client: a Codex rollout may end in many event rows
+    last = next((r.get("type") for r in reversed(rows) if r.get("type") in ("response_item", "user", "assistant")), None)
+    if last == "response_item":
         return _read_codex(rows)
     start = 0
     human, marker = "", ""
@@ -142,9 +153,10 @@ def _read_codex(rows: list[dict]) -> dict:
         if p.get("type") in ("function_call", "custom_tool_call", "local_shell_call"):
             for rec in _agentio._codex_records(r):
                 name, args = rec["name"], rec["input"]
-                if p.get("type") == "local_shell_call":  # no tool name, the command is a list: present it as a shell call
+                if p.get("type") == "local_shell_call":  # no tool name: present it as a shell call
                     name = "shell"
-                    args = {**args, "command": _script_of(args.get("command", ""))}
+                if isinstance(args.get("command"), list):  # an argv, of any call kind: judge the script it carries
+                    args = {**args, "command": _script_of(args["command"])}
                 calls.append({"name": name, "input": args, "id": p.get("call_id") or "",
                               "result": "", "is_error": None, "texts_before": len(texts)})
         elif p.get("type") in ("function_call_output", "custom_tool_call_output", "local_shell_call_output") and calls:

@@ -239,6 +239,12 @@ def on_stop(data: dict) -> None:
         if is_mutation(probe):
             changed = True
             break
+    if not changed:  # union: the event log can only add a change the transcript does not show
+        try:
+            import event_log
+            changed = event_log.turn_mutated(data.get("session_id"), turn["marker"])
+        except Exception:
+            pass
     if not changed or plan_presented(turn)[0]:
         return
     key = f"stop|{data.get('session_id')}|{turn['marker']}"

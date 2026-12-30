@@ -1384,4 +1384,7 @@ Facts: GPT-PM review of HK-RUNNER found it (B203). Root cause: the pass check an
 
 ## 2026-12-30 SHORTCOMING: a published figure had no stored inputs
 Facts: the 133-of-160 figure has no per-verdict labels. Root cause: classification was done inline and not saved. Caught by: external review. Rule: a figure in a report is produced by a script from stored rows.
+
+## 2026-12-30 SHORTCOMING: a bad tiers file silently lowered a raised floor
+Facts: B208. Root cause: fallback to built-in defaults without a report. Caught by: external review. Rule: a policy file that fails to load is reported and never weakens the last valid policy.
 </pre></main></body></html>
