@@ -1252,3 +1252,5 @@ HK-CONTEXT.3 | SHORTCOMING | Skills were hidden with a key only Claude Code is k
 HK-CONTEXT.1 | SUCCESS | The tester removed each new behaviour on a throwaway copy and saw its test go red. Rule: a fix is accepted with a test that fails without it.
 
 HK-CONTEXT.4 | SHORTCOMING | 15 projects were reported as locally changed and left on the old ledger, although 14 of them held one identical file. Layer: author. Rule: before calling a difference a local edit, group the differing files by content.
+
+HK-CONTEXT.1 | SUCCESS | Timing a foreign hook with and without user site packages showed six times faster start for one flag. Rule: a hook that runs before every command is timed before it is accepted.
