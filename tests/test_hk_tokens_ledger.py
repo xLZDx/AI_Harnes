@@ -460,5 +460,50 @@ def test_log_with_smaller_values_keeps_the_stored_figures_and_marks_incomplete()
             assert "tokens_unassigned" not in h.load_ledger(r), position
 
 
+def test_reviews_after_interleaved_verifies_do_not_stretch_the_last_window():
+    cfg = f.Cfg()
+    commit = lambda task, when: _event("commit", when, task=task)
+    r = f.mk_ledger("hk_interleave", [
+        f.start("S1-T1", "10:00:00", "s1"), commit("S1-T1", "10:30:00"),
+        f.start("S1-T2", "11:00:00", "s1"), commit("S1-T2", "11:30:00"),
+        _event("verify", "12:00:00", "pass", task="S1-T2"), _event("verify", "12:30:00", "pass"),
+        _event("review", "13:00:00", "accepted"), _event("review", "13:30:00", "accepted", task="S1-T2")])
+    cfg.main("s1", [f.row("t1", "10:15:00", 1), f.row("t2", "11:15:00", 10), f.row("v2", "12:15:00", 100),
+                    f.row("v1", "12:45:00", 1000), f.row("rv", "13:15:00", 10000)])
+    _usage(r, cfg)
+    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(1, 0, 0, 0)}}
+    assert _task_total(r, "S1-T2") == {"main": {"m-main": f.tok(10, 0, 0, 0)}}  # nothing after its verify
+    assert _rest(r) == {"main": {"m-main": f.tok(11100, 0, 0, 0)}}  # 100 + 1000 + 10000
+    assert _complete(r, "S1-T2") is False
+
+
+def test_accepted_review_does_not_extend_a_window_that_a_block_closed():
+    cfg = f.Cfg()
+    r = f.mk_ledger("hk_blocked_then_verified", [
+        f.start("S1-T1", "10:00:00", "s1"), _block("S1-T1", "11:00:00", "s1"),
+        f.start("S1-T1", "11:10:00", "s2"), dict(_event("verify", "11:40:00", "pass"), session="s2"),
+        _event("review", "12:00:00", "accepted")])
+    cfg.main("s1", [f.row("a", "10:30:00", 5), f.row("after-block", "11:30:00", 100)])
+    cfg.main("s2", [f.row("b", "11:20:00", 7)])
+    _usage(r, cfg)
+    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(12, 0, 0, 0)}}  # 5 + 7
+    assert _rest(r) == {"main": {"m-main": f.tok(100, 0, 0, 0)}}
+    assert _complete(r, "S1-T1") is False  # the review of s1 lies outside the window of s1
+
+
+def test_late_code_commit_from_outside_the_window_makes_the_task_incomplete():
+    for code, complete in ((True, False), (False, True)):
+        cfg = f.Cfg()
+        late = {"at": f.at("11:30:00"), "kind": "commit-after-close", "task": "S1-T1", "session": "s2",
+                "sha": "0" * 40, "sprint": "S1", "code": code}
+        r = f.mk_ledger("hk_late", [f.start("S1-T1", "10:00:00", "s1"), _block("S1-T1", "11:00:00", "s1"), late])
+        cfg.main("s1", [f.row("a", "10:30:00", 5)])
+        cfg.main("s2", [f.row("b", "11:20:00", 7)])
+        _usage(r, cfg)
+        assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(5, 0, 0, 0)}}, code
+        assert _rest(r) == {"main": {"m-main": f.tok(7, 0, 0, 0)}}, code
+        assert _complete(r, "S1-T1") is complete, code
+
+
 if __name__ == "__main__":
     sys.exit(h.run_all(globals()))
