@@ -125,5 +125,10 @@ def test_failed_collection_is_shown_and_stored_figures_are_marked_incomplete():
     assert _row(s, "S1-T1")[1:5] == ["5", "6", "7", "8"]  # the stored figures stay visible
 
 
+def test_report_says_a_task_without_a_passing_verify_counts_the_review_round():
+    text = re.sub(r"<[^>]+>", "", _section(_ledger({})))
+    assert "окно которой ещё открыто и у которой в этот момент нет успешной проверки (verify), засчитывает этот круг себе" in text
+
+
 if __name__ == "__main__":
     sys.exit(h.run_all(globals()))

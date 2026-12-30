@@ -362,19 +362,94 @@ def test_failed_collection_is_recorded_exits_1_and_is_cleared_by_a_good_one():
     assert "usage_error" not in h.load_ledger(r)
 
 
+# A second collection that finishes while the first one is still reading the logs: it stores a time that is later than
+# the first one's start and not later than the clock. argv: tools folder, what the other collection stored.
+_CONCURRENT = """
+import datetime as dt, json, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import ledger, usage
+real = usage.read_sessions
+
+def read_while_another_collection_finishes(sids):
+    reads = real(sids)
+    time.sleep(0.2)
+    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")
+    path = Path(".harness/ledger.json")
+    d = json.loads(path.read_text(encoding="utf-8"))
+    if sys.argv[2] == "figures":
+        d["sprints"][0]["tasks"][0]["tokens"]["collected_at"] = now
+    d["usage_error"] = {"at": now, "error": "OSError"}
+    path.write_text(json.dumps(d), encoding="utf-8")
+    Path("other.json").write_text(json.dumps(d), encoding="utf-8")
+    time.sleep(0.2)
+    return reads
+
+usage.read_sessions = read_while_another_collection_finishes
+sys.exit(0 if ledger.collect_usage(report=True) else 1)
+"""
+
+
+def _collect_beside_another(r, cfg, stored):
+    script = h.fresh("hk_concurrent") / "collect.py"
+    script.write_text(_CONCURRENT, encoding="utf-8")
+    res = h.run([h.PY, "-I", str(script), str(h.TOOLS), stored], r, env=cfg.env())
+    assert res.rc == 0, res.all
+    return res, json.loads((r / "other.json").read_text(encoding="utf-8"))
+
+
 def test_read_older_than_the_stored_one_changes_nothing():
+    # Changed for HK-FIX.1: the stored time was the year 2099, which is now invalid on purpose (B197). It is now a past
+    # time that is later than this collection's start, written by a second collection while this one reads the logs.
+    r, cfg = _two_tasks()
+    _usage(r, cfg)
+    cfg.main("s1", [f.row("t1a", "10:00:00", 999)])
+    res, other = _collect_beside_another(r, cfg, "figures")
+    assert "later token usage collection" in res.out, res.all
+    assert h.load_ledger(r) == other
+
+
+def test_failure_recorded_by_a_later_collection_survives_an_older_good_one():
+    r, cfg = _two_tasks()
+    _usage(r, cfg)
+    res, other = _collect_beside_another(r, cfg, "error")
+    assert "token usage of" in res.out, res.all
+    assert h.load_ledger(r)["usage_error"] == other["usage_error"]
+
+
+FUTURE = "2099-01-01T00:00:00+00:00"
+
+
+def test_stored_time_later_than_now_does_not_block_a_new_collection():
+    for where in ("task", "unassigned"):
+        r, cfg = _two_tasks()
+        _usage(r, cfg)
+        d = h.load_ledger(r)
+        holder = d["tokens_unassigned"] if where == "unassigned" else d["sprints"][0]["tasks"][0]["tokens"]
+        holder["collected_at"] = FUTURE
+        d["usage_error"] = {"at": FUTURE, "error": "OSError"}
+        f.save(r, d)
+        with (cfg.project / "s1.jsonl").open("a", encoding="utf-8") as log:
+            log.write(json.dumps(f.row("more", "10:30:00", 7)) + "\n")
+        res = _usage(r, cfg)
+        assert "later token usage collection" not in res.out, (where, res.all)
+        assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(37, 0, 0, 0)}}, where  # 10 + 20 + 7
+        d = h.load_ledger(r)
+        assert "usage_error" not in d, where
+        stamps = [d["tokens_unassigned"]["collected_at"], d["sprints"][0]["tasks"][0]["tokens"]["collected_at"]]
+        assert FUTURE not in stamps, (where, stamps)
+
+
+def test_stored_time_later_than_now_does_not_hide_a_failed_collection():
     r, cfg = _two_tasks()
     _usage(r, cfg)
     d = h.load_ledger(r)
-    newer = "2099-01-01T00:00:00+00:00"
-    d["sprints"][0]["tasks"][0]["tokens"]["collected_at"] = newer
-    d["usage_error"] = {"at": newer, "error": "OSError"}
+    d["sprints"][0]["tasks"][0]["tokens"]["collected_at"] = FUTURE
+    d["tokens_unassigned"] = {"by_file": {"s1:broken": {}}}  # the recompute raises
     f.save(r, d)
-    before = h.load_ledger(r)
-    cfg.main("s1", [f.row("t1a", "10:00:00", 999)])
-    res = _usage(r, cfg)
-    assert "later token usage collection" in res.out, res.all
-    assert h.load_ledger(r) == before
+    res = h.ledger(r, "usage", env=cfg.env())
+    assert res.rc == 1 and "not collected" in res.err, res.all
+    assert h.load_ledger(r).get("usage_error", {}).get("error") == "KeyError"
 
 
 def test_request_repeated_in_a_second_file_does_not_mark_the_first_holder_lost():
@@ -553,6 +628,82 @@ def test_late_code_commit_from_outside_the_window_makes_the_task_incomplete():
         assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(5, 0, 0, 0)}}, code
         assert _rest(r) == {"main": {"m-main": f.tok(7, 0, 0, 0)}}, code
         assert _complete(r, "S1-T1") is complete, code
+
+
+def _anonymous(kind, when, **more):
+    """An event of a client that names no session (Codex, unidentified session)."""
+    return {"at": f.at(when), "kind": kind, "task": "S1-T1", **more}
+
+
+def _completeness(events):
+    cfg = f.Cfg()
+    r = f.mk_ledger("hk_fix", events)
+    cfg.main("s1", [f.row("a", "10:30:00", 5)])
+    cfg.main("s2", [f.user("12:30:00")])  # a session that started the task has a log, here without any usage
+    _usage(r, cfg)
+    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(5, 0, 0, 0)}}, events
+    return _complete(r, "S1-T1")
+
+
+def test_commit_or_verify_without_a_session_makes_the_task_incomplete():
+    start, block = f.start("S1-T1", "10:00:00", "s1"), _block("S1-T1", "11:00:00", "s1")
+    for event in (_anonymous("commit", "10:40:00"), _anonymous("verify", "10:40:00", result="pass"),
+                  _anonymous("verify", "11:30:00", result="fail"),
+                  _anonymous("commit-after-close", "11:30:00", sha="0" * 40, sprint="S1", code=True)):
+        assert _completeness([start, event, block]) is False, event
+
+
+def test_events_without_a_session_that_are_not_task_work_do_not_mark_the_task():
+    start, block = f.start("S1-T1", "10:00:00", "s1"), _block("S1-T1", "11:00:00", "s1")
+    for event in (_anonymous("review", "11:30:00", result="accepted"),
+                  _anonymous("commit-after-close", "11:30:00", sha="0" * 40, sprint="S1", code=False)):
+        assert _completeness([start, block, event]) is True, event
+
+
+def test_commit_recorded_by_a_client_without_a_session_id_end_to_end():
+    cfg = f.Cfg()
+    r = h.mk_repo("hk_anon")
+    h.setup_tasks(r, 1, run=h.ledger_in)
+    env = cfg.env(CLAUDE_CODE_SESSION_ID="s1", CLAUDECODE="1")
+    assert h.ledger(r, "start", "S1-T1", env=env).rc == 0
+    h.commit(r, "a.py", "x=1\n", "x", "Task: S1-T1")
+    anon = cfg.env(CLAUDE_CODE_SESSION_ID="", CLAUDECODE="", CODEX_THREAD_ID="t1")
+    res = h.ledger(r, "commit-hook", env=anon)
+    assert res.rc == 0, res.all
+    assert "session" not in _events(r, "commit")[0]
+    res = h.ledger(r, "block", "S1-T1", "--class", "EXTERNAL", "--cause", "vendor API is down (HTTP 503)", env=env)
+    assert res.rc == 0, res.all
+    cfg.main("s1", [dict(f.row("a", "00:00:00", 5), timestamp=_events(r, "start")[0]["at"])])
+    _usage(r, cfg)
+    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(5, 0, 0, 0)}}
+    assert _complete(r, "S1-T1") is False
+
+
+def test_accepted_review_before_any_session_started_the_task_makes_it_incomplete():
+    start, block = f.start("S1-T1", "10:00:00", "s1"), _block("S1-T1", "11:00:00", "s1")
+    cases = {"from another session": dict(_event("review", "09:00:00", "accepted"), session="s2"),
+             "without a session": _anonymous("review", "09:00:00", result="accepted")}
+    for name, review in cases.items():
+        assert _completeness([review, start, block]) is False, name
+
+
+def test_review_after_a_start_in_another_session_does_not_mark_the_task():
+    start, block = f.start("S1-T1", "10:00:00", "s1"), _block("S1-T1", "11:00:00", "s1")
+    second = [f.start("S1-T1", "12:00:00", "s2"), _block("S1-T1", "13:00:00", "s2")]
+    # s2 records the review before its own start of the task, but after s1 had started it
+    review = dict(_event("review", "11:30:00", "accepted"), session="s2")
+    assert _completeness([start, block, review]) is True
+    assert _completeness([start, block, review, *second]) is True
+
+
+def test_task_without_a_passing_verify_counts_the_review_round():
+    for events, own in (([], 1005), ([_event("verify", "11:00:00", "pass")], 5)):
+        cfg = f.Cfg()
+        r = f.mk_ledger("hk_round_own", [f.start("S1-T1", "10:00:00", "s1"), *events,
+                                         _event("review", "12:00:00", "accepted")])
+        cfg.main("s1", [f.row("a", "10:30:00", 5), f.row("round", "11:30:00", 1000)])
+        _usage(r, cfg)
+        assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(own, 0, 0, 0)}}, events
 
 
 if __name__ == "__main__":

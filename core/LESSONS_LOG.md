@@ -1294,3 +1294,5 @@ HK-FIX.1 | SUCCESS | Independent document steps are done while the implementer w
 HK-FIX.1 | SUCCESS | Deferred findings were closed the same night from their backlog rows. Rule: a backlog row states the done condition.
 
 HK-FIX.2 | SUCCESS | A failure path named by the external reviewer got its own handling. Rule: a suppression fails towards showing.
+
+HK-FIX.1 | SHORTCOMING | A report sentence claimed more than the code does. Layer: author; found by the tester. Rule: a sentence about a rule carries the rule's whole condition.

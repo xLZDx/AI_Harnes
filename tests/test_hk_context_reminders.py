@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import shutil
+import stat
 import sys
 from pathlib import Path
 
@@ -248,6 +249,57 @@ def test_hooks_are_registered_for_claude_and_codex():
                           ("decision_log_precompact.py", "PreCompact")):
         clients = {c for e in reg if e["script"] == script and e["event"] == event for c in ("claude", "codex") if c in e}
         assert clients == {"claude", "codex"}, (script, event, clients)
+
+
+def test_a_read_only_record_is_shown_again():
+    if os.name != "nt":
+        return  # elsewhere a read-only file can still be deleted
+    w = both()
+    first = w.decision(), w.worktree()
+    assert all(first)
+    files = w.shown_files()
+    assert len(files) == 2, files
+    for record in files:
+        record.chmod(stat.S_IREAD)  # Windows: can be neither deleted nor rewritten
+    try:
+        w.compact()
+        assert [record.exists() for record in files] == [True, True]
+        for _ in range(2):  # the record cannot be renewed either: shown every time
+            assert (w.decision(), w.worktree()) == first
+    finally:
+        for record in files:
+            record.chmod(stat.S_IREAD | stat.S_IWRITE)
+    assert (w.decision(), w.worktree()) == first  # writable again: shown once more, then held back
+    assert (w.decision(), w.worktree()) == ("", "")
+
+
+def test_a_record_locked_during_compaction_is_shown_again_after_the_lock_is_gone():
+    if os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                   wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    w = both()
+    first = w.decision("s1"), w.worktree("s1")
+    assert all(first)
+    files = w.shown_files()
+    before = [record.read_bytes() for record in files]
+    assert (w.decision("s2"), w.worktree("s2")) == first
+    handles = [kernel.CreateFileW(str(record), 0x80000000, 1, None, 3, 0, None) for record in files]  # share read only
+    try:
+        assert len(handles) == 2 and wintypes.HANDLE(-1).value not in handles
+        w.compact("s1")
+        assert [record.read_bytes() for record in files] == before  # neither deleted nor emptied
+    finally:
+        for handle in handles:
+            kernel.CloseHandle(handle)
+    assert (w.decision("s2"), w.worktree("s2")) == ("", "")  # another session is not affected
+    assert (w.decision("s1"), w.worktree("s1")) == first
+    assert (w.decision("s1"), w.worktree("s1")) == ("", "")
 
 
 if __name__ == "__main__":
