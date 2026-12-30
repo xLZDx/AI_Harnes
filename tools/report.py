@@ -706,7 +706,8 @@ def sec_tokens(d: dict) -> str:
     out.append(f'<div class="wrap"><table>{head}<tbody>'
                + token_line("<b>Не отнесено ни к одной задаче</b> (все спринты)", rest, token_rows(rest)) + "</tbody></table></div>")
     return ('<section class="panel" id="tokens"><h2>Расход токенов</h2><p class="muted">Считается по журналам сессий '
-            'Claude Code; расход других клиентов сюда не входит.</p>' + "".join(out) + "</section>")
+            'Claude Code; расход других клиентов сюда не входит. Общий круг '
+            'ревью спринта не относится ни к одной задаче и стоит в строке «Не отнесено».</p>' + "".join(out) + "</section>")
 
 
 def running_agents(root: Path) -> list[dict] | None:
