@@ -1471,9 +1471,12 @@ def c_tokens(a, d):
 COLLECTS_USAGE = ("verify", "review", "sprint-close")
 
 
-def collect_usage(report: bool = False) -> None:
+def collect_usage(report: bool = False) -> bool:
     """Recompute token usage from the client logs. The logs are read without the ledger lock (they can be large); only
-    the recompute runs under it. A failure is a note, never a failed command."""
+    the recompute runs under it. A failure never fails the command that triggered it: it is noted, recorded in the
+    ledger as `usage_error` until a later good collection, and answered with False."""
+    started = dt.datetime.now(dt.timezone.utc).astimezone().isoformat(timespec="microseconds")
+    later = lambda value: bool(value) and dt.datetime.fromisoformat(value) > dt.datetime.fromisoformat(started)
     try:
         here = str(Path(__file__).resolve().parent)
         if here not in sys.path:  # `python -I` leaves the script folder out
@@ -1483,18 +1486,37 @@ def collect_usage(report: bool = False) -> None:
         if not sids:
             if report:
                 print("ledger: no ledger event names a session; no token usage to collect")
-            return
+            return True
         reads = usage.read_sessions(sids)
         with locked() as d:
-            count, complete = usage.apply(d, reads, now())
+            result = usage.apply(d, reads, started)
+            if result and not later((d.get("usage_error") or {}).get("at")):
+                d.pop("usage_error", None)
+        if result is None:
+            if report:
+                print("ledger: a later token usage collection is already stored; nothing changed")
+            return True
+        count, complete = result
         if report:
             print(f"ledger: token usage of {count} task(s) from {len(sids)} session(s), complete={str(complete).lower()}")
+        elif not complete:
+            print("ledger: note: token usage is incomplete for some figures", file=sys.stderr)
+        return True
     except (Exception, SystemExit) as e:
         print(f"ledger: note: token usage not collected ({type(e).__name__}: {e})", file=sys.stderr)
+        try:
+            with locked() as d:
+                values = [t.get("tokens") for s in d.get("sprints", []) for t in s.get("tasks", [])]
+                values.append(d.get("tokens_unassigned"))
+                if not any(later((v or {}).get("collected_at")) for v in values):
+                    d["usage_error"] = {"at": started, "error": type(e).__name__}  # no message: it may hold local paths
+        except (Exception, SystemExit) as again:
+            print(f"ledger: note: the failed collection was not recorded ({type(again).__name__})", file=sys.stderr)
+        return False
 
 
 def c_usage(a, d):
-    collect_usage(report=True)
+    return 0 if collect_usage(report=True) else 1
 
 
 REQ_ID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")

@@ -3,6 +3,8 @@
 Only these fields of a log line are used: type, timestamp, requestId and message.{id, model, usage}. Message content is
 never read out. One API response is written as several log lines, so usage is counted once per (message.id, requestId).
 ledger.py calls session_ids(), read_sessions() (slow, no lock) and apply() (fast, under the ledger lock).
+A task window runs from its `start` to a block, passing verify, accepted review, sprint close or the next `start` of that
+session. Rework after a passing verify without a new `start` is therefore unassigned.
 """
 from __future__ import annotations
 
@@ -72,21 +74,33 @@ def _read_file(path: Path, records: dict) -> tuple[float | None, bool]:
 
 def read_session(sid: str) -> dict:
     """{"found", "complete", "records": {key: {role, at, model, usage}}} for one session and its subagents. `at` is the
-    time that places the record in a task window: its own time, or for a subagent the time the subagent started."""
+    time that places the record in a task window: its own time, or for a subagent the time the subagent started.
+    A found session also has "held": {file: request hashes}, every request of each file before deduplication."""
     out = {"found": False, "complete": False, "records": {}}
     mains = sorted(projects_dir().glob(f"*/{sid}.jsonl")) if SESSION_ID.fullmatch(sid) else []
     if not mains:
         return out
     complete = True
     records: dict = {}
+    held: dict[str, set] = {}
     owners: dict[Path, tuple[str, float | None]] = {}  # transcript -> (role, subagent start)
-    for main in mains:
-        _, ok = _read_file(main, records)
+
+    def take(path: Path) -> float | None:
+        nonlocal complete
+        own: dict = {}
+        first, ok = _read_file(path, own)
         complete &= ok
+        held[_file_id(sid, path)] = {_digest(key, 16) for key in own}
+        for key, r in own.items():
+            records.setdefault(key, r)  # the file read first owns a repeated request
+        return first
+
+    for main in mains:  # all main logs before any subagent log
+        take(main)
         owners[main] = ("main", None)
+    for main in mains:
         for path in sorted((main.parent / sid / "subagents").rglob("agent-*.jsonl")):
-            start, ok = _read_file(path, records)
-            complete &= ok
+            start = take(path)
             try:
                 role = json.loads(path.with_suffix(".meta.json").read_text(encoding="utf-8")).get("agentType")
             except (OSError, ValueError, AttributeError):
@@ -97,7 +111,7 @@ def read_session(sid: str) -> dict:
         role, start = owners[r["path"]]
         out["records"][key] = {"role": role, "at": r["ts"] if role == "main" else start,
                                "model": r["model"], "usage": r["usage"], "file": _file_id(sid, r["path"])}
-    out["found"], out["complete"] = True, bool(complete)
+    out["found"], out["complete"], out["held"] = True, bool(complete), held
     return out
 
 
@@ -112,29 +126,48 @@ def read_sessions(sids: list[str]) -> dict:
 
 
 def _windows(data: dict) -> tuple[dict, set]:
-    """({session: [[task, start, end or None]]}, tasks started by a client that recorded no session)."""
+    """({session: [[task, start, end or None]]}, tasks whose figures cannot be certain): started without a session, worked
+    on by a session that has no window for them, sharing a session with an unfinished task, or with a window still open."""
     windows: dict[str, list] = {}
-    unknown: set[str] = set()
+    doubtful: set[str] = set()
+    unfinished: dict[str, set] = {}  # session -> started tasks not yet ended
+    worked: set = set()  # (session, task) of commit, verify and review events
+    sprints = {s.get("id"): {t.get("id") for t in s.get("tasks", [])} for s in data.get("sprints", [])}
     for e in data.get("events", []):
-        kind, task, at = e.get("kind"), e.get("task"), _epoch(e.get("at"))
-        if not task or at is None:
+        kind, task, at, sid = e.get("kind"), e.get("task"), _epoch(e.get("at")), e.get("session")
+        if task and sid and kind in ("commit", "verify", "review"):
+            worked.add((sid, task))
+        if at is None:
             continue
-        if kind == "start":
-            sid = e.get("session")
+        if kind == "start" and task:
             if not sid:
-                unknown.add(task)
+                doubtful.add(task)
                 continue
+            others = unfinished.setdefault(sid, set())
+            if others - {task}:
+                doubtful |= others | {task}
+            others.add(task)
             mine = windows.setdefault(sid, [])
             if mine and mine[-1][2] is None:
                 mine[-1][2] = at
             mine.append([task, at, None])
-        elif (kind == "block" or (kind == "verify" and e.get("result") == "pass")
-              or (kind == "review" and e.get("result") == "accepted")):
-            for mine in windows.values():
-                for w in mine:
-                    if w[0] == task and w[2] is None:
-                        w[2] = at
-    return windows, unknown
+            continue
+        if kind == "sprint-close":
+            ended = sprints.get(e.get("sprint"), set())
+        elif task and (kind == "block" or (kind == "verify" and e.get("result") == "pass")
+                       or (kind == "review" and e.get("result") == "accepted")):
+            ended = {task}
+        else:
+            continue
+        for mine in windows.values():
+            for w in mine:
+                if w[0] in ended and w[2] is None:
+                    w[2] = at
+        for others in unfinished.values():
+            others -= ended
+    doubtful |= {task for sid, task in worked if all(w[0] != task for w in windows.get(sid, []))}
+    doubtful |= {w[0] for mine in windows.values() for w in mine if w[2] is None}
+    return windows, doubtful
 
 
 def _add(by_role: dict, role: str, model: str, counts: dict) -> None:
@@ -159,20 +192,26 @@ def _merged(old, by_file: dict, lost: set, complete: bool, collected_at: str) ->
             "complete": complete and not lost.intersection(by_file), "collected_at": collected_at}
 
 
-def apply(data: dict, reads: dict, collected_at: str) -> tuple[int, bool]:
+def apply(data: dict, reads: dict, collected_at: str) -> tuple[int, bool] | None:
     """Recompute tokens of every task and the unassigned rest (data["tokens_unassigned"]) and overwrite the stored
     values. Figures are stored per source file with the hashes of the requests they cover. A file that no longer holds
     all of them (deleted, truncated, unreadable) keeps what was stored, is marked incomplete, and those requests are not
-    counted again from another log. Returns (tasks with data, nothing was missing)."""
-    windows, unknown = _windows(data)
+    counted again from another log. `collected_at` is when the reading started. Returns (tasks with data, everything
+    stored is complete), or None and changes nothing when figures of a later reading are already stored."""
+    windows, doubtful = _windows(data)
     tasks = [t for sprint in data.get("sprints", []) for t in sprint.get("tasks", [])]
+    known = {t.get("id") for t in tasks}
+    started = _epoch(collected_at)
+    values = [t.get("tokens") for t in tasks] + [data.get("tokens_unassigned")]
+    if any((_epoch((v or {}).get("collected_at")) or started) > started for v in values):
+        return None
     stored: dict = {}  # task id or None (unassigned) -> {file: entry}
     for tid, value in [(t.get("id"), t.get("tokens")) for t in tasks] + [(None, data.get("tokens_unassigned"))]:
         stored[tid] = (value or {}).get("by_file") or {}
     present: dict[str, set] = {}  # file -> requests it holds now
     for read in reads.values():
-        for key, r in read["records"].items():
-            present.setdefault(r["file"], set()).add(_digest(key, 16))
+        for f, keys in read.get("held", {}).items():
+            present.setdefault(f, set()).update(keys)
     lost = {f for files in stored.values() for f, p in files.items() if set(p["keys"]) - present.get(f, set())}
     parts: dict = {}  # task id or None -> {file: {"by_role", "keys"}}
     seen: set = set()  # a resumed session repeats earlier messages: count them once
@@ -194,20 +233,23 @@ def apply(data: dict, reads: dict, collected_at: str) -> tuple[int, bool]:
             task = None
             if r["at"] is not None:
                 task = next((w[0] for w in windows.get(sid, []) if w[1] <= r["at"] and (w[2] is None or r["at"] < w[2])), None)
+            if task not in known:
+                task = None
             entry = parts.setdefault(task, {}).setdefault(r["file"], {"by_role": {}, "keys": set()})
             entry["keys"].add(digest)
             _add(entry["by_role"], r["role"], r["model"], r["usage"])
-    count = 0
+    count, certain = 0, True
     for t in tasks:
         tid = t.get("id")
-        complete = tid not in unknown and all(
+        complete = tid not in doubtful and all(
             reads.get(sid, {}).get("complete") for sid, mine in windows.items() if any(w[0] == tid for w in mine))
         new = _merged(t.get("tokens"), parts.get(tid, {}), lost, complete, collected_at)
         if new:
             t["tokens"] = new
             count += 1
+            certain &= new["complete"]
     everything = all(r["complete"] for r in reads.values())
     rest = _merged(data.get("tokens_unassigned"), parts.get(None, {}), lost, everything, collected_at)
     if rest:
         data["tokens_unassigned"] = rest
-    return count, everything and not lost
+    return count, certain and everything and not lost

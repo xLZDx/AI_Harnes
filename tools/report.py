@@ -679,10 +679,20 @@ def sec_tokens(d: dict) -> str:
     head = ("<thead><tr><th>Задача</th><th>Ввод</th><th>Вывод</th><th>Запись в кэш</th><th>Чтение из кэша</th>"
             "<th>Примечание</th></tr></thead>")
     out = []
+    failed = d.get("usage_error")  # the last collection failed: no stored figure is final
+    shown = lambda v: {**v, "complete": False} if failed and v else v or {}
+    stamp = lambda v: str(v)[:19].replace("T", " ") + " " + str(v)[-6:]
+    values = [t.get("tokens") for s in d.get("sprints", []) for t in s.get("tasks", [])] + [d.get("tokens_unassigned")]
+    times = [v["collected_at"] for v in values if v and v.get("collected_at")]
+    if times:
+        out.append(f'<p class="muted">Данные собраны: {E(stamp(max(times)))}</p>')
+    if failed:
+        out.append(f'<p><b>Последний сбор не удался</b> ({E(stamp(failed.get("at")))}, {E(failed.get("error", NR))}): '
+                   'цифры ниже могут быть устаревшими.</p>')
     for s in d.get("sprints", []):
         lines, total, partial = [], {}, False
         for t in s.get("tasks", []):
-            tokens = t.get("tokens") or {}
+            tokens = shown(t.get("tokens"))
             rows = token_rows(tokens)
             partial |= not rows or not tokens.get("complete")
             for key, v in rows.items():
@@ -692,7 +702,7 @@ def sec_tokens(d: dict) -> str:
         out.append(f'<details{" open" if s.get("state") != "closed" and total else ""}><summary>Спринт {E(s.get("id", NR))}: '
                    f'{"есть данные" if total else TOKEN_NR}</summary><div class="wrap"><table>{head}<tbody>{"".join(lines)}'
                    "</tbody></table></div></details>")
-    rest = d.get("tokens_unassigned") or {}
+    rest = shown(d.get("tokens_unassigned"))
     out.append(f'<div class="wrap"><table>{head}<tbody>'
                + token_line("<b>Не отнесено ни к одной задаче</b> (все спринты)", rest, token_rows(rest)) + "</tbody></table></div>")
     return ('<section class="panel" id="tokens"><h2>Расход токенов</h2><p class="muted">Считается по журналам сессий '

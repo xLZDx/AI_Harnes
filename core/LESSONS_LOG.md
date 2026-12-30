@@ -1270,3 +1270,5 @@ HK-TOKENS.2 | FAILURE | The keep-what-was-stored rule worked per session, not pe
 HK-TOKENS.2 | SUCCESS | Probing beyond the criteria with deleted and resumed logs found two silent miscounts before delivery. Rule: a recompute is tested with its inputs removed and duplicated.
 
 HK-TOKENS.2 | FAILURE | The completeness flag described the logs, not the attribution, so partial and misassigned figures were stored as complete. Layer: author; found by internal review. Rule: a figure is marked complete only when both its source and its assignment are certain.
+
+HK-TOKENS.2 | SHORTCOMING | In the previous sprints of this day the main session never ran ledger.py start, so their tasks would have had no figures. Layer: author. Rule: /next records the start before the first change of a task.
