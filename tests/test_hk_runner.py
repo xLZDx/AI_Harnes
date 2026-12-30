@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -107,7 +108,7 @@ def test_record_holds_head_tree_role_command_exit_duration_hashes_and_names():
     assert rec["role"] == TESTER and rec["at"]
     f = rec["files"][0]
     assert f["path"] == "tests/test_x.py" and f["exit"] == 0 and f["ok"] is True
-    assert f["command"][1] == "-I" and f["command"][-1] == "tests/test_x.py"
+    assert f["command"][1:] == ["-E", "-s", "-B", "-X", "utf8", "tests/test_x.py"]
     assert f["sha256"] == hashlib.sha256(body.encode()).hexdigest()
     assert re.fullmatch(r"[0-9a-f]{64}", f["output_sha256"]) and f["seconds"] >= 0
     assert f["failed"] == [] and f["skipped"] == ["t_s", "t_t"]
@@ -342,6 +343,57 @@ def test_deleted_failing_test_file_does_not_block_forever():
     assert res.rc == 0, res.all
 
 
+def test_killed_run_leaves_a_blocking_record():
+    marker = h.fresh("kill_marker") / "started.txt"
+    body = ("import os, time\nm = os.environ.get('HANG_MARKER')\n"
+            "if m:\n    open(m, 'w').write('x')\n    time.sleep(120)\n"
+            "print('PASS a')\n")
+    r = _repo("v_kill", {"tests/test_x.py": body}, {})
+    _agent(r)
+    assert _rt(r, "tests/test_x.py").rc == 0
+    proc = subprocess.Popen([h.PY, "-I", str(h.TOOLS / "ledger.py"), "run-tests", "S1-T1", "--by", TESTER, "--",
+                             "tests/test_x.py"], cwd=str(r), env=h.base_env({**_env(r), "HANG_MARKER": str(marker)}),
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 60
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert marker.exists(), "the file never started"
+    finally:
+        proc.kill()
+        proc.wait()
+    assert len(_records(r)) == 2 and _records(r)[-1]["files"][0]["ok"] is False, _records(r)
+    _blocked(_verify(r), r, "latest recorded test run fails for tests/test_x.py")
+
+
+def test_skip_worktree_edit_is_refused():
+    r = _repo("run_skipwt", {"tests/test_x.py": FAIL_FILE})
+    assert h.git(r, "update-index", "--skip-worktree", "tests/test_x.py").rc == 0
+    (r / "tests" / "test_x.py").write_text(OK_FILE, encoding="utf-8", newline="\n")
+    _refused(_rt(r, "tests/test_x.py"), r, "differs from the committed file")
+
+
+def test_whole_failed_case_names_are_matched():
+    body = ("import sys\nprint('FAIL login rejects empty password: boom')\nprint('FAIL: login keeps session  (0.1 s)')\n"
+            "print('FAILED: 2 failing')\nsys.exit(1)\n")
+    both = ["login rejects empty password", "login keeps session"]
+    r = _repo("name_ok", {"tests/test_x.py": body}, {"expected_failures": {"tests/test_x.py": both}})
+    res = _rt(r, "tests/test_x.py")
+    assert res.rc == 0, res.all
+    assert _records(r)[0]["files"][0]["failed"] == sorted(both)
+    row = _one("name_word", body, "unexpected failures", {"expected_failures": {"tests/test_x.py": ["login"]}})
+    assert row["failed"] == sorted(both)
+
+
+def test_deleted_failing_file_still_needs_a_passing_record():
+    r = _repo("v_gone_only", {"tests/test_old.py": FAIL_FILE}, {})
+    _agent(r)
+    assert _rt(r, "tests/test_old.py").rc == 1
+    assert h.git(r, "rm", "-q", "tests/test_old.py").rc == 0
+    assert h.git(r, "commit", "-q", "-m", "remove the obsolete test").rc == 0
+    _blocked(_verify(r), r, "ledger:")  # which refusal is printed is not part of the contract
+
+
 # ---- rules gate -------------------------------------------------------------------------------------------------
 
 def _gate(command, agent):
@@ -369,6 +421,12 @@ GATE_FORMS = [
 def test_gate_denies_run_tests_outside_test_agents():
     let_through = [(c, a) for c in GATE_FORMS for a in ("", "implementation-engineer") if not _gate(c, a)]
     assert not let_through, let_through
+
+
+def test_gate_treats_versioned_python_like_python():
+    command = "python3.14 tools/ledger.py run-tests S1-T1 --by tdd-guide -- tests/test_x.py"
+    assert _gate(command, "") and _gate(command, "implementation-engineer")
+    assert not _gate(command, TESTER)
 
 
 def test_gate_allows_test_agents_and_other_ledger_commands():

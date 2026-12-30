@@ -2100,3 +2100,7 @@ Decision: ledger.py run-tests and the verify requirement are in tools/ledger.py,
 ## 2026-12-30 HK-RUNNER: tester and reviewer findings fixed
 
 Decision: all findings of the test round and of code-reviewer, silent-failure-hunter, python-reviewer and reliability-reviewer are fixed in one batch; -I is replaced by -E -s (the design change is recorded there).
+
+## 2026-12-30 HK-RUNNER: message and design text for removed test files
+
+Decision: verify asks for a passing run of the test files that exist when the failing one was removed; the design sentence now says removal counts only through documentation- or tests-only commits.

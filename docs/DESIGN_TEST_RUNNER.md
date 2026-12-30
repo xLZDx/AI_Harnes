@@ -63,7 +63,7 @@ ledger entry, with the limits named in DESIGN_EVIDENCE_PROTECTION.md. Sprint reg
 - A failing "started" record is written before the first file and replaced by the results, so an interrupted run blocks.
 - Python files run as `[python, -E, -s, -B, -X, utf8, file]`: `-I` would drop the test file's folder from the path.
 - A file whose content differs from the committed blob is refused, also when git was told to ignore the change.
-- A failing file that no longer exists at the tested head does not block; a qualified passing record is still needed.
+- A failing file that documentation- or tests-only commits removed does not block; a qualified passing record is still needed.
 - A failed case is matched by its whole name, up to two spaces or `: `.
 - The process tree of every file is ended after it, `--timeout` is at most 3600 s, and sprint-regression applies the
   same latest-result check as verify.

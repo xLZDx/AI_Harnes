@@ -1331,3 +1331,6 @@ Facts: a deleted failing test file keeps blocking; a later failing run does not 
 
 ## 2026-12-30 HK-RUNNER: FAILURE an interrupted run left no record
 Facts: a killed runner lost its failures and verify accepted an older pass; a versioned interpreter name passed the gate. Root cause: the record was written only after all files, and interpreter names were an exact list. Layer: reviewers and tester. Rule: an evidence record is written as failed before the work starts and replaced afterwards.
+
+## 2026-12-30 HK-RUNNER: SHORTCOMING a message told to rerun a deleted file
+Facts: the advice could not be followed. Root cause: one message for two situations. Layer: tester. Rule: every refusal names a step that can be taken.

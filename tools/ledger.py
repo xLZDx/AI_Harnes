@@ -1665,6 +1665,9 @@ def _removed_by_tests_only(path: str, ran_at: str, tip: str) -> bool:
 def _refuse_failing(latest: dict, tip: str | None, task_id: str) -> None:
     failing = sorted(p for p, (ok, ran_at) in latest.items()
                      if not ok and not (tip and _removed_by_tests_only(p, ran_at, tip)))
+    if failing and all(_removed_by_tests_only(p, latest[p][1], head()) for p in failing):  # nothing left to rerun
+        sys.exit(f"ledger: {', '.join(failing)} failed and was removed since; verify needs a passing `ledger.py run-tests "
+                 f"{task_id}` of the task's test files that exist now")
     if failing:
         sys.exit(f"ledger: the latest recorded test run fails for {', '.join(failing)}; fix it and run "
                  f"`ledger.py run-tests {task_id}` on those files again")
@@ -1685,9 +1688,9 @@ def require_test_run(s: dict, t: dict, roles: list[str]) -> None:
                  if good and r in own and r["role"] in wanted
                  and any(e["start"] <= r["start"] and r["stop"] <= e["stop"]
                          for e in _accepted_runs(entries, r["role"], here))]
-    _refuse_failing(latest, qualified[-1]["head"] if qualified else None, t["id"])
+    _refuse_failing(latest, qualified[-1]["head"] if qualified else head(), t["id"])
     if not qualified:
-        sys.exit(f"ledger: verify pass needs a passing `ledger.py run-tests {t['id']}` record for {last[:12]}, made by a "
+        sys.exit(f"ledger: verify pass needs a passing `ledger.py run-tests {t['id']}` record for {last[:12]} on the task's test files that exist now, made by a "
                  "role named in --by while that agent's run was open")
 
 
