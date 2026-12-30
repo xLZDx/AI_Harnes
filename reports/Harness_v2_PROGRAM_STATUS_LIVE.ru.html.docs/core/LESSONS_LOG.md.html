@@ -1420,4 +1420,7 @@ Facts: rows kept for the plan gate also reached the secret guard, which reads th
 
 ## 2026-12-30 - a strict reader silently removed a second safeguard&#x27;s input (SHORTCOMING)
 Facts: with no rows the stop check lost the turn start and ignored the event log. Root cause: the log reader depended on transcript data. Caught by: independent test. Rule: a fallback source must not need the input whose loss it covers.
+
+## 2026-12-30 - four review rounds for one sprint (SHORTCOMING)
+Facts: each round of fixes produced a new finding in the fixes themselves (a half-read transcript alone took three rounds), and each round needed two full test runs. Root cause: fixes to a shared reader were made without listing every consumer and its decision first. Caught by: reviewers. Rule: before changing a shared reader, write down what each caller decides on the new behaviour and test those decisions.
 </pre></main></body></html>

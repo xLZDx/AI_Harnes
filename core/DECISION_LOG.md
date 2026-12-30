@@ -2204,3 +2204,6 @@ The third review round found that keeping the older rows could let secret_guard 
 
 ## 2026-12-30 HK-CLOSE: the stop check uses the event log when the turn start is unknown
 A cut transcript read gives no turn marker; the log is then read for the last hour, which can only add one reminder. Changed existing tests of this sprint: two cases in test_hk_close_events.py that expected rows to survive a short read now expect none, because the secret guard must not take an older message for the current one.
+
+## 2026-12-30 HK-CLOSE delivered and installed
+PR 49 merged at approved head 1651d219 (GPT-PM request 1e1fb9ed), merge commit dad100f7. Installed into Claude Code, Codex, Cline and Antigravity (all audit as current; snapshots D:/Backup/harness-snap-20261230-close-*) and into the harness tools of the stale projects except ERP_MCP (B218). Not done, the operator's actions: approving the new Codex hooks, running the account script, a paid external review. Proposals 3-7 are otherwise delivered; B182 stays open.
