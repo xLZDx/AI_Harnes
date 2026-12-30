@@ -1303,4 +1303,7 @@ HK-FIX.1 | SUCCESS | A small sprint of backlog rows passed all reviews and the e
 
 ## 2026-12-30 HK-EVIDENCE: SUCCESS design review before code
 Facts: the architect found before any code that reusing rules_gate.analyze() would drop redirect targets and that project-level hook settings were unprotected. Why it worked: the design was reviewed against the real parser code. Layer: reviewer. Rule: have a design that reuses a command parser checked against what that parser throws away.
+
+## 2026-12-30 HK-E1, HK-E2: SHORTCOMING shell guard is a speed bump
+Facts: several shell forms still write protected files. Root cause: a command parser cannot see every writer. Layer: author (stated in the design). Rule: never report a shell-parsing guard as a security boundary; list what it does not stop.
 </pre></main></body></html>

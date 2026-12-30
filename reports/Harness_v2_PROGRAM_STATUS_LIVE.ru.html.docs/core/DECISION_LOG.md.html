@@ -2062,4 +2062,8 @@ HK-FIX delivered and installed (2026-12-30). PR 44 merged at 3392354, approved h
 ## 2026-12-30 HK-EVIDENCE: design of the evidence guard
 
 Decision: the operator ordered harness review proposals 3 to 7 (&quot;do all of 3-7&quot;). Sprint HK-EVIDENCE takes proposal 3, option 1: a PreToolUse guard against edits and shell writes of the evidence files, plus adversarial tests. All architect findings are adopted (project-level client settings, redirect targets, movable locations, core.hooksPath, temporary repositories). Rejected for now: option 2 (signatures without a separate account give no boundary) and option 3 (creating a Windows account is the operator&#x27;s action). Known consequence: the update-config skill can no longer edit settings while the guard is on.
+
+## 2026-12-30 HK-E1, HK-E2: evidence guard implemented
+
+Decision: harness/hooks/evidence_guard.py denies file-tool edits and shell writes of the evidence files named in docs/DESIGN_EVIDENCE_PROTECTION.md, registered with go_gate&#x27;s matchers, with one line in CORE.md. go_gate._is_throwaway_path was not reused for the temporary-folder exemption: it never exempts anything inside a git repository and trusts extra temporary roots, so test fixtures would have been blocked. Accepted gaps reported by the implementer (xargs, PowerShell pipeline into Remove-Item, .NET IO calls, git apply and patch, archive extraction, a whole path held in a variable) go to the adversarial tests and the design gap list.
 </pre></main></body></html>

@@ -111,6 +111,14 @@
   },
   {
    "event": "PreToolUse",
+   "script": "evidence_guard.py",
+   "timeout": 30,
+   "status": "evidence guard",
+   "claude": "Edit|Write|NotebookEdit|MultiEdit|Bash|PowerShell",
+   "codex": "Bash|apply_patch"
+  },
+  {
+   "event": "PreToolUse",
    "script": "plan_first_gate.py",
    "timeout": 30,
    "status": "plan first gate",

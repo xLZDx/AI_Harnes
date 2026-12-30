@@ -188,6 +188,7 @@ Before writing a coder's final report, read its required format in `references/c
   stay untouched. A `refused` or `partial` result is reported, never worked around. The main project branch
   (`main`, `master`) is never deleted, locally or on the remote, with any flag; the hook refuses it.
 - Secrets stay in environment variables, never in config files or git.
+- Evidence files (ledger, run history, PM Bridge log, hook settings, git hooks) change only through their own writers.
 - Do not bypass hooks or permission denies; fix a broken hook instead.
 
 ## Continuation
