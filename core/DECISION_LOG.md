@@ -2050,3 +2050,5 @@ HK-TOKENS delivered and installed (2026-12-30). PR 43 merged at cdb92e3, approve
 Documents while HK-FIX is coded (2026-12-30): a draft design for protecting the evidence files (docs/DESIGN_EVIDENCE_PROTECTION.md, proposal 3; recommended first step is deny rules plus adversarial tests, a separate Windows account would be the operator's action); B186 compared.
 
 HK-FIX.1 (2026-12-30): B195-B197 fixed: events without a session mark the task incomplete, an early accepted review is judged across sessions, a future collection time is invalid, the report sentence names the exception.
+
+HK-FIX.2 (2026-12-30): a reminder record that cannot be reset is shown again (B189).
