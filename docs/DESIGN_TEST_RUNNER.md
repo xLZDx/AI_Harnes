@@ -79,3 +79,11 @@ ledger entry, with the limits named in DESIGN_EVIDENCE_PROTECTION.md. Sprint reg
 - Sprint regression in an opted-in repository needs a passing record inside one of its accepted runs.
 - On Windows a file is recorded as failed when its job object cannot be set up. A short window between process start
   and assignment remains: a child started in it can escape the clean-up.
+
+## Changes after the external review of `dd3b868` (changes requested; they replace the text above where they differ)
+
+- There are no configurable commands. A `runners` key in `harness-runner.json` is refused. `.py` runs with the current
+  Python, `.dart` with `flutter test <file>`; every other extension is refused.
+- A test file is `test_*.py`, `*_test.py` or `*_test.dart` by its name; being under `tests/` is not enough.
+- An unreadable sprint baseline refuses the run, the verify and the regression.
+- The record used by verify lies inside a run that the verify itself accepts.

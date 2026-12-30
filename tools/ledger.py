@@ -1388,6 +1388,7 @@ def _verify_end(t: dict) -> float:
 RUNNER_FILE = "harness-runner.json"
 PY_FLAGS = ("-E", "-s", "-B", "-X", "utf8")  # no PYTHON* or user site, no __pycache__ in the tree, any character printable
 MAX_TIMEOUT = 3600.0  # seconds per file
+DART_COMMAND = ("flutter", "test")
 FAIL_LINE = re.compile(r"^FAIL(?::\s*|\s+)(\S.*)")
 SKIP_LINE = re.compile(r"^SKIP(?:PED)?(?::\s*|\s+)(\S.*)")
 
@@ -1402,20 +1403,19 @@ def _has_runner_file(rev: str) -> bool:
 
 
 def _runner_config(rev: str) -> dict:
-    """harness-runner.json as committed at rev (never the working tree): {"expected_failures", "runners"}."""
+    """harness-runner.json as committed at rev (never the working tree): {"expected_failures"}."""
     if not _has_runner_file(rev):
-        return {"expected_failures": {}, "runners": {}}
+        return {"expected_failures": {}}
     try:
         raw = json.loads(git("cat-file", "blob", f"{rev}:{RUNNER_FILE}").lstrip("\ufeff"))
-        cfg = {k: raw.get(k, {}) for k in ("expected_failures", "runners")}
-        for table in cfg.values():
-            if not all(isinstance(v, list) and all(isinstance(x, str) and x for x in v) for v in table.values()):
-                raise ValueError("every entry must be a list of strings")
-        if not all(cfg["runners"].values()):
-            raise ValueError("a runner needs a command")
-    except (ValueError, AttributeError) as e:
+        if "runners" in raw:
+            raise ValueError('"runners" is not supported: the test commands are built in')
+        table = raw.get("expected_failures", {})
+        if not all(isinstance(v, list) and all(isinstance(x, str) and x for x in v) for v in table.values()):
+            raise ValueError("every entry must be a list of strings")
+    except (ValueError, TypeError, AttributeError) as e:
         sys.exit(f"ledger: {RUNNER_FILE} at {rev[:12]} is malformed: {e}")
-    return cfg
+    return {"expected_failures": table}
 
 
 def _tree_dirt(top: str) -> str:
@@ -1472,10 +1472,7 @@ def _run_file(argv: list[str], top: str, env: dict, limit: float) -> tuple[int |
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         timed_out = False
         try:
-            exe = argv[0]
-            if ("/" in exe or "\\" in exe) and not os.path.isabs(exe):
-                exe = os.path.join(top, exe)  # a runner kept in the repository
-            proc = subprocess.Popen([shutil.which(exe) or exe, *argv[1:]], cwd=top, env=env,
+            proc = subprocess.Popen([shutil.which(argv[0]) or argv[0], *argv[1:]], cwd=top, env=env,
                                     stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                     start_new_session=os.name != "nt")
         except (OSError, ValueError) as e:
@@ -1547,20 +1544,24 @@ def _hidden_files(top: str) -> list[str]:
     return [x[2:] for x in git("ls-files", "-v", "-z", cwd=top).split("\0") if x and (x[0].islower() or x[0] == "S")]
 
 
+def _baseline_has_file(s: dict) -> bool:
+    """False for a sprint without a recorded baseline. A baseline that cannot be inspected refuses the command."""
+    if not s.get("base"):
+        return False
+    try:
+        return _has_runner_file(s["base"])
+    except GitError as e:
+        sys.exit(f"ledger: cannot read the baseline of sprint {s['id']} ({e}); fetch it before run-tests or verify")
+
+
 def _config_rev(s: dict, tested: str) -> str:
     """The commit harness-runner.json is read from: the sprint baseline (reviewed, merged) when it has the file."""
-    try:
-        if s.get("base") and _has_runner_file(s["base"]):
-            return s["base"]
-    except GitError:
-        pass  # an unreadable baseline counts as "no file there"
-    return tested
+    return s["base"] if _baseline_has_file(s) else tested
 
 
 def _is_test_file(rel: str) -> bool:
-    *folders, name = rel.lower().split("/")
-    stem = name.rsplit(".", 1)[0]
-    return stem.startswith("test_") or stem.endswith("_test") or bool({"tests", "test"} & set(folders))
+    name = rel.rsplit("/", 1)[-1].lower()
+    return name.endswith(("_test.py", "_test.dart")) or (name.startswith("test_") and name.endswith(".py"))
 
 
 def c_run_tests(a, d):
@@ -1586,15 +1587,12 @@ def c_run_tests(a, d):
         rel = full.relative_to(root).as_posix()
         if rel.startswith("-") or git("--literal-pathspecs", "ls-files", "-z", "--", rel, cwd=top) != rel + "\0":
             sys.exit(f"ledger: {name} is not a tracked file")
-        if not _is_test_file(rel):
-            sys.exit(f"ledger: {name} is not a test file (test_* or *_test, or under tests/ or test/)")
         ext = full.suffix.lower()
-        if ext == ".py":
-            plan[rel] = [sys.executable, *PY_FLAGS, rel]
-        elif ext in cfg["runners"]:
-            plan[rel] = [*cfg["runners"][ext], rel]
-        else:
-            sys.exit(f"ledger: no runner for {name}; only .py runs without a committed `runners` entry in {RUNNER_FILE}")
+        if ext not in (".py", ".dart"):
+            sys.exit(f"ledger: no runner for {name}; only .py and .dart test files can be run")
+        if not _is_test_file(rel):
+            sys.exit(f"ledger: {name} is not a test file (test_*.py, *_test.py or *_test.dart)")
+        plan[rel] = [sys.executable, *PY_FLAGS, rel] if ext == ".py" else [*DART_COMMAND, rel]
     if _tree_dirt(top):
         sys.exit("ledger: run-tests needs a clean tree (no tracked change, no non-ignored untracked file)")
     for rel in plan:
@@ -1646,13 +1644,13 @@ def c_run_tests(a, d):
     return 0 if ok else 1
 
 
-def _command_allowed(row: dict, runners: dict) -> bool:
+def _command_allowed(row: dict) -> bool:
     path, cmd = row["path"], row["command"]
     ext = Path(path).suffix.lower()
     if ext == ".py":
         return (cmd[1:] == [*PY_FLAGS, path]
                 and bool(re.fullmatch(r"(python|pypy|py)[\d.]*(\.exe)?", cmd[0].replace("\\", "/").rsplit("/", 1)[-1], re.I)))
-    return ext in runners and cmd == [*runners[ext], path]
+    return ext == ".dart" and cmd == [*DART_COMMAND, path]
 
 
 def _in_a_run(record: dict, runs) -> bool:
@@ -1661,12 +1659,10 @@ def _in_a_run(record: dict, runs) -> bool:
 
 
 def _runner_opted_in(s: dict, tip: str) -> bool:
-    try:
-        if s.get("base") and _has_runner_file(s["base"]):
-            return True
-    except GitError:
-        pass  # an unreadable baseline counts as "no file there"
-    return any(_has_runner_file(rev) for rev in (tip, head()))
+    if not (_baseline_has_file(s) or any(_has_runner_file(rev) for rev in (tip, head()))):
+        return False
+    _runner_config(_config_rev(s, tip))  # refused here also when there is no record yet
+    return True
 
 
 def _latest_results(s: dict, last: str, entries: list) -> tuple[dict, list]:
@@ -1686,9 +1682,9 @@ def _latest_results(s: dict, last: str, entries: list) -> tuple[dict, list]:
         later = covers(r["head"])
         if not later and r["head"] not in same_product:
             continue
-        runners = _runner_config(_config_rev(s, r["head"]))["runners"]
+        _runner_config(_config_rev(s, r["head"]))  # a malformed or command-bearing file refuses verify too
         inside = _in_a_run(r, _accepted_runs(entries, r["role"], here))
-        results = {f["path"]: bool(f["ok"]) and _command_allowed(f, runners) for f in r["files"]}
+        results = {f["path"]: bool(f["ok"]) and _command_allowed(f) for f in r["files"]}
         for path, ok in results.items():
             if not ok or inside or path not in latest:
                 latest[path] = (ok, r["head"])
@@ -1714,7 +1710,7 @@ def _refuse_failing(latest: dict, tip: str, task_id: str) -> None:
                  f"`ledger.py run-tests {task_id}` on those files again")
 
 
-def require_test_run(s: dict, t: dict, roles: list[str]) -> None:
+def require_test_run(s: dict, t: dict, roles: list[str], accepted: dict) -> None:
     """In a repository with harness-runner.json a pass also needs the runner's own records: the latest result of every
     file run for this product code passes, and one passing record was made while a named test agent's run was open."""
     last = t["commits"][-1]
@@ -1722,11 +1718,10 @@ def require_test_run(s: dict, t: dict, roles: list[str]) -> None:
         return
     entries = _agents_state()
     latest, strict = _latest_results(s, last, entries)
-    here = os.path.normcase(str(main_root().resolve()))
     wanted = {r.lower() for r in roles} & {"functional-test-reviewer", "tdd-guide"}
     own = t.get("test_runs") or []
-    qualified = any(good and r in own and r["role"] in wanted
-                    and _in_a_run(r, _accepted_runs(entries, r["role"], here)) for r, good in strict)
+    qualified = any(good and r in own and r["role"] in wanted and _in_a_run(r, accepted.get(r["role"], []))
+                    for r, good in strict)
     _refuse_failing(latest, head(), t["id"])
     if not qualified:
         sys.exit(f"ledger: verify pass needs a passing `ledger.py run-tests {t['id']}` record for {last[:12]} on the task's "
@@ -1750,7 +1745,14 @@ def c_verify(a, d):
             sys.exit("ledger: journey task requires e2e-runner in --by")
         run_starts = [require_agent_run(r, t["commits"][-1], f"a verify pass ({r})") for r in roles]
         run_stops = [require_agent_run(r, t["commits"][-1], f"a verify pass ({r})", field="stop") for r in roles]
-        require_test_run(s, t, roles)
+        # the runs a runner record may lie in: bound to the task commit, or to a later head adding only what a record
+        # head may add (docs, tests, recorded sprint commits)
+        accepted = {r.lower(): [] for r in roles}
+        sprint_commits = {c for x in s["tasks"] for c in x.get("commits", [])}
+        for r in roles:
+            require_agent_run(r, t["commits"][-1], f"a verify pass ({r})", sprint_commits=sprint_commits,
+                              accepted=accepted[r.lower()])
+        require_test_run(s, t, roles, accepted)
     else:
         run_starts, run_stops = [], []
     categories = {

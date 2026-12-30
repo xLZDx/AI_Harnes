@@ -1340,3 +1340,6 @@ Facts: the allow lists were read from the commit under test, and five internal r
 
 ## 2026-12-30 HK-RUNNER: SUCCESS a negative case per rule
 Facts: 43 of 43 pass with a case for every new refusal. Why it worked: each external finding was turned into a test. Layer: tester. Rule: turn every accepted finding into a case that fails without the fix.
+
+## 2026-12-30 HK-RUNNER: FAILURE a configurable command reopened a forbidden action
+Facts: two external rounds were needed: restricting where the command came from did not restrict what it did. Root cause: a flexibility nobody asked for was added to the design. Layer: author (design). Rule: do not add a configurable command to a tool that enforces a restriction.

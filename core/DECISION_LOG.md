@@ -2112,3 +2112,7 @@ Decision: GPT-PM answered CHANGES_REQUESTED on 28fbd09 (request 9a9f7d4a). All s
 ## 2026-12-30 HK-RUNNER: tests for the seven external findings
 
 Decision: tests/test_hk_runner.py gets one negative case per new rule; the case test_working_tree_config_cannot_add_an_expected_failure changes its expectation from a recorded failure to a refusal, because skip-worktree is now refused.
+
+## 2026-12-30 HK-RUNNER: configurable runner commands removed
+
+Decision: GPT-PM answered CHANGES_REQUESTED on dd3b868 (request a0d12085). harness-runner.json can no longer define commands (a configured command could start a prohibited suite); only Python and Dart test files run, by built-in commands. An unreadable baseline refuses; verify binds the runner record to its own accepted runs.
