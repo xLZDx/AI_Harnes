@@ -600,11 +600,11 @@ def save(data: dict) -> None:
 
 
 @contextmanager
-def locked():
+def locked(wait: float = 30):
     """Serialize load-modify-save across processes (hooks, agents, route.py)."""
     lock = ledger_path().with_suffix(".lock")
     lock.parent.mkdir(parents=True, exist_ok=True)
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + wait
     fd = None
     while True:
         try:
@@ -630,7 +630,7 @@ def locked():
                 os.close(fd)
                 fd = None
             if time.monotonic() > deadline:
-                raise SystemExit(f"ledger: lock {lock} held for more than 30 s")
+                raise SystemExit(f"ledger: lock {lock} held for more than {wait:g} s")
             time.sleep(0.05)
     try:
         d = load()
@@ -1383,9 +1383,15 @@ def _verify_end(t: dict) -> float:
 # ---- test runner (docs/DESIGN_TEST_RUNNER.md) --------------------------------
 
 RUNNER_FILE = "harness-runner.json"
-PY_FLAGS = ("-I", "-B", "-X", "utf8")  # isolated, no __pycache__ in the tree, any character printable
-FAIL_LINE = re.compile(r"^FAIL(?::\s*|\s+)(\S+)")
-SKIP_LINE = re.compile(r"^SKIP(?:PED)?(?::\s*|\s+)(\S+)")
+PY_FLAGS = ("-E", "-s", "-B", "-X", "utf8")  # no PYTHON* or user site, no __pycache__ in the tree, any character printable
+MAX_TIMEOUT = 3600.0  # seconds per file
+FAIL_LINE = re.compile(r"^FAIL(?::\s*|\s+)(\S.*)")
+SKIP_LINE = re.compile(r"^SKIP(?:PED)?(?::\s*|\s+)(\S.*)")
+
+
+def _case_name(rest: str) -> str:
+    """The whole name: it ends at two spaces or at `: ` (the error text), not at the first word."""
+    return re.split(r"  |: ", rest.strip())[0].rstrip(":").rstrip()
 
 
 def _has_runner_file(rev: str) -> bool:
@@ -1415,12 +1421,44 @@ def _tree_dirt(top: str) -> str:
                ":(exclude).harness/hook-error.log", cwd=top)
 
 
-def _end_tree(proc) -> None:
+def _job_for(proc):
+    """Windows: a job object holding the process and all it starts, so they can be ended after it has exited."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Limits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [("times", ctypes.c_int64 * 2), ("flags", wintypes.DWORD), ("sizes", ctypes.c_size_t * 2),
+                    ("active", wintypes.DWORD), ("affinity", ctypes.c_size_t), ("classes", wintypes.DWORD * 2),
+                    ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = wintypes.HANDLE
+    k.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    k.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    job = k.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    limits = Limits(flags=0x2000)  # kill on close: also when the ledger itself is ended
+    k.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+    if not k.AssignProcessToJobObject(job, int(proc._handle)):
+        k.CloseHandle(job)
+        return None
+    return k, job
+
+
+def _end_tree(proc, job) -> None:
+    """End what the file started, also after it exited normally (no server is left behind)."""
     try:
-        if os.name == "nt":
-            _Session._end(proc)
-        else:
+        if os.name != "nt":
             os.killpg(proc.pid, signal.SIGKILL)
+        elif job:
+            job[0].TerminateJobObject(job[1], 1)
+            job[0].CloseHandle(job[1])
+        elif proc.poll() is None:
+            _Session._end(proc)
     except OSError:
         pass
     proc.wait()
@@ -1431,18 +1469,23 @@ def _run_file(argv: list[str], top: str, env: dict, limit: float) -> tuple[int |
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         timed_out = False
         try:
-            proc = subprocess.Popen([shutil.which(argv[0]) or argv[0], *argv[1:]], cwd=top, env=env,
+            exe = argv[0]
+            if ("/" in exe or "\\" in exe) and not os.path.isabs(exe):
+                exe = os.path.join(top, exe)  # a runner kept in the repository
+            proc = subprocess.Popen([shutil.which(exe) or exe, *argv[1:]], cwd=top, env=env,
                                     stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                     start_new_session=os.name != "nt")
-        except OSError as e:
-            return None, False, f"cannot start {argv[0]}: {e}\n".encode("utf-8")
+        except (OSError, ValueError) as e:
+            return None, False, f"cannot start {argv[0]}: {e}\n".encode("utf-8", errors="replace")
+        job = None
         try:
+            if os.name == "nt":
+                job = _job_for(proc)
             proc.wait(timeout=limit)
         except subprocess.TimeoutExpired:
             timed_out = True
         finally:
-            if proc.poll() is None:
-                _end_tree(proc)
+            _end_tree(proc, job)
         out.seek(0)
         err.seek(0)
         text = out.read()
@@ -1454,8 +1497,9 @@ def _run_file(argv: list[str], top: str, env: dict, limit: float) -> tuple[int |
 def _judge(code, timed_out: bool, text: str, expected: list[str]) -> tuple[list[str], list[str], str]:
     """(failed names, skipped names, why the file does not pass; "" when it does)."""
     lines = text.splitlines()
-    failed = sorted({m.group(1).rstrip(":") for m in map(FAIL_LINE.match, lines) if m})
-    skipped = sorted({m.group(1).rstrip(":") for m in map(SKIP_LINE.match, lines) if m})
+    fails = [_case_name(m.group(1)) for m in map(FAIL_LINE.match, lines) if m]
+    failed = sorted(set(fails))
+    skipped = sorted({_case_name(m.group(1)) for m in map(SKIP_LINE.match, lines) if m})
     summary = next((x for x in reversed(lines) if x.startswith("FAILED:")), None)
     count = re.match(r"FAILED:\s*(\d+)\b", summary or "")
     unexpected = [n for n in failed if n not in expected]
@@ -1476,11 +1520,17 @@ def _judge(code, timed_out: bool, text: str, expected: list[str]) -> tuple[list[
         why = f"exit code {code}"
     elif not failed:
         why = "exit 1 without a FAIL line"
-    elif not count or int(count.group(1)) != len(failed):
+    elif not count or int(count.group(1)) != len(fails):
         why = "the FAILED: summary does not match the FAIL lines"
     else:
         why = f"unexpected failures: {', '.join(unexpected)}" if unexpected else ""
     return failed, skipped, why
+
+
+def _as_committed(top: str, sha: str, rel: str) -> bool:
+    """The file's content is its blob at sha: `git status` does not see assume-unchanged or skip-worktree edits."""
+    return (Path(top, rel).is_file()
+            and git("hash-object", "--", rel, cwd=top) == git("rev-parse", f"{sha}:{rel}", cwd=top))
 
 
 def c_run_tests(a, d):
@@ -1504,7 +1554,7 @@ def c_run_tests(a, d):
         if name.startswith("-") or not full.is_relative_to(root):
             sys.exit(f"ledger: {name} is not a test file inside the repository")
         rel = full.relative_to(root).as_posix()
-        if rel.startswith("-") or git("--literal-pathspecs", "ls-files", "--", rel, cwd=top) != rel:
+        if rel.startswith("-") or git("--literal-pathspecs", "ls-files", "-z", "--", rel, cwd=top) != rel + "\0":
             sys.exit(f"ledger: {name} is not a tracked file")
         ext = full.suffix.lower()
         if ext == ".py":
@@ -1515,13 +1565,23 @@ def c_run_tests(a, d):
             sys.exit(f"ledger: no runner for {name}; only .py runs without a committed `runners` entry in {RUNNER_FILE}")
     if _tree_dirt(top):
         sys.exit("ledger: run-tests needs a clean tree (no tracked change, no non-ignored untracked file)")
+    for rel in plan:
+        if not _as_committed(top, sha, rel):
+            sys.exit(f"ledger: {rel} differs from the committed file (needs a clean tree; see assume-unchanged/skip-worktree)")
     env = {k: v for k, v in os.environ.items()
            if not k.upper().startswith("PYTHON") and k.upper() not in ("HV2_CASE", "HV2_LIMIT", "HV2_CASE_LIMIT")}
     env["PYTHONDONTWRITEBYTECODE"] = "1"  # for the processes a test starts
     started, rows = time.time(), []
+    record = {"id": os.urandom(8).hex(), "head": sha, "tree": tree, "role": role, "at": now(), "start": started,
+              "stop": started, "files": [{"path": rel, "command": argv, "ok": False, "why": "started, no result"}
+                                         for rel, argv in plan.items()]}
+    with locked() as data:  # written first: an interrupted run stays on record as failed
+        _under_lock()
+        find_task(data, a.id)[1].setdefault("test_runs", []).append(record)
     for rel, argv in plan.items():
+        print(f"RUN {rel}", flush=True)
         begin = time.monotonic()
-        code, timed_out, raw = _run_file(argv, top, env, a.timeout)
+        code, timed_out, raw = _run_file(argv, top, env, min(a.timeout, MAX_TIMEOUT))
         text = raw.decode("utf-8", errors="replace")
         failed, skipped, why = _judge(code, timed_out, text, cfg["expected_failures"].get(rel, []))
         rows.append({"path": rel, "command": argv, "exit": code, "seconds": round(time.monotonic() - begin, 1),
@@ -1531,15 +1591,20 @@ def c_run_tests(a, d):
         if why:
             print("\n".join(text.splitlines()[-40:]))
     stopped = time.time()
-    if git("rev-parse", "HEAD") != sha or _tree_dirt(top):  # recorded as a failure, so it cannot be left out
+    if (git("rev-parse", "HEAD") != sha or _tree_dirt(top)
+            or not all(_as_committed(top, sha, rel) for rel in plan)):  # recorded as a failure, not left out
         for r in rows:
             r["ok"], r["why"] = False, "HEAD or the tree changed during the run"
     ok = all(r["ok"] for r in rows)
-    with locked() as data:
-        _under_lock()
-        find_task(data, a.id)[1].setdefault("test_runs", []).append(
-            {"head": sha, "tree": tree, "role": role, "at": now(), "start": started, "stop": stopped, "files": rows})
-        event(data, "run-tests", task=a.id, result="pass" if ok else "fail")
+    try:
+        with locked(wait=600) as data:
+            _under_lock()
+            runs = find_task(data, a.id)[1].setdefault("test_runs", [])
+            runs[:] = [r for r in runs if r.get("id") != record["id"]]
+            runs.append({**record, "at": now(), "stop": stopped, "files": rows})
+            event(data, "run-tests", task=a.id, result="pass" if ok else "fail")
+    except SystemExit as e:
+        sys.exit(f"{e}; the results were NOT recorded (the run stays on record as started, which counts as failed); run again")
     for r in rows:
         print(f"{'PASS' if r['ok'] else 'FAIL'} {r['path']}" + (f": {r['why']}" if r["why"] else "")
               + (f" (expected: {', '.join(r['failed'])})" if r["ok"] and r["failed"] else ""))
@@ -1555,12 +1620,18 @@ def _command_allowed(row: dict, runners: dict) -> bool:
     return ext in runners and cmd == [*runners[ext], path]
 
 
-def require_test_run(s: dict, t: dict, roles: list[str]) -> None:
-    """In a repository with harness-runner.json a pass also needs the runner's own records: the latest result of every
-    file run for this product code passes, and one passing record was made while a named test agent's run was open."""
-    last = t["commits"][-1]
-    if not any(rev and _has_runner_file(rev) for rev in (s.get("base"), last, head())):
-        return
+def _runner_opted_in(s: dict, tip: str) -> bool:
+    try:
+        if s.get("base") and _has_runner_file(s["base"]):
+            return True
+    except GitError:
+        pass  # an unreadable baseline counts as "no file there"
+    return any(_has_runner_file(rev) for rev in (tip, head()))
+
+
+def _latest_results(s: dict, last: str) -> tuple[dict, list]:
+    """(path -> (passed, record head)) of the latest result of every file over all records for the product code of
+    `last`, and the records made on `last` or on a later head that only adds docs, tests or recorded sprint commits."""
     _, same_product = _product_commit(last)
     sprint_commits = {c for x in s["tasks"] for c in x.get("commits", [])}
 
@@ -1568,28 +1639,53 @@ def require_test_run(s: dict, t: dict, roles: list[str]) -> None:
         return h == last or (is_ancestor(last, h) and all(
             c in sprint_commits or _docs_or_tests_only(c) for c in git("rev-list", f"{last}..{h}").splitlines()))
 
-    own = t.get("test_runs") or []
-    records = sorted((r for x in s["tasks"] for r in x.get("test_runs") or []), key=lambda r: r["stop"])
-    latest, qualified = {}, []
+    latest, strict = {}, []
+    for r in sorted((r for x in s["tasks"] for r in x.get("test_runs") or []), key=lambda r: r["stop"]):
+        later = covers(r["head"])
+        if not later and r["head"] not in same_product:
+            continue
+        runners = _runner_config(r["head"])["runners"]
+        good = all([bool(f["ok"]) and _command_allowed(f, runners) for f in r["files"]])
+        for f in r["files"]:
+            latest[f["path"]] = (bool(f["ok"]) and _command_allowed(f, runners), r["head"])
+        if later:
+            strict.append((r, good))
+    return latest, strict
+
+
+def _removed_by_tests_only(path: str, ran_at: str, tip: str) -> bool:
+    """The file is gone at `tip`, and every commit that removed or renamed it since `ran_at` is docs/tests-only."""
+    if git("--literal-pathspecs", "ls-tree", "--full-tree", "--name-only", "-z", tip, "--", path):
+        return False
+    gone = git("--literal-pathspecs", "log", "--format=%H", "--no-renames", "--diff-filter=D", f"{ran_at}..{tip}", "--",
+               path, cwd=git("rev-parse", "--show-toplevel")).splitlines()
+    return bool(gone) and all(_docs_or_tests_only(c) for c in gone)
+
+
+def _refuse_failing(latest: dict, tip: str | None, task_id: str) -> None:
+    failing = sorted(p for p, (ok, ran_at) in latest.items()
+                     if not ok and not (tip and _removed_by_tests_only(p, ran_at, tip)))
+    if failing:
+        sys.exit(f"ledger: the latest recorded test run fails for {', '.join(failing)}; fix it and run "
+                 f"`ledger.py run-tests {task_id}` on those files again")
+
+
+def require_test_run(s: dict, t: dict, roles: list[str]) -> None:
+    """In a repository with harness-runner.json a pass also needs the runner's own records: the latest result of every
+    file run for this product code passes, and one passing record was made while a named test agent's run was open."""
+    last = t["commits"][-1]
+    if not _runner_opted_in(s, last):
+        return
+    latest, strict = _latest_results(s, last)
     here = os.path.normcase(str(main_root().resolve()))
     entries = _agents_state()
     wanted = {r.lower() for r in roles}
-    for r in records:
-        strict = covers(r["head"])
-        if not strict and r["head"] not in same_product:
-            continue
-        runners = _runner_config(r["head"])["runners"]
-        good = [bool(f["ok"]) and _command_allowed(f, runners) for f in r["files"]]
-        for f, ok in zip(r["files"], good):
-            latest[f["path"]] = ok
-        if (strict and r in own and all(good) and r["role"] in wanted
-                and any(e["start"] <= r["start"] and r["stop"] <= e["stop"]
-                        for e in _accepted_runs(entries, r["role"], here))):
-            qualified.append(r)
-    failing = sorted(p for p, ok in latest.items() if not ok)
-    if failing:
-        sys.exit(f"ledger: the latest recorded test run fails for {', '.join(failing)}; fix it and run "
-                 f"`ledger.py run-tests {t['id']}` on those files again")
+    own = t.get("test_runs") or []
+    qualified = [r for r, good in strict
+                 if good and r in own and r["role"] in wanted
+                 and any(e["start"] <= r["start"] and r["stop"] <= e["stop"]
+                         for e in _accepted_runs(entries, r["role"], here))]
+    _refuse_failing(latest, qualified[-1]["head"] if qualified else None, t["id"])
     if not qualified:
         sys.exit(f"ledger: verify pass needs a passing `ledger.py run-tests {t['id']}` record for {last[:12]}, made by a "
                  "role named in --by while that agent's run was open")
@@ -1656,6 +1752,8 @@ def c_sprint_regression(a, d):
         r: require_agent_run(r, h, f"sprint {a.id} full regression ({r})", min_start=last_task_run or None)
         for r in roles
     }
+    if _runner_opted_in(s, h):  # the same latest-result check as verify
+        _refuse_failing(_latest_results(s, h)[0], h, "<task>")
     declared = [x.strip() for x in (getattr(a, "covered_tasks", "") or "").split(",") if x.strip()]
     expected = {t["id"] for t in s.get("tasks", []) if not t.get("blocked")}
     if expected and not declared:

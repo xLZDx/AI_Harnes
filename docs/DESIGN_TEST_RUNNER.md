@@ -57,3 +57,13 @@ ledger entry, with the limits named in DESIGN_EVIDENCE_PROTECTION.md. Sprint reg
    and every commit after it is documentation or tests only, or a recorded commit of the same sprint.
 8. A repository is opted in when `harness-runner.json` exists at the sprint baseline or at the tested head.
 9. The rules gate treats `ledger.py run-tests` like a direct run of named test files: test roles only.
+
+## Changes after testing and review of `5c09027` (they replace the text above where they differ)
+
+- A failing "started" record is written before the first file and replaced by the results, so an interrupted run blocks.
+- Python files run as `[python, -E, -s, -B, -X, utf8, file]`: `-I` would drop the test file's folder from the path.
+- A file whose content differs from the committed blob is refused, also when git was told to ignore the change.
+- A failing file that no longer exists at the tested head does not block; a qualified passing record is still needed.
+- A failed case is matched by its whole name, up to two spaces or `: `.
+- The process tree of every file is ended after it, `--timeout` is at most 3600 s, and sprint-regression applies the
+  same latest-result check as verify.

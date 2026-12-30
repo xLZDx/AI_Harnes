@@ -1330,4 +1330,7 @@ Facts: the architect found four ways to record a failing run as passing in the f
 
 ## 2026-12-30 HK-R1: SHORTCOMING limits left in the runner
 Facts: a deleted failing test file keeps blocking; a later failing run does not revoke a pass. Root cause: the design did not state either case. Layer: author. Rule: for every evidence record, state what removes or revokes it.
+
+## 2026-12-30 HK-RUNNER: FAILURE an interrupted run left no record
+Facts: a killed runner lost its failures and verify accepted an older pass; a versioned interpreter name passed the gate. Root cause: the record was written only after all files, and interpreter names were an exact list. Layer: reviewers and tester. Rule: an evidence record is written as failed before the work starts and replaced afterwards.
 </pre></main></body></html>

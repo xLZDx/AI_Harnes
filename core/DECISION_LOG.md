@@ -2096,3 +2096,7 @@ Decision: ledger.py run-tests runs named files itself and records the result; ve
 ## 2026-12-30 HK-R1, HK-R2: runner command implemented
 
 Decision: ledger.py run-tests and the verify requirement are in tools/ledger.py, the rules gate treats run-tests as a named-test run, harness-runner.json of this repository lists the one known old failing case, and the verify command and skill texts name the command. Choices where the design was silent: records of all tasks of a sprint count toward the latest result of a file; a renamed or deleted failing file keeps blocking until the product code changes; a failing run recorded after a verify pass does not revoke it.
+
+## 2026-12-30 HK-RUNNER: tester and reviewer findings fixed
+
+Decision: all findings of the test round and of code-reviewer, silent-failure-hunter, python-reviewer and reliability-reviewer are fixed in one batch; -I is replaced by -E -s (the design change is recorded there).

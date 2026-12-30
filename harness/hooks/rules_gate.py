@@ -37,6 +37,7 @@ ALTERNATIVE = ("Allowed instead: ask functional-test-reviewer, tdd-guide or e2e-
 FILE_RE = re.compile(r"\.(py|[cm]?[jt]sx?|dart|go|rs|java|kt|cs|rb|php)(::|:\d+|$)", re.I)
 VERIFY_FILE_RE = re.compile(r"^verify([_.-][\w.-]*)?\.(py|sh|ps1|js|mjs|cjs|ts|tsx|mts|cts|bat|cmd)$", re.I)
 PY_BASES = {"python", "python3", "py", "pypy", "pypy3"}
+PY_VERSIONED_RE = re.compile(r"(python|pypy)\d+(\.\d+)+")  # python3.14
 SHELLS = {"bash", "sh", "zsh", "dash", "pwsh", "powershell", "cmd"}
 WRAPPERS = {"env", "time", "call", "nohup", "sudo", "doas", "command", "exec", "start-process", "poetry", "pipenv", "uv",
             "uvx", "pipx", "hatch", "rye", "conda", "npx", "pnpx", "bunx", "timeout", "nice", "ionice", "stdbuf", "xargs",
@@ -147,7 +148,8 @@ def strip_heredocs(cmd: str) -> str:
             continue
         pre = split_segments(line[:ms[0].start()])
         last = tokenize(pre[-1]) if pre else []
-        interp = any(base(t) in SHELLS or base(t) in PY_BASES for t in last[:4])
+        interp = any(base(t) in SHELLS or base(t) in PY_BASES
+                     or PY_VERSIONED_RE.fullmatch(base(t)) for t in last[:4])
         py_body = not any(base(t) in SHELLS for t in last[:4])  # a python body has no shell substitution
         for m in ms:
             tag = m.group(2) or m.group(3) or m.group(4)
@@ -465,6 +467,8 @@ def classify_plain(tokens: list[str], cwd: str, depth: int = 0, command_env: boo
     if not toks:
         return []
     b = base(toks[0])
+    if PY_VERSIONED_RE.fullmatch(b):
+        b = "python"
     rest = toks[1:]
 
     if b in SHELLS:  # bash -c "npm test", powershell -Command "..."
