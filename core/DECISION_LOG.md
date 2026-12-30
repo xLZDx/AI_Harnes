@@ -2048,3 +2048,5 @@ HK-TOKENS tests for the shared-review rule (2026-12-30): test_hk_tokens_ledger c
 HK-TOKENS delivered and installed (2026-12-30). PR 43 merged at cdb92e3, approved head 6a9635d (GPT-PM request 01346ba5; its remaining MAJOR is non-blocking by GPT's own verdict and is B195). The first full-sprint approval (request 08c69522, at 4b8afeb) carried three accounting defects and was not used. Installed with snapshots D:/Backup/harness-snap-20261230-tokens-{claude,codex,cline,antigravity}; drift check exits 0. Project tools updated in 23 of 24 projects (ERP_MCP keeps its own version, B186); old copies in D:/Backup/harness-snap-20261230-tokens-project-tools.
 
 Documents while HK-FIX is coded (2026-12-30): a draft design for protecting the evidence files (docs/DESIGN_EVIDENCE_PROTECTION.md, proposal 3; recommended first step is deny rules plus adversarial tests, a separate Windows account would be the operator's action); B186 compared.
+
+HK-FIX.1 (2026-12-30): B195-B197 fixed: events without a session mark the task incomplete, an early accepted review is judged across sessions, a future collection time is invalid, the report sentence names the exception.

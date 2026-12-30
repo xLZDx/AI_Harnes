@@ -4,9 +4,9 @@ Only these fields of a log line are used: type, timestamp, requestId and message
 never read out. One API response is written as several log lines, so usage is counted once per (message.id, requestId).
 ledger.py calls session_ids(), read_sessions() (slow, no lock) and apply() (fast, under the ledger lock).
 A task window runs from its `start` to a block, passing verify, accepted review, sprint close or the next `start` of that
-session. A commit or verify recorded outside the task's window marks the task incomplete. A review recorded after the
-window closed does not: one review round covers the whole sprint, so its usage belongs to no single task and stays
-unassigned.
+session. A commit or verify recorded outside the task's window, or without a session, marks the task incomplete, and so
+does a review accepted before any session first started the task. A review recorded after the window closed does not: one
+review round covers the whole sprint, so its usage belongs to no single task and stays unassigned.
 """
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 FIELDS = (("input", "input_tokens"), ("output", "output_tokens"),
@@ -138,22 +139,26 @@ def read_sessions(sids: list[str]) -> dict:
 
 
 def _windows(data: dict) -> tuple[dict, set]:
-    """({session: [[task, start, end or None]]}, tasks whose figures cannot be certain): started without a session, worked
-    on by a session outside their windows in it, sharing a session with an unfinished task, or with a window still open."""
+    """({session: [[task, start, end or None]]}, tasks whose figures cannot be certain): started or worked on without a
+    session, worked on by a session outside their windows in it, sharing a session with an unfinished task, with a window
+    still open, or with a review accepted before their first start."""
     windows: dict[str, list] = {}
     doubtful: set[str] = set()
     unfinished: dict[str, set] = {}  # session -> started tasks not yet ended
     worked: list = []  # (session, task, time) of commit and verify events
-    reviewed: list = []  # (session, task, time) of review events
+    reviewed: list = []  # (task, time) of accepted review events
     sprints = {s.get("id"): {t.get("id") for t in s.get("tasks", [])} for s in data.get("sprints", [])}
     for e in data.get("events", []):
         kind, task, at, sid = e.get("kind"), e.get("task"), _epoch(e.get("at")), e.get("session")
-        if task and sid and (kind in ("commit", "verify") or (kind == "commit-after-close" and e.get("code"))):
-            worked.append((sid, task, at))
+        if task and (kind in ("commit", "verify") or (kind == "commit-after-close" and e.get("code"))):
+            if sid:
+                worked.append((sid, task, at))
+            else:
+                doubtful.add(task)
         if at is None:
             continue
-        if task and sid and kind == "review":
-            reviewed.append((sid, task, at))
+        if task and kind == "review" and e.get("result") == "accepted":
+            reviewed.append((task, at))
         if kind == "start" and task:
             if not sid:
                 doubtful.add(task)
@@ -184,10 +189,9 @@ def _windows(data: dict) -> tuple[dict, set]:
                  if at is None or not any(w[0] == task and w[1] <= at and (w[2] is None or at <= w[2])
                                           for w in windows.get(sid, []))}
     doubtful |= {w[0] for mine in windows.values() for w in mine if w[2] is None}
-    # A review from before the session first started the task is out of order, not the shared round that follows it.
-    doubtful |= {task for sid, task, at in reviewed
-                 if any(w[0] == task and at < w[1] for w in windows.get(sid, []))
-                 and not any(w[0] == task and w[1] <= at for w in windows.get(sid, []))}
+    # A review from before any session first started the task is out of order, not the shared round that follows it.
+    doubtful |= {task for task, at in reviewed
+                 if not any(w[0] == task and w[1] <= at for mine in windows.values() for w in mine)}
     return windows, doubtful
 
 
@@ -237,7 +241,8 @@ def apply(data: dict, reads: dict, collected_at: str) -> tuple[int, bool] | None
     known = {t.get("id") for t in tasks}
     started = _epoch(collected_at)
     values = [t.get("tokens") for t in tasks] + [data.get("tokens_unassigned")]
-    if any((_epoch((v or {}).get("collected_at")) or started) > started for v in values):
+    now = time.time()  # a stored time later than this is invalid and blocks nothing
+    if any(started < (_epoch((v or {}).get("collected_at")) or started) <= now for v in values):
         return None
     stored: dict = {}  # task id or None (unassigned) -> {file: entry}
     for tid, value in [(t.get("id"), t.get("tokens")) for t in tasks] + [(None, data.get("tokens_unassigned"))]:
