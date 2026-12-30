@@ -2016,3 +2016,5 @@ Two Claude Code settings changed with the operator's consent (2026-12-30): autoC
 Correction (2026-12-30): the entry above says the two Claude Code settings were changed with the operator's consent. The operator did not answer: the question was auto-answered with the recommended option while the operator was silent. Both settings stay until the operator says otherwise; to undo, copy D:/Backup/harness-snap-20261230-context-claude/settings.before-two-changes.json over C:/Users/koros/.claude/settings.json.
 
 HK-TOKENS.1 (2026-12-30): new tools/usage.py reads only usage, model, id and time fields of the Claude Code logs; one request counted once, last line wins. The existing export-session summing was not reused because it counts every line.
+
+HK-TOKENS.2 (2026-12-30): events carry session and client; usage is attributed by task windows within a session and stored by recompute on verify, review, sprint-close and 'ledger.py usage'; what falls outside a window is unassigned, not spread. Rejected: collecting in the commit hook (slow inside git). Codex usage is not read yet.
