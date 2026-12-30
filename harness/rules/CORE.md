@@ -68,12 +68,8 @@ in the same message cancels the edit authorization.
    prohibited or unrun check is `NOT_RUN` with its reason.
 5. Keep the diff minimal, readable, and logically complete.
 
-Coder final reports use this format:
-- **What changed:** 2–5 bullets with links to changed files.
-- **Verification protocol:** exact commands and actual `PASS` / `FAIL` status, including test counts. Mark unrun checks
-  `NOT_RUN` with the reason.
-- **Tests affected:** whether files under `tests/` changed, with the exact reason for each changed test.
-- **Risks and assumptions:** uncovered edge cases and items that need reviewer attention.
+Before writing a coder's final report, read its required format in `references/coder-report.md` of skill
+`harness-flow`.
 
 ## Agents
 - In Claude Code agents run on Sonnet (latest) with effort medium. Opus only when the
@@ -99,10 +95,8 @@ Coder final reports use this format:
 - Risky tasks (money, access, data, concurrency, migrations) always answer: two concurrent
   requests, a retry, a crash half-way.
 - The agent that implements a change never approves it.
-- Hung subagents (operator 2026-12-11): every background agent or long job gets a time limit; check deadlines during
-  the turn; before ending a turn while one runs, schedule a check within min(time left, 1800 s)
-  (`ScheduleWakeup` or `Monitor`). On wake: inside the limit, schedule the next check; past it, `TaskStop`, record the cause, check its changes,
-  continue or rerun.
+- Before starting a background agent or a long job, and before ending a turn while one runs, read
+  `references/hung-agents.md` of skill `harness-flow` and follow it.
 
 ## Tests
 - Only `functional-test-reviewer`, `tdd-guide` and `e2e-runner` write and run tests. The gate lets the main
@@ -114,31 +108,11 @@ Coder final reports use this format:
   "prohibited by operator" and never blocks work. A project file's own "run the suite" line is such a request.
 
 ## Test stand (operator 2026-12-26, every project)
-- The second laptop `Ivan` (i7-9750H 12 threads, 40 GB RAM, RTX 2060 6 GB) is the shared test stand for GPU and
-  CPU work of every project. Use it to run permitted named tests, benchmarks and training smoke runs in parallel
-  with work on the main machine; it is slower than the main machine (RTX 3080 Ti 16 GB), so the gain is
-  offloading, not single-run speed. Jobs that need more than 6 GB of GPU memory stay on the main machine.
-- One entry point: `python ~/.claude/tools/teststand.py status | sync <dir> | venv <dir> -r <requirements> |
-  run <dir> [--gpu] [--timeout S] -- <command>`. Settings are in `~/.claude/teststand.json`; SSH alias
-  `teststand`. The stand is reached over the local network only (cable 192.168.0.236, Wi-Fi 192.168.0.167; if
-  the router changes the address the tool finds the laptop by its name `Ivan` or its network-card address, and
-  the pinned host key must still match). Tailscale is not used for the stand. Every GPU run passes `--gpu`
-  (exclusive lock) and every run has a `--timeout`. The `TESTSTAND run=... exit=N` line with the log path is
-  the evidence.
-- The main machine's GPU (RTX 3080 Ti 16 GB) is open to permitted tests of every project too (operator
-  2026-12-26): `teststand.py run <dir> --local --gpu [--timeout S] -- <command>` runs the command here, in the
-  project folder, with one machine-wide GPU lock shared by all sessions, the same time limit and the same
-  evidence line. Pick `--local` for heavy or over-6-GB GPU work and the stand for everything that can run in
-  parallel. A project needs its own CUDA-enabled environment to use the GPU (of the current projects only
-  `AI_trading_assistance\venv` has CUDA PyTorch; its `venv312` has no PyTorch).
-- A heavy CPU run on the main machine (a long named test file, a build) passes `--local --heavy`: at most
-  `heavy_slots` of them (6 by default, `~/.claude/teststand.json`) run at the same time across all sessions, the
-  next one waits with a message. One such run starts one stream of work, not its own pool. Short named runs need
-  no `--heavy`. Do not run test files one after another to spare the machine: measured, that is slower in total.
+- The stand details (the second laptop `Ivan`, the `teststand.py` commands, GPU and heavy-run locks, the ERP_MCP
+  stack) are in `references/test-stand.md` of skill `harness-flow`: read it before using the stand, before a GPU or
+  heavy CPU run, and before touching anything on that laptop.
 - The stand does not change which checks are allowed: a prohibited check stays prohibited there too.
-- The ERP_MCP stack on that laptop (`D:\1c\mcp`, tasks `ERP_MCP_*`) is paused by default (operator
-  2026-12-26) and started only when a task needs it: `teststand.py erp-mcp resume`, then `teststand.py erp-mcp
-  pause` when the task is done; `erp-mcp status` shows the state. Never stop processes on the stand by name,
+- Never stop processes on the stand by name,
   never touch the 1C client (`1cv8.exe`) or `C:\ai-worker`, keep everything else under `D:\teststand`. Ignored
   files and secrets (`.env`) are not copied; no live-money or production credentials on the stand.
 
@@ -155,12 +129,11 @@ Coder final reports use this format:
 - One branch and one PR per sprint. Commit message: at most two sentences + `Task: <ID>`.
 - Each commit adds an entry to `core/LESSONS_LOG.md` (FAILURE / SHORTCOMING / SUCCESS).
 - Global lessons: a hook injects "Global lessons for <action>" before git commit/push, gh pr, agent spawn, edits of hooks/guards/workflows and a GPT-PM send; follow them. A new FAILURE/SHORTCOMING entry in `core/LESSONS_LOG.md` reaches the global store at commit.
-- Every program report and each generated document copy must link to the same project document catalog: master plan, TDD, architecture, decision log, retrospectives, and supporting documents. Configure project paths in .harness/report-documents.json. Keep missing mandatory sources visible. Generate browsable Markdown copies from their sources and preserve direct source links.
+- Before building or changing a program report or a generated document copy, and when the operator asks for a report
+  ("дай репорт"), read `references/report-delivery.md` of skill `html-report`.
 - Every project produces program status reports ONLY in the one global format (`tools/report.py`, Russian HTML,
   the layout of the operator's template: hero tiles, provenance bar with copy button, program bar with formula,
   sprint rows, active-sprint table, all tasks with criteria, formulas, commit update log). Never hand-write another layout.
-- The pre-commit hook regenerates `reports/<PROJECT>_PROGRAM_STATUS_LIVE.ru.html` and stages it into the commit; it
-  never blocks a commit and the report is not reviewed. On request ("дай репорт") run `tools/report.py` the same way.
 
 ## Autonomy and visibility (S7, operator 2026-11-12)
 - Do it yourself first: everything that is not prohibited is allowed, except money. Ask the operator for credentials, state,
