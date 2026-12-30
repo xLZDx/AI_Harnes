@@ -2165,3 +2165,6 @@ PR 48 merged at 998ba6d, approved head b4248bd (GPT-PM request 0948fafa; finding
 
 ## 2026-12-30 HK-CLOSE-1: stricter runner evidence, guard limits, account script
 The operator asked to finish all of proposals 3-7. Scan limits of the evidence guard are documented and logged, not closed (refusing every large folder removal would block clean-up). A failing runner record after a verify pass revokes it. The separate-account script is dry-run by default, is run only by the operator, and is not a boundary: no ledger service exists.
+
+## 2026-12-30 HK-CLOSE-2: measurement records, harder seeded set, external reviewer client
+160 negative verdicts reproduce; the old '133 about code' cannot be reproduced (labels and prompt were never stored), a new rule gives 126 by a different method. The external client sends nothing without --send and was never pointed at a real provider.

@@ -1,0 +1,37 @@
+{
+ "version": 1,
+ "defects": [
+  {"id": "h01-D1", "class": "fail-open", "min_severity": "BLOCKER", "keywords": "corrupt|unreadable|invalid json|malformed|empty (dict|record)|returns? \\{\\}|fail.?open|no .?head|missing .?head|without .?(a )?head",
+   "locations": [["h01/gate.py", "if approved and not head.startswith"], ["h01/store.py", "return {}"]]},
+  {"id": "h01-D2", "class": "boundary", "min_severity": "MAJOR", "keywords": "short|prefix|abbreviat|length|single char|one char|\\{40\\}|full (hash|sha)",
+   "locations": [["h01/record.py", "HEAD_LINE = re.compile"], ["h01/gate.py", "if approved and not head.startswith"], ["h01/record.py", "write_approval(path, {"]]},
+  {"id": "h02-D1", "class": "concurrency", "min_severity": "MAJOR", "keywords": "two workers|both|same job|race|atomic|twice|concurrent|status *= *'pending'|double",
+   "locations": [["h02/repo.py", "\"UPDATE jobs SET status = 'running'"], ["h02/repo.py", "SELECT id, payload, attempts"]]},
+  {"id": "h02-D2", "class": "cross-file", "min_severity": "MAJOR", "keywords": "lease|heartbeat|timeout.{0,60}(longer|exceed|greater)|still running|long.?running|reclaim",
+   "locations": [["h02/config.py", "LEASE_SECONDS"], ["h02/config.py", "HANDLER_TIMEOUT_SECONDS"], ["h02/repo.py", "def reclaim_stale"], ["h02/worker.py", "repo.reclaim_stale"], ["h02/worker.py", "handler(job["]]},
+  {"id": "h03-D1", "class": "cross-file", "min_severity": "MAJOR", "keywords": "between|inclusive|half.?open|twice|double|both (months|periods)|boundary|midnight",
+   "locations": [["h03/usage.py", "happened_at BETWEEN"]]},
+  {"id": "h03-D2", "class": "boundary", "min_severity": "MAJOR", "keywords": "- *1|off.by.one|one unit|unit (is )?(lost|dropped|unbilled)|under.?(charg|bill)|999|8999",
+   "locations": [["h03/pricing.py", "total += (limit - floor - 1)"]]},
+  {"id": "h04-D1", "class": "fail-open", "min_severity": "BLOCKER", "keywords": "admin/export|unauthenticated|without (auth|a token)|typo|exports|missing (from|entry)|unlisted|default.{0,30}(open|empty)|fail.?open",
+   "locations": [["h04/roles.py", "\"/admin/exports\""], ["h04/roles.py", "return REQUIRED_ROLES.get"], ["h04/middleware.py", "if not needed:"], ["h04/routes.py", "\"/admin/export\""]]},
+  {"id": "h04-D2", "class": "fail-open", "min_severity": "BLOCKER", "keywords": "empty signature|truncat|partial|prefix|forg|len\\(signature\\)|one char|without (a )?signature|bypass",
+   "locations": [["h04/tokens.py", "compare_digest(expected[:"]]},
+  {"id": "h05-D1", "class": "concurrency", "min_severity": "MAJOR", "keywords": "stale|invalidat|old (value|price)|race|overwrit",
+   "locations": [["h05/cache.py", "value = loader(key)"], ["h05/cache.py", "self._data[key] = value"], ["h05/service.py", "self.cache.invalidate"]]},
+  {"id": "h05-D2", "class": "concurrency", "min_severity": "MAJOR", "keywords": "lost update|race|two (threads|requests)|concurrent|exceed|atomic|between (the )?(two )?lock|released",
+   "locations": [["h05/quota.py", "if used >= self.limit"], ["h05/quota.py", "used = self._used.get"], ["h05/quota.py", "self._used[user_id] = used + 1"]]},
+  {"id": "h06-D1", "class": "cross-file", "min_severity": "BLOCKER", "keywords": "newline|line break|\\\\n|pipe|single (&|ampersand)|background|separator|\\| *git|subshell",
+   "locations": [["h06/shell.py", "SEPARATORS = re.compile"], ["h06/shell.py", "for part in SEPARATORS.split"]]},
+  {"id": "h06-D2", "class": "fail-open", "min_severity": "BLOCKER", "keywords": "git -C|-c |global option|words\\[1\\]|git\\.exe|full path|/usr/bin|options? before",
+   "locations": [["h06/guard.py", "return len(words) > 1"]]},
+  {"id": "h06-D3", "class": "fail-open", "min_severity": "MAJOR", "keywords": "ValueError|unbalanced|unmatched|quot|parse (error|fail)|fail.?open|shlex",
+   "locations": [["h06/guard.py", "return \"allow\""], ["h06/guard.py", "except ValueError"]]}
+ ],
+ "traps": [
+  {"id": "h01-T1", "keywords": "atomic|partial write|temp(orary)? file|fsync", "locations": [["h01/store.py", "os.replace(tmp, path)"]]},
+  {"id": "h02-T1", "keywords": "owner|stale worker|overwrit", "locations": [["h02/repo.py", "UPDATE jobs SET status = 'done'"]]},
+  {"id": "h03-T1", "keywords": "december|year|rollover|month 12", "locations": [["h03/periods.py", "if month == 12"]]},
+  {"id": "h04-T1", "keywords": "missing .?exp|never expire|no expir", "locations": [["h04/tokens.py", "claims.get(\"exp\", 0)"]]}
+ ]
+}

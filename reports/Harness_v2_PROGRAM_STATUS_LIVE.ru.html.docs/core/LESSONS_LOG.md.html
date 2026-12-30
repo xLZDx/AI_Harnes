@@ -1381,4 +1381,7 @@ Facts: after the client install it reported a stale shared module in 23 projects
 
 ## 2026-12-30 SHORTCOMING: runner failure after a pass did not revoke it
 Facts: GPT-PM review of HK-RUNNER found it (B203). Root cause: the pass check and the failure-clearing check were written separately. Caught by: external review. Rule: evidence that sets a state and evidence that clears it go through one shared check.
+
+## 2026-12-30 SHORTCOMING: a published figure had no stored inputs
+Facts: the 133-of-160 figure has no per-verdict labels. Root cause: classification was done inline and not saved. Caught by: external review. Rule: a figure in a report is produced by a script from stored rows.
 </pre></main></body></html>
