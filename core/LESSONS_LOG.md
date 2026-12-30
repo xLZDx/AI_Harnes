@@ -1346,3 +1346,6 @@ Facts: two external rounds were needed: restricting where the command came from 
 
 ## 2026-12-30 HK-RUNNER: SUCCESS removing the option made the tests simpler
 Facts: 45 of 45 pass with fewer configuration cases. Layer: tester. Rule: prefer removing an option to validating it.
+
+## 2026-12-30 HK-RUNNER: SUCCESS two refusals by the external reviewer improved the gate
+Facts: three external rounds; the accepted version removed a configurable command and reads allow lists from the merged baseline. Why it worked: the reviewer was asked how a false pass could be recorded. Layer: external reviewer. Rule: ask that question for every evidence gate.

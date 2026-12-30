@@ -2120,3 +2120,7 @@ Decision: GPT-PM answered CHANGES_REQUESTED on dd3b868 (request a0d12085). harne
 ## 2026-12-30 HK-RUNNER: tests for the three remaining findings
 
 Decision: tests/test_hk_runner.py drops the cases that configured runners or relied on the tests folder rule and adds negative cases for the three findings, because the behaviour they described was removed.
+
+## 2026-12-30 HK-RUNNER delivered and installed
+
+PR 46 merged at 3f01d9b, approved head 6089f1b (GPT-PM request e8769926 after two rounds that asked for changes: 9a9f7d4a, a0d12085). Snapshots D:/Backup/harness-snap-20261230-runner-{claude,codex,cline,antigravity} and -project-tools; drift check exits 0; 23 of 24 projects current (ERP_MCP: B186). Harness_v2 now carries harness-runner.json: a verify pass here needs a run-tests record.
