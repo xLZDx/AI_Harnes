@@ -2082,4 +2082,8 @@ Decision: the delta review of e8769d0 found two bypasses (a PowerShell line endi
 ## 2026-12-30 HK-EVIDENCE: four majors of the external review fixed
 
 Decision: GPT-PM approved 85c7368 with four majors (index-only git reset denied, symbolic links denied, temp exemption by location only, nested repositories missed by folder removal); all are fixed before delivery, together with the hard link and junction forms the tester then found. The non-blocking approval was not used to ship them. Changed existing test case in tests/test_hk_evidence.py: &#x27;git reset HEAD &lt;ledger&gt;&#x27; moved from the denied to the allowed list, because it writes only the index.
+
+## 2026-12-30 HK-EVIDENCE: writing through a link made in the same command is an accepted gap
+
+Decision: recorded in the design instead of being chased, like the other forms a command parser cannot follow (variables, scripts). Rejected: resolving links that do not exist yet inside one command, which adds parsing to a guard that is stated not to be a boundary.
 </pre></main></body></html>

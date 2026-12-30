@@ -137,3 +137,6 @@ The hook has not been exercised inside a live Claude Code or Codex session.
 - Recorded, not changed: the switch can be set for a later session with `setx` (the operator-only status is a rule,
   not a mechanism); if `_agentio` cannot be imported the hook runner refuses the call; the Windows path-spelling
   observations in the adversarial test are printed, not asserted.
+- Named gap (accepted, delta review of `a901074`): a command that creates a symbolic link to a protected file or
+  folder and writes through it in the same command (`ln -s .harness h && echo '{}' > h/ledger.json`) is not stopped,
+  because the link does not exist when the command is checked.

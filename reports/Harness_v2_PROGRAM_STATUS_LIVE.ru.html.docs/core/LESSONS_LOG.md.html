@@ -1318,4 +1318,7 @@ Facts: the here-string masking added for a false denial let every later line of 
 
 ## 2026-12-30 HK-EVIDENCE: SHORTCOMING internal review accepted two false denials and two holes
 Facts: the external review found four majors after three internal reviewers. Root cause: the delta rounds were scoped to the previous findings, and one test asserted the wrong expectation. Layer: external reviewer. Rule: when a test expects a denial, state which file content the command changes; if none, it is a false denial.
+
+## 2026-12-30 HK-EVIDENCE: SHORTCOMING allowing symbolic links opened a write-through form
+Facts: allowing symbolic links, asked by the external review, lets one command create a link and write through it. Root cause: removing a false denial trades against coverage. Layer: reviewer. Rule: when loosening a guard, state in the same change what the loosening lets through.
 </pre></main></body></html>
