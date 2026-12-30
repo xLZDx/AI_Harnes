@@ -33,7 +33,8 @@ def _rows(path: str) -> list[dict]:
             key = (str(path), st.st_size, st.st_mtime_ns)
             if key in _ROWS_MEMO:
                 return _ROWS_MEMO[key]
-            out = _agentio.tail_rows(fh, TAIL_BYTES)
+            for row in _agentio.iter_tail_rows(fh, TAIL_BYTES):
+                out.append(row)  # kept when the read fails part way: an edit already seen still counts
             _ROWS_MEMO.clear()  # one snapshot is kept, not one per size the growing log had
     except (OSError, TypeError):
         return out

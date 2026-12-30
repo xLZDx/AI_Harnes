@@ -2192,3 +2192,9 @@ Added a go gate test for a half-read transcript (fails on the old code). Changed
 
 ## 2026-12-30 HK-CLOSE: backlog updated, lesson headers reformatted
 The harness review items B200 and B203-B209 are marked closed; B211-B214 record what stays open. This sprint session wrote lesson headers in a form the global store cannot read; they are rewritten as "title (KIND)".
+
+## 2026-12-30 HK-CLOSE: four majors from the sprint review
+GPT-PM approved bc53748 with four majors and called them non-blocking; they are fixed before merge anyway. An unjudged Sonnet alias passes only at the built-in floor; a transcript shorter than its own size is an error (the plan gate keeps the rows already read); the account script refuses an administrator agent account without -AllowAdminAgent and its document says it does not close B182.
+
+## 2026-12-30 HK-CLOSE: unknown administrator state counts as administrator
+If the Administrators group cannot be listed, the account script treats the agent as an administrator.

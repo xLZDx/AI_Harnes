@@ -25,6 +25,7 @@
 param(
     [switch]$Apply,
     [switch]$Undo,
+    [switch]$AllowAdminAgent,
     [string]$AccountName = 'harness-writer',
     # The account the agent runs as: it keeps read access only.
     [string]$AgentAccount = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name,
@@ -197,6 +198,23 @@ Write-Host "agent account (read only afterwards): $AgentAccount"
 if (-not $targets) { Write-Host 'No target exists; nothing to protect.'; return }
 # fails here, before anything changes, if the agent account name is wrong
 $agentSid = ([Security.Principal.NTAccount]$AgentAccount).Translate([Security.Principal.SecurityIdentifier]).Value
+# Administrators get full control below, so an elevated process of an administrator agent keeps write access.
+# Direct membership only; a nested group is not detected.
+# The listing fails on some machines (orphaned or cloud accounts); unknown counts as administrator.
+try {
+    $agentIsAdmin = [bool](Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction Stop |
+        Where-Object { $_.SID.Value -eq $agentSid })
+}
+catch {
+    Write-Host "WARNING: Administrators cannot be listed; treating $AgentAccount as an administrator"
+    $agentIsAdmin = $true
+}
+if ($agentIsAdmin) {
+    if ($Apply -and -not $AllowAdminAgent) {
+        throw "$AgentAccount is in Administrators: its elevated processes keep write access. Use a non-administrator agent account, or pass -AllowAdminAgent to protect unelevated processes only."
+    }
+    Write-Host "WARNING: $AgentAccount is in Administrators; only its unelevated processes are restricted (-Apply needs -AllowAdminAgent)"
+}
 
 $user = Get-LocalUser -Name $AccountName -ErrorAction SilentlyContinue
 $exists = [bool]$user

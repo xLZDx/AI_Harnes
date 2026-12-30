@@ -142,7 +142,9 @@ def model_ok(model: str) -> bool:
         hit = next((h for rx in SONNET_VERSIONS if (h := rx.search(pinned))), None)
         if hit:
             return (int(hit.group(1)), int(hit.group(2) or 0)) >= floor
-        return not any(other in pinned for other in ("opus", "haiku", "fable"))
+        # an unjudged alias passes only at the built-in floor: a raised floor needs a version that can be read
+        return (floor <= tuple(DEFAULT_TIERS["claude"]["min_version"])
+                and not any(other in pinned for other in ("opus", "haiku", "fable")))
     hit = SONNET_ID.match(m)
     return bool(hit) and (int(hit.group(1)), int(hit.group(2))) >= floor
 

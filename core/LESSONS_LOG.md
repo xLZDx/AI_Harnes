@@ -1406,3 +1406,9 @@ Facts: 3 cases of test_hk_git_load and 10 cases in go gate files fail at base to
 
 ## 2026-12-30 - lesson headers were not machine readable (FAILURE)
 Facts: every commit reported unparsed entries and no new lesson reached the global store. Root cause: headers written as "DATE KIND: title" by a helper script; the warning was ignored for several sprints. Caught by: author, late. Rule: read a repeated hook warning at its first appearance; write lesson headers as "## DATE - title (KIND)".
+
+## 2026-12-30 - an earlier partial fix was counted as closed (SHORTCOMING)
+Facts: the alias floor from B208 still passed an unpinned alias. Root cause: only the pinned case was handled and tested. Caught by: external review. Rule: a fix for a bypass is tested with the input that has no information at all.
+
+## 2026-12-30 - a safety check that failed open on a listing error (SHORTCOMING)
+Facts: SilentlyContinue made a failed group listing mean 'not an administrator'. Root cause: error suppressed for convenience. Caught by: test author reading the code. Rule: a check whose answer cannot be read gives the strict answer.

@@ -442,6 +442,34 @@ def test_account_script_has_an_operator_document():
     assert "tools/windows_account_setup.ps1" in text and "-Apply" in text and "-Undo" in text
 
 
+def _admin_member():
+    r = _pwsh("@(Get-LocalGroupMember -SID 'S-1-5-32-544')[0].Name")
+    assert r.returncode == 0 and r.stdout.strip(), "cannot list Administrators: " + r.stdout + r.stderr
+    return r.stdout.strip()
+
+
+def test_account_script_dry_run_warns_about_an_administrator_agent_account():
+    admin = _admin_member().replace("'", "''")
+    for extra in ("", " -AllowAdminAgent"):
+        base, name, command, env = _account_world()
+        before = _files_of(base), _rights(base)
+        r = _pwsh(f"{command} -AgentAccount '{admin}'{extra}", env)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "DRY RUN" in r.stdout and "WARNING:" in r.stdout and "is in Administrators" in r.stdout, r.stdout
+        assert "-AllowAdminAgent" in r.stdout, r.stdout
+        assert "would run: icacls" in r.stdout, "the dry run must still print the plan"
+        assert (_files_of(base), _rights(base)) == before
+        _no_account(name)
+
+
+def test_account_script_dry_run_does_not_warn_for_a_non_administrator_agent_account():
+    base, name, command, env = _account_world()
+    r = _pwsh(command + " -AgentAccount 'NT AUTHORITY\\LOCAL SERVICE'", env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "would run: icacls" in r.stdout and "is in Administrators" not in r.stdout, r.stdout
+    _no_account(name)
+
+
 # ---- sprint review findings (HK-CLOSE-1 fix batch) --------------------------------------------------------------
 
 def _take_ledger_lock(r):

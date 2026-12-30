@@ -620,5 +620,124 @@ def test_review_edited_paths_reads_a_patch_kept_as_raw():
     assert _agentio.edited_paths({"tool_name": "apply_patch", "tool_input": {"raw": "no patch here"}}) == []
 
 
+# ---------- sprint review majors: unjudged alias, short transcript ----------
+UNJUDGED = (None, "claude-sonnet-latest", "my-proxy/team-default", "sonnet")
+
+
+def test_major_an_unjudged_alias_passes_at_the_built_in_floor_only():
+    for via in ("env", "settings"):
+        at_default = gate_dir("cl-unj-def", tiers())
+        refused = [p for p in UNJUDGED if alias_denied(at_default, p, via)]
+        assert not refused, (via, "refused at the built-in floor 5.5", refused)
+        for floor in ((5, 6), (6, 0)):
+            raised = gate_dir("cl-unj-up", tiers(floor=floor))
+            allowed = [p for p in UNJUDGED if not alias_denied(raised, p, via)]
+            assert not allowed, (via, floor, "allowed although the floor is raised", allowed)
+
+
+def test_major_a_readable_pin_at_a_raised_floor_still_passes():
+    d = gate_dir("cl-unj-ctl", tiers(floor=(6, 0)))
+    assert not alias_denied(d, "claude-sonnet-6-0")
+    assert alias_denied(d, "claude-sonnet-5-5")
+
+
+def test_major_a_raised_floor_kept_from_a_bad_file_also_refuses_an_unjudged_alias():
+    d = gate_dir("cl-unj-bad", tiers(floor=(6, 0)))
+    assert alias_denied(d, None)
+    (d / "model_tiers.json").write_bytes(b"{")
+    assert alias_denied(d, None), "the saved raised floor was not applied to the alias"
+
+
+class _ShortReads(_FailingReads):
+    """A transcript that ends (empty read, no error) after `good` lines although its measured size is larger."""
+
+    def readline(self, *a):
+        if self.good <= 0:
+            return b""
+        self.good -= 1
+        return self.fh.readline(*a)
+
+
+def _short_after(good, call):
+    agentio = _report_common.agentio
+    real = agentio.iter_tail_rows
+    agentio.iter_tail_rows = lambda fh, *a, **k: real(_ShortReads(fh, good), *a, **k)
+    try:
+        return call()
+    finally:
+        agentio.iter_tail_rows = real
+
+
+def _raises(exc, call):
+    try:
+        call()
+    except exc as e:
+        return e
+    raise AssertionError(f"{exc.__name__} not raised: a short transcript looks like a complete one")
+
+
+def test_major_a_transcript_shorter_than_its_size_raises_through_the_report_reader():
+    d = hv2.fresh("cl-short")
+    tp = jsonl(d / "t.jsonl", [_claude_row("assistant", HANDOVER), _claude_row("user", "thanks, go on")])
+    for full in (False, True):
+        assert len(_short_after(99, lambda: list(_report_common._tail_rows(tp, full=full)))) == 2, "control"
+        _raises(_report_common.TranscriptCut, lambda: _short_after(1, lambda: list(
+            _report_common._tail_rows(tp, full=full))))
+    assert _short_after(0, lambda: list(_report_common._tail_rows(tp))) == []
+    assert _short_after(1, lambda: _report_common.unanswered_handover(tp)) is None, "a stale handover was reported"
+
+
+def test_major_a_log_truncated_while_it_is_read_raises():
+    """No stand-in reader: the real file is cut on disk after the first row was given out."""
+    d = hv2.fresh("cl-trunc")
+    tp = d / "t.jsonl"
+    jsonl(tp, [{**_claude_row("user", f"row {n}"), "pad": "x" * 200_000} for n in range(5)])
+    rows = _report_common._tail_rows(tp, full=True)
+    next(rows)
+    os.truncate(tp, 250_000)
+    _raises(_report_common.TranscriptCut, lambda: list(rows))
+
+
+def test_major_the_plan_gate_reader_keeps_the_rows_read_before_a_short_end():
+    import _turn
+    d = hv2.fresh("cl-short-turn")
+    tp = jsonl(d / "t.jsonl", [said("user", "Fix the parser"), custom_patch(), said("assistant", "Done.")])
+    got = _short_after(2, lambda: _turn.read_turn(tp))
+    assert [c["name"] for c in got["calls"]] == ["apply_patch"] and got["assistant_texts"] == [], got
+    whole = _turn.read_turn(tp)
+    assert whole["assistant_texts"] == ["Done."], ("the cut read was remembered as the file", whole)
+
+
+def test_major_the_stop_check_blocks_on_an_edit_read_before_a_short_end():
+    """The real hook process; only the transcript reads end early."""
+    d = hv2.fresh("cl-short-stop")
+    launcher = d / "short_plan_gate.py"
+    launcher.write_text("\n".join([
+        "import os, runpy, sys",
+        f"sys.path.insert(0, {str(HOOKS)!r})",
+        "import _agentio",
+        inspect.getsource(_FailingReads),
+        inspect.getsource(_ShortReads),
+        "real = _agentio.iter_tail_rows",
+        "good = int(os.environ['CUT_AFTER'])",
+        "_agentio.iter_tail_rows = lambda fh, *a, **k: real(_ShortReads(fh, good), *a, **k)",
+        f"runpy.run_path({str(HOOKS / 'plan_first_gate.py')!r}, run_name='__main__')",
+    ]), encoding="utf-8")
+    edit = {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "e1", "name": "Edit", "input": {"file_path": "src/app.py"}}]}}
+    for client, rows in (("codex", [said("user", "Fix the parser"), custom_patch(), said("assistant", "Done.")]),
+                         ("claude", [_claude_row("user", "Fix the parser"), edit, _claude_row("assistant", "Done.")])):
+        tp = jsonl(d / f"{client}.jsonl", rows)
+
+        def blocked(good):
+            p = run(launcher, {"hook_event_name": "Stop", "session_id": f"{client}{good}", "transcript_path": tp},
+                    clean_env(d, CUT_AFTER=str(good)))
+            assert p.returncode == 0 and "Traceback" not in p.stderr, (p.returncode, p.stderr)
+            return bool(p.stdout.strip()) and json.loads(p.stdout).get("decision") == "block"
+
+        assert blocked(2), (client, "the edit read before the cut was dropped")
+        assert not blocked(1), (client, "control: the edit lies after the cut")
+
+
 if __name__ == "__main__":
     sys.exit(hv2.run_all(globals()))

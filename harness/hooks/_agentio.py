@@ -480,8 +480,8 @@ def iter_tail_rows(fh, max_bytes=None, *, text=False, last_lines=None):
         left, first = size - fh.tell(), True
         while left > 0:
             raw = fh.readline(left)  # never past the size seen at the start: the log may still be growing
-            if not raw:
-                return
+            if not raw:  # shorter than its own size: what was read is not the whole log
+                raise OSError("transcript ended before its measured size")
             left -= len(raw)
             parts = raw.decode("utf-8", errors="replace").splitlines() if text else [raw]
             yield from parts[1:] if first and cut else parts
