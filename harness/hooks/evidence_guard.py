@@ -28,6 +28,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 SWITCH = "HARNESS_EVIDENCE_GUARD"
 MAX_DEPTH = 3
+SCAN_DEPTH = 5  # folder levels and entries looked at below a removed or moved folder
+SCAN_ENTRIES = 20000
 
 # who may change a protected file, by category
 ALLOWED = {
@@ -64,7 +66,7 @@ DELETE = {"rm", "del", "erase", "rmdir", "rd", "remove-item", "ri", "unlink", "s
 MOVE = {"mv", "move", "move-item", "mi"}
 RENAME = {"ren", "rename-item", "rni"}
 COPY = {"cp", "copy", "copy-item", "cpi", "xcopy", "robocopy", "install", "rsync", "scp"}
-WRITE_ALL = {"tee", "touch", "truncate", "ln", "chmod", "chown", "attrib", "icacls", "takeown", "set-acl"}
+WRITE_ALL = {"tee", "touch", "truncate", "chmod", "chown", "attrib", "icacls", "takeown", "set-acl"}
 WRITE_FIRST = {"set-content", "sc", "add-content", "ac", "clear-content", "clc", "out-file", "tee-object", "new-item",
                "ni", "set-item", "set-itemproperty", "export-csv", "export-clixml"}
 # PowerShell parameters whose value is not a path that gets written
@@ -174,9 +176,20 @@ def _temp_roots() -> tuple[str, ...]:
     return tuple(roots)
 
 
-def _temp_exempt(form: str) -> bool:
-    """Repositories under the system temporary folder are test fixtures. Scratch worktrees are never exempt."""
-    if "scratch_worktrees" in form.split("/"):
+def _own_roots(cwd: str) -> tuple[str, ...]:
+    """The repository that holds the session's folder, looked up only below the temporary folders."""
+    here = os.path.abspath(cwd)
+    while _temp_exempt(_norm(here) + "/x"):
+        if any(os.path.exists(os.path.join(here, m)) for m in (".git", ".harness")):
+            return tuple(_forms(here))
+        here = os.path.dirname(here)
+    return ()
+
+
+def _temp_exempt(form: str, own: tuple[str, ...] = ()) -> bool:
+    """Repositories under the system temporary folder are test fixtures. Scratch worktrees and the session's own
+    repository are never exempt."""
+    if "scratch_worktrees" in form.split("/") or any(form.startswith(root + "/") for root in own):
         return False
     return any(form.startswith(root + "/") for root in _temp_roots())
 
@@ -184,6 +197,8 @@ def _temp_exempt(form: str) -> bool:
 class Guard:
     def __init__(self, cwd: str, ps: bool = False):
         self.ps = ps
+        self.own = _own_roots(cwd)
+        self.budget = SCAN_ENTRIES  # shared by all folder scans of one call
         self.fixed: list[tuple[str, bool, str]] = []  # (normalised path, is_dir, category)
         import _pm_approval
         home = Path.home()
@@ -235,7 +250,7 @@ class Guard:
             if (len(parts) == len(want) or (is_dir and len(parts) > len(want))) and \
                     all(self._comp(g, w) for g, w in zip(parts, want)):
                 return category
-        if _temp_exempt(form):
+        if _temp_exempt(form, self.own):
             return None
         for want, is_dir, category in REPO_PATTERNS:
             k = len(want)
@@ -268,7 +283,8 @@ class Guard:
         for path, _is_dir, category in self.fixed:
             if path.startswith(form + "/") and os.path.exists(path):
                 return category
-        if form.startswith("//") or _temp_exempt(form + "/x") or not os.path.isdir(form):
+        holds_own = any(root == form or root.startswith(form + "/") for root in self.own)
+        if form.startswith("//") or _temp_exempt(form + "/x", self.own) and not holds_own or not os.path.isdir(form):
             return None
         base_name = form.rsplit("/", 1)[-1]
         for want, _is_dir, category in REPO_PATTERNS:
@@ -278,6 +294,32 @@ class Guard:
                 return category
             if len(want) == 2 and base_name == want[0] and os.path.exists(f"{form}/{want[1]}"):
                 return category
+        return self._nested(form, worktree)
+
+    def _nested(self, top: str, worktree: bool) -> str | None:
+        """A protected file of a repository below this folder: breadth first, bounded, links not followed."""
+        queue = [(top, 0)]
+        for folder, depth in queue:  # grows while it is read
+            try:
+                with os.scandir(folder) as entries:
+                    for e in entries:
+                        self.budget -= 1
+                        if self.budget < 0:
+                            log({"verdict": "scan-limit", "where": top[:200]})
+                            return None
+                        if not e.is_dir(follow_symlinks=False) or \
+                                getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400:  # junction
+                            continue
+                        name = _norm(e.name)
+                        markers = [(want, c) for want, _d, c in REPO_PATTERNS
+                                   if want[0] == name and not (worktree and name == ".git")]
+                        for want, category in markers:
+                            if len(want) == 1 or os.path.exists(f"{e.path}/{want[1]}"):
+                                return category
+                        if not markers and depth < SCAN_DEPTH and name not in ("node_modules", ".git"):
+                            queue.append((e.path, depth + 1))
+            except OSError:
+                log_error("folder scan")
         return None
 
     def _wild_parent(self, head: str, last: str) -> str | None:
@@ -523,6 +565,17 @@ def _targets(name: str, args: list[str], cwd: str, ps: bool) -> list[tuple[str, 
                 split += [m.group(1), m.group(2)]
         args = split
         args = [part for a in args for part in (a.split(",") if not re.search(r"\s", a) else [a]) if part]
+    if name in ("new-item", "ni"):  # PowerShell accepts any unambiguous start of a parameter name
+        args = [next((full for full in ("-target", "-itemtype", "-value", "-type")
+                      if len(a) > 2 and full.startswith(a.lower())), a) for a in args]
+    if name == "mklink":  # mklink [/D|/H|/J] link target; only /H and /J give a way to write the target
+        paths = [a for a in args if not re.fullmatch(r"/[A-Za-z]", a)]
+        hard = any(a.lower() in ("/h", "/j") for a in args)
+        return [(a, False) for a in paths[:1]] + ([(a, "link") for a in paths[1:]] if hard else [])
+    if name == "fsutil":  # fsutil hardlink create new existing
+        if [a.lower() for a in args[:2]] != ["hardlink", "create"]:
+            return []
+        return [(a, False) for a in args[2:3]] + [(a, "link") for a in args[3:4]]
     pos, values, flags = _split_args(args)
     if name in DELETE:
         return [(a, True) for a in pos]
@@ -542,10 +595,26 @@ def _targets(name: str, args: list[str], cwd: str, ps: bool) -> list[tuple[str, 
         elif not dest and len(sources) > 1:
             dest = [sources.pop()]
         out = [(a, True) for a in sources] if moving else []
+        if name == "cp" and any(a == "--link" or re.fullmatch(r"-[A-Za-z]*l[A-Za-z]*", a) for a in args):
+            out = [(a, "link") for a in sources]  # hard links instead of copies
         for d in dest:
             out.append((d, name == "robocopy" and any(a.lower() in ("/mir", "/purge") for a in args)))
             if d.endswith(("/", "\\")) or os.path.isdir(_expand(d, cwd)):
                 out += [(f"{d.rstrip('/')}/{s.rstrip('/').rsplit('/', 1)[-1]}", False) for s in sources]
+        return out
+    if name == "ln":
+        symbolic = any(a == "--symbolic" or re.fullmatch(r"-[A-Za-z]*s[A-Za-z]*", a) for a in args)
+        dest = [args[i + 1] for i, a in enumerate(args[:-1]) if re.fullmatch(r"-[A-Za-z]*t", a)]
+        dest += values.get("--target-directory", [])
+        sources = [a for a in pos if a not in dest]
+        if not dest:
+            dest = [sources.pop()] if len(sources) > 1 else ["."]
+        # a hard link is a second name to write its source through; a symbolic link leaves the source alone
+        out = [] if symbolic else [(a, "link") for a in sources]
+        for d in dest:
+            out.append((d, False))
+            if d == "." or d.endswith("/") or os.path.isdir(_expand(d, cwd)):
+                out += [(f"{d.rstrip('/')}/{a.rstrip('/').rsplit('/', 1)[-1]}", False) for a in sources]
         return out
     if name == "attrib" and not any(re.fullmatch(r"[+-][A-Za-z]", a) for a in args):
         return []
@@ -555,10 +624,18 @@ def _targets(name: str, args: list[str], cwd: str, ps: bool) -> list[tuple[str, 
     if name in WRITE_ALL:
         return [(a, False) for a in pos]
     if name in WRITE_FIRST:
+        linked = []
+        if name in ("new-item", "ni"):  # -Value is another name of -Target for a link
+            kind = [v.lower() for k in ("-itemtype", "-type") for v in values.get(k, [])]
+            targets = values.get("-target", [])
+            if any(k in ("symboliclink", "hardlink", "junction") for k in kind):
+                targets = targets + values.get("-value", [])
+            pos = [a for a in pos if a not in targets]
+            if "symboliclink" not in kind:
+                linked = [(v, "link") for v in targets]
         named = [v for k in ("-path", "-literalpath", "-filepath") for v in values.get(k, [])]
         if name in ("new-item", "ni") and values.get("-name"):
             named = [f"{d}/{n}" for d in (named or pos[:1] or ["."]) for n in values["-name"] if d != n] or named
-        linked = [(v, False) for v in values.get("-target", [])]  # New-Item -ItemType HardLink -Target
         return [(a, False) for a in (named or pos[:1])] + linked
     if name in ("sed", "perl"):
         if not any(f == "--in-place" or re.match(r"-[a-z]*i", f) for f in flags):
@@ -705,7 +782,8 @@ def _git(guard: Guard, args: list[str], cwd: str):
             return None
         if sub == "restore" and ("--staged" in opts or "S" in short) and not ("--worktree" in opts or "W" in short):
             return None
-        index_only = sub == "reset" and not {"--hard", "--merge", "--keep"} & set(opts)  # only a named file counts
+        if sub == "reset" and not {"--hard", "--merge", "--keep"} & set(opts):
+            return None  # writes the index only, also when it names a protected file
         skip = False
         for a in rest:
             if skip:
@@ -716,7 +794,7 @@ def _git(guard: Guard, args: list[str], cwd: str):
                 if sub in ("rm", "mv", "clean"):
                     hit = guard.check(a, gcwd, True)
                 else:
-                    hit = guard.check(a, gcwd) if index_only else guard.check_tree(a, gcwd)
+                    hit = guard.check_tree(a, gcwd)
                 if hit:
                     return hit
     return None
@@ -786,7 +864,9 @@ def analyze(guard: Guard, command: str, cwd: str, ps: bool, depth: int = 0):
                 hit = _git(guard, args, cur)
             else:
                 for target, parent in dict.fromkeys(_targets(name, args, cur, ps)):
-                    hit = guard.check(target, cur, parent)
+                    hit = guard.check(target, cur, bool(parent))
+                    if not hit and parent == "link":  # also a protected folder that is linked to
+                        hit = guard.check_tree(target, cur)
                     if hit:
                         break
             if hit:

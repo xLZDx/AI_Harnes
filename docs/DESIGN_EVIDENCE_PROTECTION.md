@@ -125,3 +125,15 @@ Not stopped:
   later session with `export` or `setx`.
 
 The hook has not been exercised inside a live Claude Code or Codex session.
+
+## Changes after the external review of 2026-12-30 (GPT-PM, approve with four majors)
+
+- `git reset` without `--hard`, `--merge` or `--keep` writes only the index and is allowed, also for a protected file.
+- A symbolic link does not change its source and is allowed. Hard links, junctions to a protected folder and links
+  written onto a protected path are denied.
+- The temporary-folder exemption does not cover the repository that holds the session's working folder.
+- Removing or moving a folder scans it for protected repository files: at most 5 levels and 20 000 entries,
+  `node_modules` and links skipped. Beyond that the call is allowed and logged (a named gap).
+- Recorded, not changed: the switch can be set for a later session with `setx` (the operator-only status is a rule,
+  not a mechanism); if `_agentio` cannot be imported the hook runner refuses the call; the Windows path-spelling
+  observations in the adversarial test are printed, not asserted.

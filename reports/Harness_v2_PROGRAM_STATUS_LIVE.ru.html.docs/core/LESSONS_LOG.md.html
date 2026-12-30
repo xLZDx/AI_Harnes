@@ -1315,4 +1315,7 @@ Facts: two reviewers found that a PermissionError on one target let every later 
 
 ## 2026-12-30 HK-EVIDENCE: FAILURE the fix batch opened a new bypass
 Facts: the here-string masking added for a false denial let every later line of a PowerShell command go unchecked. Root cause: the fix treated any line ending as an opener without quote or comment context. Layer: reviewer (delta round). Rule: after a fix that removes text from a command before analysis, review it for what else it removes.
+
+## 2026-12-30 HK-EVIDENCE: SHORTCOMING internal review accepted two false denials and two holes
+Facts: the external review found four majors after three internal reviewers. Root cause: the delta rounds were scoped to the previous findings, and one test asserted the wrong expectation. Layer: external reviewer. Rule: when a test expects a denial, state which file content the command changes; if none, it is a false denial.
 </pre></main></body></html>

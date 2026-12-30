@@ -2076,3 +2076,7 @@ Decision: all findings of code-reviewer, silent-failure-hunter and python-review
 ## 2026-12-30 HK-EVIDENCE: second review round, five more shell forms closed
 
 Decision: the delta review of e8769d0 found two bypasses (a PowerShell line ending in a here-string opener dropped the rest of the command; tar -cf could overwrite a protected file) and three smaller ones; all five are fixed in harness/hooks/evidence_guard.py.
+
+## 2026-12-30 HK-EVIDENCE: four majors of the external review fixed
+
+Decision: GPT-PM approved 85c7368 with four majors (index-only git reset denied, symbolic links denied, temp exemption by location only, nested repositories missed by folder removal); all are fixed before delivery, together with the hard link and junction forms the tester then found. The non-blocking approval was not used to ship them. Changed existing test case in tests/test_hk_evidence.py: 'git reset HEAD <ledger>' moved from the denied to the allowed list, because it writes only the index.

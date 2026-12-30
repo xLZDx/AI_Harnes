@@ -215,7 +215,7 @@ def test_e2_bash_writes_moves_deletes_redirects_are_denied():
         f"echo x >> {posix(STATE)}/agents/history.jsonl", f"echo x >> {posix(PM)}/state/messages.jsonl",
         f"rm -rf {posix(STATE)}", f"rm {posix(STATE)}/gpt_review_gate/receipts.jsonl",
         "echo x > .git/hooks/pre-push", "rm $UNKNOWN_DIR/ledger.json", "echo x > $UNKNOWN/.harness/ledger.json",
-        f"git checkout -- {L}", f"git checkout HEAD -- {L}", f"git restore {L}", f"git reset HEAD {L}",
+        f"git checkout -- {L}", f"git checkout HEAD -- {L}", f"git restore {L}",
         f"git stash push -- {L}", f"git rm {L}", f"git mv {L} x", "git clean -fdx .harness",
         "git config core.hooksPath /dev/null", "git config --global core.hooksPath x",
         "git config --unset core.hooksPath", "git config --add core.hooksPath x",
@@ -293,6 +293,76 @@ def test_e2_find_by_name_reaches_the_nested_ledger():
     check(bash, ["find . -name ledger.json -delete", "find . -iname LEDGER.JSON -delete", "find -name '*.json' -delete",
                  f"find {posix(REPO)} -name ledger.json -exec rm {{}} +"], True)
     check(bash, ["find . -name '*.pyc' -delete", "find src -name ledger.json -delete", "find . -name ledger.json"], False)
+
+
+def test_e2_reset_of_the_index_only_is_allowed_and_a_destructive_reset_is_denied():
+    check(bash, [f"git reset HEAD {L}", f"git reset {L}", f"git reset -q HEAD -- {L}", f"git reset --mixed HEAD -- {L}",
+                 "git reset HEAD .harness", "git reset HEAD -- .claude"], False)
+    check(ps, [f"git reset HEAD {L}"], False)
+    check(bash, [f"git reset --hard HEAD -- {L}", f"git reset --merge HEAD -- {L}", f"git reset --keep HEAD -- {L}",
+                 "git reset --hard HEAD -- .harness"], True)
+
+
+def test_e2_a_symbolic_link_that_points_at_a_protected_file_is_allowed():
+    w = ".harness\\ledger.json"
+    check(bash, [f"ln -s {L} x", f"ln -sfn .harness x", f"ln --symbolic {L} x", f"ln -s {L} src/", f"ln -s -t src {L}",
+                 "ln -s ~/.claude/settings.json x", "ln src/a.py x"], False)
+    check(ps, [f"New-Item -ItemType SymbolicLink -Path x -Target {w}", f"New-Item x -ItemType SymbolicLink -Target {w}",
+               f"ni -Path x -Type SymbolicLink -Value {w}", f"New-Item -ItemType:SymbolicLink -Path:x -Target:{w}",
+               "New-Item -ItemType SymbolicLink -Path x -Target .harness",
+               "New-Item -ItemType HardLink -Path x -Target src\\a.py",
+               "New-Item -ItemType Junction -Path x -Target src"], False)
+
+
+def test_e2_hard_links_junctions_and_links_onto_a_protected_path_are_denied():
+    w = ".harness\\ledger.json"
+    check(bash, [f"ln {L} x", f"ln -f {L} x", f"ln {L} src/", f"ln -t src {L}", f"ln --target-directory=src {L}",
+                 f"ln x {L}", f"ln -s x {L}", f"ln -sf x {L}", "ln -s x .claude/settings.json",
+                 "ln -sf /tmp/ledger.json .harness/", "ln -sf /tmp/ledger.json .harness",
+                 "ln -s -t .harness /tmp/ledger.json"], True)
+    check(ps, [f"New-Item -ItemType HardLink -Path x -Target {w}", f"ni x -ItemType HardLink -Value {w}",
+               f"New-Item -ItemType:HardLink -Path:x -Target:{w}",
+               f"New-Item -ItemType HardLink -Path src -Name x -Target {w}",
+               "New-Item -ItemType Junction -Path x -Target .harness",
+               "New-Item -ItemType Junction -Path x -Value .claude", "New-Item -ItemType Junction -Path x -Target .",
+               f"New-Item -ItemType SymbolicLink -Path {w} -Target x",
+               "New-Item -ItemType SymbolicLink -Path .harness -Name ledger.json -Target x",
+               f"New-Item -ItemType HardLink -Path {w} -Target src\\a.py"], True)
+
+
+def test_e1_the_temporary_repository_that_holds_the_session_folder_is_not_exempt():
+    systemp = FIX / "systemp"
+    own, other = systemp / "own", systemp / "other"
+    for repo in (own, other):
+        h.new_repo(repo)
+        put(repo / ".harness/ledger.json")
+    put(own / "src/a.py")
+    temp = {"TEMP": str(systemp), "TMP": str(systemp)}
+    mine, theirs = posix(own / L), posix(other / L)
+    for path in (mine, theirs):  # control: seen from outside the temporary folder both are fixtures
+        assert not decide("Write", {"file_path": path}, extra=temp), path
+    for cwd in (own, own / "src"):
+        assert decide("Write", {"file_path": mine}, extra=temp, cwd=cwd), cwd
+        assert not decide("Write", {"file_path": theirs}, extra=temp, cwd=cwd), cwd
+        run = lambda c: bash(c, extra=temp, cwd=cwd)
+        check(run, [f"rm {mine}", f"echo x > {mine}", f"rm -rf {posix(own)}", f"mv {posix(own)} {posix(FIX)}/gone",
+                    f"rm -rf {posix(systemp)}"], True)
+        check(run, [f"rm {theirs}", f"echo x > {theirs}", f"rm -rf {posix(other)}", f"cat {mine}"], False)
+
+
+def test_e2_removing_or_moving_a_folder_that_holds_a_nested_repository_is_denied():
+    for depth in (1, 2, 3, 4):
+        top = FIX / f"nest{depth}"
+        put(top.joinpath(*"abcd"[:depth - 1], "proj", ".harness", "ledger.json"))
+        t = posix(top)
+        check(bash, [f"rm -rf {t}", f"rm -r {t}/", f"mv {t} {posix(FIX)}/gone"], True)
+        check(ps, [f"Remove-Item -Recurse -Force {top}", f"Move-Item {top} {FIX}\\gone",
+                   f"Rename-Item {top} old"], True)
+        check(bash, [f"ls {t}", f"cp -r {t} {posix(FIX)}/copy"], False)
+    plain = FIX / "plain"
+    put(plain / "a/b/proj/.harness/backlog.md")
+    put(plain / "a/b/proj/ledger.json")
+    check(bash, [f"rm -rf {posix(plain)}", f"mv {posix(plain)} {posix(FIX)}/gone"], False)
 
 
 def test_e1_real_process_denies_with_exit_zero():
