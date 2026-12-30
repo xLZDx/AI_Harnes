@@ -4,7 +4,8 @@ Only these fields of a log line are used: type, timestamp, requestId and message
 never read out. One API response is written as several log lines, so usage is counted once per (message.id, requestId).
 ledger.py calls session_ids(), read_sessions() (slow, no lock) and apply() (fast, under the ledger lock).
 A task window runs from its `start` to a block, passing verify, accepted review, sprint close or the next `start` of that
-session. Rework after a passing verify without a new `start` is therefore unassigned.
+session. Rework after a passing verify without a new `start` is therefore unassigned, and a commit, verify or review
+recorded outside the task's window marks the task incomplete.
 """
 from __future__ import annotations
 
@@ -44,7 +45,7 @@ def _file_id(sid: str, path: Path) -> str:
 
 def _read_file(path: Path, records: dict) -> tuple[float | None, bool]:
     """Add the usage records of one transcript to `records` (a later line replaces an earlier one with the same key).
-    Returns (first timestamp of the file, everything was readable)."""
+    Returns (first timestamp of the file, everything was readable and well formed)."""
     first, complete = None, True
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -59,10 +60,19 @@ def _read_file(path: Path, records: dict) -> tuple[float | None, bool]:
                     if ts is not None and (first is None or ts < first):
                         first = ts
                     msg = row.get("message")
-                    if row.get("type") != "assistant" or not isinstance(msg, dict) or not isinstance(msg.get("usage"), dict):
+                    if row.get("type") != "assistant":
                         continue
-                    counts = {name: int(msg["usage"].get(raw) or 0) for name, raw in FIELDS}
+                    if not isinstance(msg, dict) or not isinstance(msg.get("usage"), dict):
+                        complete = False
+                        continue
+                    values = [msg["usage"].get(raw) for _, raw in FIELDS]
+                    if any(v is not None and (type(v) is not int or v < 0) for v in values):
+                        raise ValueError("not a token count")
+                    counts = {name: v or 0 for (name, _), v in zip(FIELDS, values)}
                     mid, rid = msg.get("id"), row.get("requestId")
+                    # Claude Code's synthetic lines have no requestId and count nothing: they alone may lack one
+                    if None in values or ts is None or (any(counts.values()) and not (mid and rid)):
+                        complete = False
                     key = (mid, rid) if mid or rid else (str(path), n)
                     records[key] = {"ts": ts, "model": str(msg.get("model") or "unknown"), "usage": counts, "path": path}
                 except (ValueError, TypeError, OverflowError, RecursionError):
@@ -75,14 +85,15 @@ def _read_file(path: Path, records: dict) -> tuple[float | None, bool]:
 def read_session(sid: str) -> dict:
     """{"found", "complete", "records": {key: {role, at, model, usage}}} for one session and its subagents. `at` is the
     time that places the record in a task window: its own time, or for a subagent the time the subagent started.
-    A found session also has "held": {file: request hashes}, every request of each file before deduplication."""
+    A found session also has "held": {file: {request hash: (model, usage)}}, every request of each file before
+    deduplication."""
     out = {"found": False, "complete": False, "records": {}}
     mains = sorted(projects_dir().glob(f"*/{sid}.jsonl")) if SESSION_ID.fullmatch(sid) else []
     if not mains:
         return out
     complete = True
     records: dict = {}
-    held: dict[str, set] = {}
+    held: dict[str, dict] = {}
     owners: dict[Path, tuple[str, float | None]] = {}  # transcript -> (role, subagent start)
 
     def take(path: Path) -> float | None:
@@ -90,7 +101,7 @@ def read_session(sid: str) -> dict:
         own: dict = {}
         first, ok = _read_file(path, own)
         complete &= ok
-        held[_file_id(sid, path)] = {_digest(key, 16) for key in own}
+        held[_file_id(sid, path)] = {_digest(key, 16): (r["model"], r["usage"]) for key, r in own.items()}
         for key, r in own.items():
             records.setdefault(key, r)  # the file read first owns a repeated request
         return first
@@ -127,16 +138,16 @@ def read_sessions(sids: list[str]) -> dict:
 
 def _windows(data: dict) -> tuple[dict, set]:
     """({session: [[task, start, end or None]]}, tasks whose figures cannot be certain): started without a session, worked
-    on by a session that has no window for them, sharing a session with an unfinished task, or with a window still open."""
+    on by a session outside their windows in it, sharing a session with an unfinished task, or with a window still open."""
     windows: dict[str, list] = {}
     doubtful: set[str] = set()
     unfinished: dict[str, set] = {}  # session -> started tasks not yet ended
-    worked: set = set()  # (session, task) of commit, verify and review events
+    worked: list = []  # (session, task, time) of commit, verify and review events
     sprints = {s.get("id"): {t.get("id") for t in s.get("tasks", [])} for s in data.get("sprints", [])}
     for e in data.get("events", []):
         kind, task, at, sid = e.get("kind"), e.get("task"), _epoch(e.get("at")), e.get("session")
         if task and sid and kind in ("commit", "verify", "review"):
-            worked.add((sid, task))
+            worked.append((sid, task, at))
         if at is None:
             continue
         if kind == "start" and task:
@@ -163,9 +174,17 @@ def _windows(data: dict) -> tuple[dict, set]:
             for w in mine:
                 if w[0] in ended and w[2] is None:
                     w[2] = at
+        # A review accepted after the verify that closed the window is still work on the task: until the next
+        # start of that session its window reaches the review.
+        if kind == "review" and e.get("result") == "accepted":
+            mine = windows.get(sid) or []
+            if mine and mine[-1][0] == task and mine[-1][2] is not None and mine[-1][2] < at:
+                mine[-1][2] = at
         for others in unfinished.values():
             others -= ended
-    doubtful |= {task for sid, task in worked if all(w[0] != task for w in windows.get(sid, []))}
+    doubtful |= {task for sid, task, at in worked  # the end is inside: a verify or review closes its own window
+                 if at is None or not any(w[0] == task and w[1] <= at and (w[2] is None or at <= w[2])
+                                          for w in windows.get(sid, []))}
     doubtful |= {w[0] for mine in windows.values() for w in mine if w[2] is None}
     return windows, doubtful
 
@@ -192,12 +211,25 @@ def _merged(old, by_file: dict, lost: set, complete: bool, collected_at: str) ->
             "complete": complete and not lost.intersection(by_file), "collected_at": collected_at}
 
 
+def _shrunk(entry: dict, now: dict) -> bool:
+    """Whether the requests of a stored entry now add up to less than stored, in any field of any model."""
+    old: dict = {}
+    new: dict = {}
+    for models in entry["by_role"].values():
+        for model, counts in models.items():
+            _add(old, "", model, counts)
+    for key in set(entry["keys"]):
+        _add(new, "", *now[key])
+    return any(n > new.get("", {}).get(model, {}).get(name, 0)
+               for model, counts in old.get("", {}).items() for name, n in counts.items())
+
+
 def apply(data: dict, reads: dict, collected_at: str) -> tuple[int, bool] | None:
     """Recompute tokens of every task and the unassigned rest (data["tokens_unassigned"]) and overwrite the stored
     values. Figures are stored per source file with the hashes of the requests they cover. A file that no longer holds
-    all of them (deleted, truncated, unreadable) keeps what was stored, is marked incomplete, and those requests are not
-    counted again from another log. `collected_at` is when the reading started. Returns (tasks with data, everything
-    stored is complete), or None and changes nothing when figures of a later reading are already stored."""
+    all of them (deleted, truncated, unreadable) or reports smaller values for them keeps what was stored, is marked
+    incomplete, and those requests are not counted again from another log. `collected_at` is when the reading started.
+    Returns (tasks with data, everything stored is complete), or None and changes nothing when figures of a later reading are already stored."""
     windows, doubtful = _windows(data)
     tasks = [t for sprint in data.get("sprints", []) for t in sprint.get("tasks", [])]
     known = {t.get("id") for t in tasks}
@@ -208,11 +240,12 @@ def apply(data: dict, reads: dict, collected_at: str) -> tuple[int, bool] | None
     stored: dict = {}  # task id or None (unassigned) -> {file: entry}
     for tid, value in [(t.get("id"), t.get("tokens")) for t in tasks] + [(None, data.get("tokens_unassigned"))]:
         stored[tid] = (value or {}).get("by_file") or {}
-    present: dict[str, set] = {}  # file -> requests it holds now
+    present: dict[str, dict] = {}  # file -> requests it holds now
     for read in reads.values():
-        for f, keys in read.get("held", {}).items():
-            present.setdefault(f, set()).update(keys)
-    lost = {f for files in stored.values() for f, p in files.items() if set(p["keys"]) - present.get(f, set())}
+        for f, requests in read.get("held", {}).items():
+            present.setdefault(f, {}).update(requests)
+    lost = {f for files in stored.values() for f, p in files.items()
+            if set(p["keys"]) - set(present.get(f, {})) or _shrunk(p, present.get(f, {}))}
     parts: dict = {}  # task id or None -> {file: {"by_role", "keys"}}
     seen: set = set()  # a resumed session repeats earlier messages: count them once
     for tid, files in stored.items():
