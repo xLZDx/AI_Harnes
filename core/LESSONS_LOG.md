@@ -1228,3 +1228,7 @@ HK-SYNC.2 | FAILURE | Four internal review rounds looked at links and missed tha
 HK-SYNC.2 | SHORTCOMING | The link and kind check was added folder by folder over two rounds, and the single files the installer writes whole came last. Layer: author. Rule: a pre-flight check is written from the list of every path the installer writes or removes, taken from the code, not from the report of the last defect.
 
 HK-SYNC.2 | SUCCESS | Asking the tester to remove the new check and see which tests stay green showed at once that nothing covered it. Rule: a new refusal is accepted only with a test that goes red when the refusal is removed.
+
+HK-SYNC.1 | FAILURE | `ledger.py approve` accepted a review request that the push gate refused (two HEAD lines in the request), so the mismatch showed only at push. Layer: delivery gate. Rule: a review request names the reviewed commit on one line only, and the two readers of one approval must apply the same conditions (HK-CONTEXT.4).
+
+HK-SYNC.3 | SHORTCOMING | `worktree_gc.py` treats the scratch `_quarantine` folder like any worktree and removed two quarantined copies after a merge. Layer: none; seen in the merge output. Rule: every cleaner states which folders it never touches, and a test holds it (HK-CONTEXT.4).
