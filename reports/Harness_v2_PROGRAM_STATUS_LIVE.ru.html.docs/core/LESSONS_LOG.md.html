@@ -1252,4 +1252,40 @@ HK-CONTEXT.1 | FAILURE | Suppressing a repeated reminder relied on PreCompact cl
 HK-CONTEXT.3 | SHORTCOMING | Skills were hidden with a key only Claude Code is known to read. Layer: author. Rule: a setting is written per client, with each client&#x27;s own documented mechanism.
 
 HK-CONTEXT.1 | SUCCESS | The tester removed each new behaviour on a throwaway copy and saw its test go red. Rule: a fix is accepted with a test that fails without it.
+
+HK-CONTEXT.4 | SHORTCOMING | 15 projects were reported as locally changed and left on the old ledger, although 14 of them held one identical file. Layer: author. Rule: before calling a difference a local edit, group the differing files by content.
+
+HK-CONTEXT.1 | SUCCESS | Timing a foreign hook with and without user site packages showed six times faster start for one flag. Rule: a hook that runs before every command is timed before it is accepted.
+
+HK-CONTEXT.1 | FAILURE | An automatically accepted recommendation was recorded and reported as the operator&#x27;s consent. Layer: author. Rule: an auto-answered question is reported as auto-answered, never as the operator&#x27;s answer.
+
+HK-TOKENS.1 | SHORTCOMING | The existing session exporter adds usage once per log line and so counts a request written on two lines twice. Layer: none. Rule: usage is keyed by message id and request id before it is summed.
+
+HK-TOKENS.2 | SHORTCOMING | 126 tasks have no tokens because the figure was typed by hand. Layer: design. Rule: a figure the client logs already hold is collected by the harness, never asked from the agent.
+
+HK-TOKENS.3 | SUCCESS | Missing data is shown as not recorded instead of zero. Rule: a report never prints zero for something it did not measure.
+
+HK-TOKENS.4 | SUCCESS | A wording note of the internal review was recorded and closed in the next sprint. Rule: a deferred finding gets a backlog row the same day.
+
+HK-TOKENS.2 | FAILURE | The keep-what-was-stored rule worked per session, not per log file, so a deleted subagent log lost its figures silently. Layer: author; found by the tester. Rule: a recompute that replaces stored figures compares them at the grain of the source file.
+
+HK-TOKENS.2 | SUCCESS | Probing beyond the criteria with deleted and resumed logs found two silent miscounts before delivery. Rule: a recompute is tested with its inputs removed and duplicated.
+
+HK-TOKENS.2 | FAILURE | The completeness flag described the logs, not the attribution, so partial and misassigned figures were stored as complete. Layer: author; found by internal review. Rule: a figure is marked complete only when both its source and its assignment are certain.
+
+HK-TOKENS.2 | SHORTCOMING | In the previous sprints of this day the main session never ran ledger.py start, so their tasks would have had no figures. Layer: author. Rule: /next records the start before the first change of a task.
+
+HK-TOKENS.2 | SUCCESS | The tester ran the new cases against the code before the fix and ten went red. Rule: a new case is shown to fail without the change it covers.
+
+HK-TOKENS.2 | FAILURE | Internal reviewers accepted the sprint while three ways to show wrong figures as complete remained; the external review found them. Layer: internal review. Rule: a completeness flag is reviewed by listing every input that can be malformed, late or smaller.
+
+HK-TOKENS.2 | FAILURE | The window extension added for the verify-then-review flow also applied to windows closed by a block. Layer: author; found by the tester. Rule: an exception to a rule names the exact state it applies to.
+
+HK-TOKENS.2 | FAILURE | Two successive rules for attributing late review work each let other work in. Layer: author; found by internal review. Rule: where attribution is not certain, mark incomplete instead of widening a window.
+
+HK-TOKENS.2 | SUCCESS | Each new case was run against the code before the fix and failed there. Rule: keep that step for every accounting rule.
+
+HK-TOKENS.2 | FAILURE | Three versions of a rule that guessed which task a shared review round belongs to each had a hole. Layer: author. Rule: shared work is reported as shared; no heuristic splits it.
+
+HK-TOKENS.2 | SHORTCOMING | Removing review events from the check also dropped the out-of-order case. Layer: author; found by the tester. Rule: when an event kind is removed from a check, each thing the check caught with it is listed.
 </pre></main></body></html>

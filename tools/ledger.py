@@ -643,8 +643,18 @@ def locked():
             os.close(fd)
 
 
+def _client() -> dict:
+    """The agent session that records an event, when the client names it (tokens are collected per session)."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if sid:
+        return {"session": sid, "client": "claude-code"}
+    if os.environ.get("CLAUDECODE"):
+        return {"client": "claude-code"}
+    return {"client": "codex"} if os.environ.get("CODEX_THREAD_ID") else {}
+
+
 def event(data: dict, kind: str, **kw) -> None:
-    data.setdefault("events", []).append({"at": now(), "kind": kind, **kw})
+    data.setdefault("events", []).append({"at": now(), "kind": kind, **_client(), **kw})
 
 
 def hook_error(data: dict, msg: str) -> None:
@@ -1454,8 +1464,59 @@ def c_review(a, d):
 
 def c_tokens(a, d):
     _, t = find_task(d, a.id)
-    t["tokens"] = {"code": a.code, "tests": a.tests, "docs": a.docs}
+    t["tokens"] = {**(t.get("tokens") or {}), "code": a.code, "tests": a.tests, "docs": a.docs}
     print(f"{a.id} tokens recorded")
+
+
+COLLECTS_USAGE = ("verify", "review", "sprint-close")
+
+
+def collect_usage(report: bool = False) -> bool:
+    """Recompute token usage from the client logs. The logs are read without the ledger lock (they can be large); only
+    the recompute runs under it. A failure never fails the command that triggered it: it is noted, recorded in the
+    ledger as `usage_error` until a later good collection, and answered with False."""
+    started = dt.datetime.now(dt.timezone.utc).astimezone().isoformat(timespec="microseconds")
+    later = lambda value: bool(value) and dt.datetime.fromisoformat(value) > dt.datetime.fromisoformat(started)
+    try:
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:  # `python -I` leaves the script folder out
+            sys.path.insert(0, here)
+        import usage
+        sids = usage.session_ids(load())
+        if not sids:
+            if report:
+                print("ledger: no ledger event names a session; no token usage to collect")
+            return True
+        reads = usage.read_sessions(sids)
+        with locked() as d:
+            result = usage.apply(d, reads, started)
+            if result and not later((d.get("usage_error") or {}).get("at")):
+                d.pop("usage_error", None)
+        if result is None:
+            if report:
+                print("ledger: a later token usage collection is already stored; nothing changed")
+            return True
+        count, complete = result
+        if report:
+            print(f"ledger: token usage of {count} task(s) from {len(sids)} session(s), complete={str(complete).lower()}")
+        elif not complete:
+            print("ledger: note: token usage is incomplete for some figures", file=sys.stderr)
+        return True
+    except (Exception, SystemExit) as e:
+        print(f"ledger: note: token usage not collected ({type(e).__name__}: {e})", file=sys.stderr)
+        try:
+            with locked() as d:
+                values = [t.get("tokens") for s in d.get("sprints", []) for t in s.get("tasks", [])]
+                values.append(d.get("tokens_unassigned"))
+                if not any(later((v or {}).get("collected_at")) for v in values):
+                    d["usage_error"] = {"at": started, "error": type(e).__name__}  # no message: it may hold local paths
+        except (Exception, SystemExit) as again:
+            print(f"ledger: note: the failed collection was not recorded ({type(again).__name__})", file=sys.stderr)
+        return False
+
+
+def c_usage(a, d):
+    return 0 if collect_usage(report=True) else 1
 
 
 REQ_ID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -2351,6 +2412,7 @@ def main(argv=None) -> int:
     x = sub.add_parser("reopen"); x.add_argument("id"); x.add_argument("--reason", required=True)
     x.add_argument("--keep-evidence", action="store_true", help="keep every task's verify and review and the GPT-PM approval (default: clear all of them)")
     sub.add_parser("status")
+    sub.add_parser("usage", help="recompute token usage per task and role from the client session logs")
     x = sub.add_parser("ack-errors"); x.add_argument("--reason", required=True, help="why the open hook errors are acknowledged")
     a = p.parse_args(argv)
     fn = globals()["c_" + a.cmd.replace("-", "_")]
@@ -2393,12 +2455,15 @@ def _warm(a) -> None:
 
 def _run(a, fn) -> int:
     try:
-        if a.cmd in READ_ONLY:
+        if a.cmd in READ_ONLY or a.cmd == "usage":  # usage takes the lock itself, after the slow log reading
             return fn(a, load()) or 0
         _warm(a)
         with locked() as d:
             _under_lock()
-            return fn(a, d) or 0
+            rc = fn(a, d) or 0
+        if a.cmd in COLLECTS_USAGE and not rc:
+            collect_usage()
+        return rc
     except GitError as e:
         if a.cmd == "commit-hook":
             with locked() as d:

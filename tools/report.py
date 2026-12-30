@@ -641,6 +641,75 @@ def sec_active(d: dict, g: Git) -> str:
             + "".join(f"<th>{c}</th>" for c in cols) + "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div></section>")
 
 
+TOKEN_KEYS = ("input", "output", "cache_write", "cache_read")
+TOKEN_NR = "не записано"
+
+
+def token_rows(tokens) -> dict:
+    """{(role, model): [input, output, cache_write, cache_read]} of a collected value; {} when nothing was collected."""
+    rows = {}
+    for role, models in ((tokens or {}).get("by_role") or {}).items():
+        for model, c in models.items():
+            rows[(role, model)] = [int(c.get(k) or 0) for k in TOKEN_KEYS]
+    return rows
+
+
+def token_cells(rows: dict) -> str:
+    if not rows:
+        return f'<td colspan="4" class="muted">{TOKEN_NR}</td>'
+    return "".join(f'<td>{sum(col):,}</td>'.replace(",", "\u00a0") for col in zip(*rows.values()))
+
+
+def token_line(label: str, tokens, rows: dict) -> str:
+    """One table row; `label` is ready HTML."""
+    notes = []
+    if rows and not tokens.get("complete"):
+        notes.append("данные неполные")
+    manual = [f"{k}: {tokens[k]}" for k in ("code", "tests", "docs") if tokens and k in tokens]
+    if manual:
+        notes.append("внесено вручную — " + ", ".join(manual))
+    detail = "".join(f"<tr><td>{E(role)} / {E(model)}</td>{token_cells({(role, model): v})}</tr>"
+                     for (role, model), v in sorted(rows.items()))
+    if detail:
+        label += f'<details><summary>По ролям и моделям</summary><table><tbody>{detail}</tbody></table></details>'
+    return f'<tr><td>{label}</td>{token_cells(rows)}<td>{E("; ".join(notes))}</td></tr>'
+
+
+def sec_tokens(d: dict) -> str:
+    head = ("<thead><tr><th>Задача</th><th>Ввод</th><th>Вывод</th><th>Запись в кэш</th><th>Чтение из кэша</th>"
+            "<th>Примечание</th></tr></thead>")
+    out = []
+    failed = d.get("usage_error")  # the last collection failed: no stored figure is final
+    shown = lambda v: {**v, "complete": False} if failed and v else v or {}
+    stamp = lambda v: str(v)[:19].replace("T", " ") + " " + str(v)[-6:]
+    values = [t.get("tokens") for s in d.get("sprints", []) for t in s.get("tasks", [])] + [d.get("tokens_unassigned")]
+    times = [v["collected_at"] for v in values if v and v.get("collected_at")]
+    if times:
+        out.append(f'<p class="muted">Данные собраны: {E(stamp(max(times)))}</p>')
+    if failed:
+        out.append(f'<p><b>Последний сбор не удался</b> ({E(stamp(failed.get("at")))}, {E(failed.get("error", NR))}): '
+                   'цифры ниже могут быть устаревшими.</p>')
+    for s in d.get("sprints", []):
+        lines, total, partial = [], {}, False
+        for t in s.get("tasks", []):
+            tokens = shown(t.get("tokens"))
+            rows = token_rows(tokens)
+            partial |= not rows or not tokens.get("complete")
+            for key, v in rows.items():
+                total[key] = [a + b for a, b in zip(total.get(key, [0] * len(TOKEN_KEYS)), v)]
+            lines.append(token_line(f'<code>{E(t.get("id", NR))}</code> {E(t.get("title", ""))}', tokens, rows))
+        lines.append(token_line("<b>Итого по спринту</b>", {"complete": not partial}, total))
+        out.append(f'<details{" open" if s.get("state") != "closed" and total else ""}><summary>Спринт {E(s.get("id", NR))}: '
+                   f'{"есть данные" if total else TOKEN_NR}</summary><div class="wrap"><table>{head}<tbody>{"".join(lines)}'
+                   "</tbody></table></div></details>")
+    rest = shown(d.get("tokens_unassigned"))
+    out.append(f'<div class="wrap"><table>{head}<tbody>'
+               + token_line("<b>Не отнесено ни к одной задаче</b> (все спринты)", rest, token_rows(rest)) + "</tbody></table></div>")
+    return ('<section class="panel" id="tokens"><h2>Расход токенов</h2><p class="muted">Считается по журналам сессий '
+            'Claude Code; расход других клиентов сюда не входит. Общий круг '
+            'ревью спринта не относится ни к одной задаче и стоит в строке «Не отнесено».</p>' + "".join(out) + "</section>")
+
+
 def running_agents(root: Path) -> list[dict] | None:
     """Unfinished entries of agents/active.json (written by agent_visibility.py) that belong to this project. Read-only copy
     of the small reader: same state folder rule as _agentio (HARNESS_HOOK_STATE, else the machine config, else
@@ -829,7 +898,7 @@ def render(d: dict, root, out: Path | None = None, catalog=_AUTO_DOCUMENT_CATALO
     f = gather(d, g)
     title = f'{d.get("project", NR)} — программа и все спринты'
     body = (sec_hero(d, f, root) + sec_provenance(d, f, root) + sec_documents(catalog, out) + sec_program(f)
-            + sec_scope_split(d, root) + sec_sprints(d, g) + sec_active(d, g) + sec_agents(root)
+            + sec_scope_split(d, root) + sec_sprints(d, g) + sec_active(d, g) + sec_tokens(d) + sec_agents(root)
             + sec_stories(d) + sec_freshness(d, f, root) + sec_updates(d, g, f))
     return ("<!doctype html>\n" + MARKER + '\n<html lang="ru"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
