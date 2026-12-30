@@ -1,6 +1,6 @@
 # Design: one event format and client adapters (proposal 6 of the harness review)
 
-Status: draft, waiting for the operator's decision on scope. Written 2026-12-30 from a read-only architect analysis;
+Status: stages 1 to 3 accepted on 2026-12-30 (sprint HK-EVENTS); stage 4 deferred. Written from a read-only architect analysis;
 nothing was run or implemented.
 
 ## What is already common
