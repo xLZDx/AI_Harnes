@@ -490,6 +490,53 @@ def test_i5_codex_stops_before_any_change_when_prompts_or_hooks_is_a_file():
         _expect_refusal("codex", home, snap, str((home / ".codex" / name).resolve()) + " is a file")
 
 
+# ---- files written whole: AGENTS.md, hooks.json and hooks.json.tmp must be plain files --------------------
+
+def _refuses_wrong_kind(name, kind, build=None):
+    home, snap = _new_home("codex")
+    if name != "AGENTS.md":
+        S._w(home / ".codex" / "AGENTS.md", "old rules\n")  # an installation would overwrite it
+    target = home / ".codex" / name
+    if kind == "folder":
+        S._w(target / "inside.txt", "mine\n")
+        _expect_refusal("codex", home, snap, f"{target.parent.resolve() / name} is not a plain file", build=build)
+        return
+    outside = h.fresh("au_outside")
+    S._w(outside / "keep.txt", "outside\n")
+    if S._link(outside, target) is None:
+        raise h.Skip("neither a symlink nor a junction can be made")
+    try:
+        before = S._listing(outside)
+        _expect_refusal("codex", home, snap, f"{target.parent.resolve() / name} is a link", build=build)
+        assert S._listing(outside) == before, "wrote or moved through the link"
+    finally:
+        if os.path.lexists(target):  # a broken installer may remove the link itself
+            os.rmdir(target)
+
+
+def test_i6_codex_stops_before_any_change_when_a_whole_file_is_a_folder_or_a_link():
+    for name in ("AGENTS.md", "hooks.json", "hooks.json.tmp"):
+        for kind in ("folder", "link"):
+            try:
+                _refuses_wrong_kind(name, kind)
+            except AssertionError as e:
+                raise AssertionError((name, kind, str(e))) from e
+
+
+def test_i6_codex_leaves_a_plain_file_named_like_a_dropped_skill_and_reports_it():
+    home, snap = _new_home("codex")
+    skill = S._dropped()[1]
+    path = home / ".codex" / "skills" / skill
+    S._w(path, "mine, a plain file\n")
+    r = _run_install("codex", home, snap)
+    assert r.rc == 0, r.all
+    assert path.is_file() and path.read_bytes() == b"mine, a plain file\n", r.all
+    assert not (snap / "moved-out" / "skills" / skill).exists(), r.all
+    left = [x for x in r.out.splitlines() if x.startswith("dropped from the harness but left in place")]
+    assert [x.rsplit(": ", 1)[1] for x in left] == [f"skills/{skill}"], r.out
+    assert f"moved into the snapshot (dropped from the harness): skills/{skill}" not in r.out, r.out
+
+
 # ---- A4 -------------------------------------------------------------------
 
 DROPPED_LINE = "  dropped from the harness but still installed: "

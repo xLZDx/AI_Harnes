@@ -1226,3 +1226,5 @@ HK-SYNC.1 | SHORTCOMING | A new check in the delivery path asked git about every
 HK-SYNC.2 | FAILURE | Four internal review rounds looked at links and missed that a name from the manifest was matched against whatever had that name, a folder included; the external sprint review found it. Layer: internal review. Rule: before an installer moves or removes anything, check the kind of the target (plain file or folder as expected) as well as its name and links.
 
 HK-SYNC.2 | SHORTCOMING | The link and kind check was added folder by folder over two rounds, and the single files the installer writes whole came last. Layer: author. Rule: a pre-flight check is written from the list of every path the installer writes or removes, taken from the code, not from the report of the last defect.
+
+HK-SYNC.2 | SUCCESS | Asking the tester to remove the new check and see which tests stay green showed at once that nothing covered it. Rule: a new refusal is accepted only with a test that goes red when the refusal is removed.
