@@ -2132,3 +2132,7 @@ Decision: proposal 5 is done as measurement: seeded-defect run of four reviewer 
 ## 2026-12-30 HK-V1: the drift command covers every installed file
 
 Decision: tools/audit_projects.py takes the installed-file lists from tools/build.py instead of its own list of four, and gets --drift, which prints only what differs and exits 1, 0 or 2. The audit's TOOL_FILES name stays because a test uses it.
+
+## 2026-12-30 HK-V1: review findings fixed, tests added
+
+Decision: --drift also compares harness/routing.json, harness/manifest.json and the git hooks, checks Antigravity skills.json against the active version and exits 2 on an unreadable file. Changed existing tests, with reasons: test_s13_audit.py fixture copies every installed file and expects the pre-push hook to count in tools_current; test_hk_sync_install.py fixture rewrites paths in skills.json. --drift ignores --json and --project (minor, open).

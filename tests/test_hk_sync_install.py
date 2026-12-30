@@ -176,8 +176,12 @@ def _home():
     text = hooks.read_text(encoding="utf-8")
     recorded = set(re.findall(r'([A-Za-z]:/[^"\\ ]+?)/\.gemini/config/', text))
     assert len(recorded) == 1, ("the Antigravity registration names another layout", recorded)
-    hooks.write_text(text.replace(recorded.pop() + "/.gemini/", dst.as_posix() + "/.gemini/"), encoding="utf-8",
-                     newline="\n")
+    old = recorded.pop() + "/.gemini/"
+    hooks.write_text(text.replace(old, dst.as_posix() + "/.gemini/"), encoding="utf-8", newline="\n")
+    skills = hooks.with_name("skills.json")  # HK-V1: the audit compares its folder with the one hooks.json runs
+    registered = skills.read_text(encoding="utf-8")
+    assert old in registered, ("skills.json names another layout", registered)
+    skills.write_text(registered.replace(old, dst.as_posix() + "/.gemini/"), encoding="utf-8", newline="\n")
     return dst, hooks
 
 

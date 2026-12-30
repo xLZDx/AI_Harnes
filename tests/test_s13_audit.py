@@ -106,10 +106,22 @@ def _mk_project(root, name, current=True, tools="current", prepush="current", wo
     if tools != "none":
         for n in au.TOOL_FILES:
             shutil.copyfile(TOOLS / n, t / n)
+        for n in au.installer.LESSON_MODULES:  # HK-V1: tools_current compares every installed file
+            shutil.copyfile(HOOKS / n, t / n)
+        (t / "report").mkdir()
+        for n in au.installer.REPORT_ASSETS:
+            shutil.copyfile(HOOKS.parent / "report" / n, t / "report" / n)
+        (t / "harness").mkdir()
+        for n in ("routing.json", "manifest.json"):
+            shutil.copyfile(HOOKS.parent / n, t / "harness" / n)
+        (t / "githooks").mkdir()
+        for n in au.installer.HOOKS:
+            if n != "pre-push":  # pre-push follows the `prepush` argument below
+                shutil.copyfile(TOOLS / "githooks" / n, t / "githooks" / n)
         if tools == "stale":
             (t / "ledger.py").write_bytes((TOOLS / "ledger.py").read_bytes() + b"\n# stale\n")
     if prepush != "none":
-        (t / "githooks").mkdir()
+        (t / "githooks").mkdir(exist_ok=True)
         shutil.copyfile(TOOLS / "githooks" / "pre-push", t / "githooks" / "pre-push")
         if prepush == "stale":
             with open(t / "githooks" / "pre-push", "ab") as f:
@@ -222,7 +234,8 @@ def test_stale_prepush_fails():
     _mk_project(root, "p", prepush="stale")
     _, c = _cells(root, home, "p")
     assert c["prepush_current"]["status"] == "FAIL" and "differs" in c["prepush_current"]["detail"], c["prepush_current"]
-    assert c["tools_current"]["status"] == "OK"
+    # HK-V1: tools_current now compares every installed file, so it names the stale hook too, and only it
+    assert c["tools_current"] == {"status": "FAIL", "detail": "stale githooks/pre-push"}, c["tools_current"]
 
 
 def test_hooks_path_unset_and_wrong_target_fail():

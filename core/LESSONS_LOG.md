@@ -1355,3 +1355,6 @@ Facts: all four roles found all ten defects. Root cause: single-file textbook ca
 
 ## 2026-12-30 HK-V1: FAILURE the drift check compared four of the installed files
 Facts: the audit reported projects as current while eight installed tools, the lesson modules and report assets were never compared. Root cause: a second hand-kept list. Layer: author, earlier sprints. Rule: a check of installed files takes its list from the installer.
+
+## 2026-12-30 HK-V1: FAILURE the first drift command could report nothing while files differed
+Facts: routing, git hooks and Antigravity settings were not compared. Root cause: author followed the build lists and missed files copied outside them. Layer: reviewer. Rule: compare against what the installer writes, checked by listing an installed folder.
