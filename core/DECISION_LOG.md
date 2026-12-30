@@ -2020,3 +2020,5 @@ HK-TOKENS.1 (2026-12-30): new tools/usage.py reads only usage, model, id and tim
 HK-TOKENS.2 (2026-12-30): events carry session and client; usage is attributed by task windows within a session and stored by recompute on verify, review, sprint-close and 'ledger.py usage'; what falls outside a window is unassigned, not spread. Rejected: collecting in the commit hook (slow inside git). Codex usage is not read yet.
 
 HK-TOKENS.3 (2026-12-30): the report gets a token section with per task, sprint and unassigned totals; no money, because pricing.py was last checked in July.
+
+HK-TOKENS.4 (2026-12-30): ds-help gives both the slash and the dollar form of the skill names (B190).
