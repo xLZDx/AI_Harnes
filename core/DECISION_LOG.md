@@ -2054,3 +2054,33 @@ HK-FIX.1 (2026-12-30): B195-B197 fixed: events without a session mark the task i
 HK-FIX.2 (2026-12-30): a reminder record that cannot be reset is shown again (B189).
 
 HK-FIX tests (2026-12-30, at ba06e76): six files, 133 cases, 0 failed; new cases red on cdb92e3. Changed on purpose: the older-read case no longer uses a year-2099 time, which is now invalid (B197). The report sentence was too broad (tester) and now names the open window.
+
+HK-FIX delivered and installed (2026-12-30). PR 44 merged at 3392354, approved head 081a187 (GPT-PM request aa93925b, no blocker or major). Snapshots D:/Backup/harness-snap-20261230-fix-{claude,codex,cline,antigravity} and -project-tools; drift check exits 0; 23 of 24 projects current (ERP_MCP: B186).
+
+## 2026-12-30 HK-EVIDENCE: design of the evidence guard
+
+Decision: the operator ordered harness review proposals 3 to 7 ("do all of 3-7"). Sprint HK-EVIDENCE takes proposal 3, option 1: a PreToolUse guard against edits and shell writes of the evidence files, plus adversarial tests. All architect findings are adopted (project-level client settings, redirect targets, movable locations, core.hooksPath, temporary repositories). Rejected for now: option 2 (signatures without a separate account give no boundary) and option 3 (creating a Windows account is the operator's action). Known consequence: the update-config skill can no longer edit settings while the guard is on.
+
+## 2026-12-30 HK-E1, HK-E2: evidence guard implemented
+
+Decision: harness/hooks/evidence_guard.py denies file-tool edits and shell writes of the evidence files named in docs/DESIGN_EVIDENCE_PROTECTION.md, registered with go_gate's matchers, with one line in CORE.md. go_gate._is_throwaway_path was not reused for the temporary-folder exemption: it never exempts anything inside a git repository and trusts extra temporary roots, so test fixtures would have been blocked. Accepted gaps reported by the implementer (xargs, PowerShell pipeline into Remove-Item, .NET IO calls, git apply and patch, archive extraction, a whole path held in a variable) go to the adversarial tests and the design gap list.
+
+## 2026-12-30 HK-E2: five defects of the first tester round fixed
+
+Decision: find with -delete or -exec rm, PowerShell -Path:value and assignments in front of a command, git commands naming a parent folder, and the false denial of tar -c are fixed in harness/hooks/evidence_guard.py. Git naming a parent folder of a protected file counts as a write (the design left it open).
+
+## 2026-12-30 HK-EVIDENCE: reviewer findings fixed, tests added
+
+Decision: all findings of code-reviewer, silent-failure-hunter and python-reviewer are fixed in one batch (errors isolated per target and segment, index-only and dry-run git commands allowed, the minor parsing items). New tests tests/test_hk_evidence.py and tests/test_hk_evidence_adversarial.py. Changed existing test tests/test_s54_hook_group.py: cases c1 and c6 compare against build ref f2ec681, which predates this hook, so they leave out only evidence_guard.py and assert it is the single added Codex entry; no other check is weakened.
+
+## 2026-12-30 HK-EVIDENCE: second review round, five more shell forms closed
+
+Decision: the delta review of e8769d0 found two bypasses (a PowerShell line ending in a here-string opener dropped the rest of the command; tar -cf could overwrite a protected file) and three smaller ones; all five are fixed in harness/hooks/evidence_guard.py.
+
+## 2026-12-30 HK-EVIDENCE: four majors of the external review fixed
+
+Decision: GPT-PM approved 85c7368 with four majors (index-only git reset denied, symbolic links denied, temp exemption by location only, nested repositories missed by folder removal); all are fixed before delivery, together with the hard link and junction forms the tester then found. The non-blocking approval was not used to ship them. Changed existing test case in tests/test_hk_evidence.py: 'git reset HEAD <ledger>' moved from the denied to the allowed list, because it writes only the index.
+
+## 2026-12-30 HK-EVIDENCE: writing through a link made in the same command is an accepted gap
+
+Decision: recorded in the design instead of being chased, like the other forms a command parser cannot follow (variables, scripts). Rejected: resolving links that do not exist yet inside one command, which adds parsing to a guard that is stated not to be a boundary.

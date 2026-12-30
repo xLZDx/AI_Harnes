@@ -1296,3 +1296,26 @@ HK-FIX.1 | SUCCESS | Deferred findings were closed the same night from their bac
 HK-FIX.2 | SUCCESS | A failure path named by the external reviewer got its own handling. Rule: a suppression fails towards showing.
 
 HK-FIX.1 | SHORTCOMING | A report sentence claimed more than the code does. Layer: author; found by the tester. Rule: a sentence about a rule carries the rule's whole condition.
+
+HK-FIX.1 | SUCCESS | A small sprint of backlog rows passed all reviews and the external review on the first round. Rule: keep fix sprints small.
+
+## 2026-12-30 HK-EVIDENCE: SUCCESS design review before code
+Facts: the architect found before any code that reusing rules_gate.analyze() would drop redirect targets and that project-level hook settings were unprotected. Why it worked: the design was reviewed against the real parser code. Layer: reviewer. Rule: have a design that reuses a command parser checked against what that parser throws away.
+
+## 2026-12-30 HK-E1, HK-E2: SHORTCOMING shell guard is a speed bump
+Facts: several shell forms still write protected files. Root cause: a command parser cannot see every writer. Layer: author (stated in the design). Rule: never report a shell-parsing guard as a security boundary; list what it does not stop.
+
+## 2026-12-30 HK-E2: FAILURE common shell forms passed the guard
+Facts: the tester found find -delete, Remove-Item -Path: and an assigned Remove-Item allowed, and tar -c denied. Root cause: the author diagnosed only the forms the author thought of; flags compared in lower case. Layer: tests (tester). Rule: for a command guard, try each verb with attached-value flags, an assignment in front and a case-sensitive flag pair before calling it done.
+
+## 2026-12-30 HK-EVIDENCE: FAILURE one unreadable folder switched the whole guard off
+Facts: two reviewers found that a PermissionError on one target let every later write in the same command through. Root cause: one catch-all around the whole decision in a fail-open hook. Layer: reviewers (author and tester missed it). Rule: in a fail-open guard, isolate errors per checked item so that a later deny still wins.
+
+## 2026-12-30 HK-EVIDENCE: FAILURE the fix batch opened a new bypass
+Facts: the here-string masking added for a false denial let every later line of a PowerShell command go unchecked. Root cause: the fix treated any line ending as an opener without quote or comment context. Layer: reviewer (delta round). Rule: after a fix that removes text from a command before analysis, review it for what else it removes.
+
+## 2026-12-30 HK-EVIDENCE: SHORTCOMING internal review accepted two false denials and two holes
+Facts: the external review found four majors after three internal reviewers. Root cause: the delta rounds were scoped to the previous findings, and one test asserted the wrong expectation. Layer: external reviewer. Rule: when a test expects a denial, state which file content the command changes; if none, it is a false denial.
+
+## 2026-12-30 HK-EVIDENCE: SHORTCOMING allowing symbolic links opened a write-through form
+Facts: allowing symbolic links, asked by the external review, lets one command create a link and write through it. Root cause: removing a false denial trades against coverage. Layer: reviewer. Rule: when loosening a guard, state in the same change what the loosening lets through.
