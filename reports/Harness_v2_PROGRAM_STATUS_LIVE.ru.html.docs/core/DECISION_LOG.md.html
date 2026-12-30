@@ -2138,4 +2138,8 @@ Decision: tools/audit_projects.py takes the installed-file lists from tools/buil
 ## 2026-12-30 HK-V1: review findings fixed, tests added
 
 Decision: --drift also compares harness/routing.json, harness/manifest.json and the git hooks, checks Antigravity skills.json against the active version and exits 2 on an unreadable file. Changed existing tests, with reasons: test_s13_audit.py fixture copies every installed file and expects the pre-push hook to count in tools_current; test_hk_sync_install.py fixture rewrites paths in skills.json. --drift ignores --json and --project (minor, open).
+
+## 2026-12-30 HK-V1: a codex audit test no longer depends on the operating system
+
+Decision: in tests/test_s15_codex_audit.py, case test_codex_app_server_start_failure_and_invalid_response_fail_closed now patches au._kill_process_tree to return no warnings for its three fake processes. Why: the fake has no pid, so on Windows the process-tree cleanup added a warning to the error message and the exact-message assertion failed. Assertions are unchanged. Rejected: giving the fake a pid, because taskkill would then hit a real process.
 </pre></main></body></html>

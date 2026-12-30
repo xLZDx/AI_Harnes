@@ -206,14 +206,16 @@ def test_codex_app_server_start_failure_and_invalid_response_fail_closed():
         json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"data": None}}),
     ])
     with patch.object(au, "_codex_executable", return_value="codex.exe"), \
-            patch.object(au.subprocess, "Popen", return_value=fake):
+            patch.object(au.subprocess, "Popen", return_value=fake), \
+            patch.object(au, "_kill_process_tree", return_value=[]):
         result, error = au.codex_hooks_list([Path("C:/project")])
     assert result == {}
     assert error == "Codex app-server hooks/list response has no result.data list"
 
     malformed = FakeProcess(["[]"])
     with patch.object(au, "_codex_executable", return_value="codex.exe"), \
-            patch.object(au.subprocess, "Popen", return_value=malformed):
+            patch.object(au.subprocess, "Popen", return_value=malformed), \
+            patch.object(au, "_kill_process_tree", return_value=[]):
         result, error = au.codex_hooks_list([Path("C:/project")])
     assert result == {}
     assert error is not None and "not an object" in error.lower()
@@ -221,6 +223,7 @@ def test_codex_app_server_start_failure_and_invalid_response_fail_closed():
     hanging = FakeProcess([])
     with patch.object(au, "_codex_executable", return_value="codex.exe"), \
             patch.object(au.subprocess, "Popen", return_value=hanging), \
+            patch.object(au, "_kill_process_tree", return_value=[]), \
             patch.object(au, "_codex_rpc_response", side_effect=[{}, TimeoutError("response timeout")]):
         result, error = au.codex_hooks_list([Path("C:/project")])
     assert result == {}

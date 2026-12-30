@@ -1360,4 +1360,7 @@ Facts: the audit reported projects as current while eight installed tools, the l
 
 ## 2026-12-30 HK-V1: FAILURE the first drift command could report nothing while files differed
 Facts: routing, git hooks and Antigravity settings were not compared. Root cause: author followed the build lists and missed files copied outside them. Layer: reviewer. Rule: compare against what the installer writes, checked by listing an installed folder.
+
+## 2026-12-30 HK-V1: SHORTCOMING a test depended on the operating system
+Facts: a codex audit test with a fake process without a pid failed on Windows. Root cause: the platform-specific process-tree cleanup was not patched out. Layer: tester. Rule: a test with a fake process also replaces the OS call that acts on it.
 </pre></main></body></html>
