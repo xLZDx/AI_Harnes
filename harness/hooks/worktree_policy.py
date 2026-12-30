@@ -6,7 +6,9 @@
       creating session, path and starting HEAD. Commands that run on a remote host (ssh ...) are not covered.
   Stop: a registered scratch worktree created by THIS session whose branch has own commits and is already merged into
       the default branch must be removed before the turn ends (blocks once per message).
-  UserPromptSubmit: non-blocking reminder about scratch worktrees (any session) that are merged or older than 24 h.
+  UserPromptSubmit: non-blocking reminder about scratch worktrees (any session) that are merged or older than 24 h,
+      in Claude Code given once per session, again after a context compaction, when its text changes and when it comes
+      back after having nothing to report; in Codex given on every prompt.
 
 Removal itself stays with the assistant, after the checks in CLAUDE.md section 9 (merged, clean incl. ignored, no process
 in the folder, no junctions). This hook never deletes anything.
@@ -485,9 +487,12 @@ def prompt(data):
                 ctx += f" Note: the merge check failed for {len(unchecked)} folder(s); they were not checked."
         if SKIPPED_LINES:
             ctx += f" Note: {SKIPPED_LINES} corrupt ledger line(s) were skipped."
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}},
-                         ensure_ascii=False))
+        if not agentio.already_shown("worktree_policy", data, ctx):
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}},
+                             ensure_ascii=False), flush=True)
+            agentio.remember_shown("worktree_policy", data, ctx)
         sys.exit(0)
+    agentio.forget_shown(data.get("session_id"), "worktree_policy")  # the same text coming back is shown again
 
 
 def main():

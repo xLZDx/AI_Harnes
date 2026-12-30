@@ -66,7 +66,7 @@ def _refuse(d, rid, *needles, head=None, target="main"):
 def _rows(d, rid, inbound):
     """A request of its own shape: the outbound row with the right scope and marker, then the given inbound rows."""
     rows = [{"direction": "outbound", "reviewRequestId": rid, "project": d.repo.name,
-             "text": "HARNESS_REVIEW_SCOPE: SPRINT S1\n" + d.marker()}]
+             "text": "HARNESS_REVIEW_SCOPE: SPRINT S1\n" + d.marker() + f"HEAD: {h.head(d.repo)}\n"}]
     for extra in inbound:
         rows.append({"direction": "inbound", "reviewRequestId": rid, "project": d.repo.name, **extra})
     with open(d.pm, "a", encoding="utf-8") as f:
@@ -165,7 +165,7 @@ def test_approve_and_push_are_refused_for_a_changed_base():
     _evidence(d)
     head = h.head(d.repo)
     stale_marker = next(r["text"] for r in map(json.loads, d.pm.read_text(encoding="utf-8").splitlines())
-                        if r["direction"] == "outbound" and r["reviewRequestId"] == rid).split("\n", 1)[1]
+                        if r["direction"] == "outbound" and r["reviewRequestId"] == rid).split("\n", 1)[1].split("HEAD: ")[0]
     _refuse(d, d.reply("SPRINT S1", head, stale_marker), "HARNESS_DELIVERY_BASE")  # reviewed on the old base
     ok(d.ledger(*_approve_args(d, _sprint_reply(d))))
     ok(d.push())  # approved for this base: the push goes through, so the refusal below is caused by the new base
@@ -200,7 +200,7 @@ def test_task_commit_outside_the_outgoing_history_needs_a_valid_supersession():
     _refuse(d, _sprint_reply(d), "not an ancestor")
     rid = "00000000-0000-4000-8000-00000000000a"
     rows = [{"direction": "outbound", "reviewRequestId": rid, "project": d.repo.name,
-             "text": f"HARNESS_REVIEW_SCOPE: {scope}\n" + d.marker()},
+             "text": f"HARNESS_REVIEW_SCOPE: {scope}\n" + d.marker() + f"HEAD: {head}\n"},
             {"direction": "inbound", "reviewRequestId": rid, "project": d.repo.name, "correlated": True,
              "replyId": "sup", "text": f"VERDICT: APPROVE\nHEAD: {head}\nSUPERSEDE: {lost} \u2192 {replacement}\n"}]
     with open(d.pm, "a", encoding="utf-8") as f:

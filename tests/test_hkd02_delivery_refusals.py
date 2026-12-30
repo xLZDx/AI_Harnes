@@ -76,7 +76,7 @@ class Delivery:
         rid = str(uuid.uuid4())
         head_text = f"HARNESS_REVIEW_SCOPE: {scope}\n" if scope else "review\n"
         rows = [
-            {"direction": "outbound", "reviewRequestId": rid, "project": self.repo.name, "text": head_text + marker},
+            {"direction": "outbound", "reviewRequestId": rid, "project": self.repo.name, "text": head_text + marker + f"HEAD: {sha}\n"},
             {"direction": "inbound", "reviewRequestId": rid, "project": self.repo.name, "correlated": True,
              "replyId": "r-" + rid, "text": f"VERDICT: APPROVE\nHEAD: {sha}\n"},
         ]

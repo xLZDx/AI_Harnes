@@ -150,7 +150,7 @@ class Box:
                 "head_at_stop": head, "product_diff_hash": digest, "snapshot_ok": ok, "snapshot_version": version}
 
     def pm_rows(self, rid, sha, scope=None, marker="", verdict="APPROVE"):
-        text = (f"HARNESS_REVIEW_SCOPE: {scope}\n" if scope else "Review this HEAD for delivery.\n") + marker + "\n"
+        text = (f"HARNESS_REVIEW_SCOPE: {scope}\n" if scope else "Review this HEAD for delivery.\n") + marker + f"\nHEAD: {sha}\n"
         rows = [{"direction": "outbound", "reviewRequestId": rid, "project": "proj", "text": text},
                 {"direction": "inbound", "reviewRequestId": rid, "project": "proj", "correlated": True,
                  "replyId": "reply-" + rid[-4:], "text": f"VERDICT: {verdict}\nHEAD: {sha}\n"}]

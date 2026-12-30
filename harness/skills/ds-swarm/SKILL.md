@@ -1,6 +1,7 @@
 ---
 name: ds-swarm
 description: Split a wide task into separable pieces. Use only when the operator explicitly invokes ds-swarm.
+disable-model-invocation: true
 ---
 
 # Split a wide task into separable pieces

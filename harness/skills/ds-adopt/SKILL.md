@@ -1,6 +1,7 @@
 ---
 name: ds-adopt
 description: Take over an existing change. Use only when the operator explicitly invokes ds-adopt.
+disable-model-invocation: true
 ---
 
 # Take over an existing change

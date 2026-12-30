@@ -5,7 +5,8 @@ is reachable from the default branch; it has its own commits (tip differs from t
 or is older than HARNESS_WORKTREE_MIN_AGE_H hours (default 2); `git status --ignored --porcelain`
 succeeds and is empty; `git worktree remove` (no --force) succeeds. Windows refuses to delete a
 folder a running process uses, so a busy worktree stays. Every skip is printed with its reason;
-the exit code is 1 when a git call failed. Kill switch: HARNESS_WORKTREE_GC=off.
+the exit code is 1 when a git call failed. Nothing with a `_quarantine` folder in its path is removed: only the operator empties it.
+Kill switch: HARNESS_WORKTREE_GC=off.
 """
 from __future__ import annotations
 
@@ -60,6 +61,10 @@ def main() -> int:
     for w in items:
         path = Path(w.get("worktree", "")).resolve()
         if SCRATCH not in path.parents:
+            continue
+        # filled by scratch_cleanup.py; matched by name, so a scratch root set higher still protects it
+        if any(part.lower() == "_quarantine" for part in path.parts):
+            print(f"keep {path}: in quarantine, only the operator empties it")
             continue
         try:
             if not path.is_dir():

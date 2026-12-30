@@ -1,6 +1,7 @@
 ---
 name: ds-jury
 description: Compare judgments from independent reviewers. Use only when the operator explicitly invokes ds-jury.
+disable-model-invocation: true
 ---
 
 # Compare judgments from independent reviewers

@@ -1,6 +1,7 @@
 ---
 name: ds-ship
 description: Deliver a reviewed change through the project workflow. Use only when the operator explicitly invokes ds-ship.
+disable-model-invocation: true
 ---
 
 # Deliver a reviewed change through the project workflow

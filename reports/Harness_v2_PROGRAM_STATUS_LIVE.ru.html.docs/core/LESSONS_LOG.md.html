@@ -1230,4 +1230,26 @@ HK-SYNC.2 | FAILURE | Four internal review rounds looked at links and missed tha
 HK-SYNC.2 | SHORTCOMING | The link and kind check was added folder by folder over two rounds, and the single files the installer writes whole came last. Layer: author. Rule: a pre-flight check is written from the list of every path the installer writes or removes, taken from the code, not from the report of the last defect.
 
 HK-SYNC.2 | SUCCESS | Asking the tester to remove the new check and see which tests stay green showed at once that nothing covered it. Rule: a new refusal is accepted only with a test that goes red when the refusal is removed.
+
+HK-SYNC.1 | FAILURE | `ledger.py approve` accepted a review request that the push gate refused (two HEAD lines in the request), so the mismatch showed only at push. Layer: delivery gate. Rule: a review request names the reviewed commit on one line only, and the two readers of one approval must apply the same conditions (HK-CONTEXT.4).
+
+HK-SYNC.3 | SHORTCOMING | `worktree_gc.py` treats the scratch `_quarantine` folder like any worktree and removed two quarantined copies after a merge. Layer: none; seen in the merge output. Rule: every cleaner states which folders it never touches, and a test holds it (HK-CONTEXT.4).
+
+HK-CONTEXT.4 | SUCCESS | The two faults seen during the HK-SYNC delivery became a task of the next sprint the same hour, with the gate&#x27;s own condition copied instead of a second rule being written. Rule: two readers of one approval share their conditions.
+
+HK-CONTEXT.1 | SHORTCOMING | Two reminders were injected on every prompt, about 120 times each in one session, since they were written. Layer: design; no measurement of repeated hook output. Rule: a reminder states how often it is shown, once per session unless a test needs more.
+
+HK-CONTEXT.2 | SHORTCOMING | Reference material sat in the permanent rules file of every session of every client. Layer: design. Rule: the permanent file holds bans, safety, delivery and a pointer that says when to read the rest.
+
+HK-CONTEXT.3 | SHORTCOMING | 29 skills meant only for the operator stayed in the model&#x27;s list and cost about 2,900 characters in every session. Layer: design. Rule: a skill the operator alone invokes is hidden from the model.
+
+HK-CONTEXT.2 | FAILURE | A whole section was moved on demand with three prohibitions inside it; the tester&#x27;s sentence check found one. Layer: author. Rule: before moving text out of the permanent rules, every sentence with never, do not or every is listed and stays.
+
+HK-CONTEXT.4 | SHORTCOMING | The stricter approve condition broke the request fixtures of eight old test files. Layer: author. Rule: a new condition on a shared input is searched for in the tests before the commit.
+
+HK-CONTEXT.1 | FAILURE | Suppressing a repeated reminder relied on PreCompact clearing the record in a client where nobody had seen that event fire. Layer: internal review. Rule: an output is suppressed only where the event that restores it has been seen to work.
+
+HK-CONTEXT.3 | SHORTCOMING | Skills were hidden with a key only Claude Code is known to read. Layer: author. Rule: a setting is written per client, with each client&#x27;s own documented mechanism.
+
+HK-CONTEXT.1 | SUCCESS | The tester removed each new behaviour on a throwaway copy and saw its test go red. Rule: a fix is accepted with a test that fails without it.
 </pre></main></body></html>

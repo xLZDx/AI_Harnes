@@ -1,6 +1,7 @@
 ---
 name: ds-design
 description: Design a new user interface. Use only when the operator explicitly invokes ds-design.
+disable-model-invocation: true
 ---
 
 # Design a new user interface

@@ -1460,6 +1460,7 @@ def c_tokens(a, d):
 
 REQ_ID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 HEAD_LINE = re.compile(r"^[\s*#>_]*HEAD\s*:\s*`?([0-9a-f]{7,64})", re.I | re.M)
+REQUEST_HEAD_LINE = re.compile(r"^[\s*#>_]*HEAD\s*:\s*`?([0-9a-f]{7,64})`?\s*$", re.I | re.M)  # as in _pm_approval.py
 # Reading a GPT-PM reply. Two questions with two different duties:
 #  * Does it approve? Only when it has an APPROVE line and nothing in it can be read as a refusal. This side is at least
 #    as strict as before the other verdicts existed and as the push hook's reader (harness/hooks/_pm_approval.py).
@@ -1543,14 +1544,14 @@ def pm_bridge_messages() -> Path | None:
 
 def find_pm_review(request_id: str, h: str, project: str, scope: str | None = None,
                    verdicts: tuple[str, ...] = ("APPROVE",), reject_scoped: bool = False,
-                   delivery_scope: tuple[str, str, str] | None = None
+                   delivery_scope: tuple[str, str, str] | None = None, full_request_head: bool = False
                    ) -> tuple[str | None, str, str | None]:
     """Return (reply ID, error, verdict) for the latest correlated GPT-PM reply matching the requested scope and HEAD."""
     path = pm_bridge_messages()
     if not path:
         return None, "PM Bridge message log not found (set HARNESS_PM_BRIDGE_MESSAGES)", None
     norm = lambda s: re.sub(r"[^a-z0-9]", "", str(s or "").lower())
-    out_text, replies = "", []
+    out_text, requests, replies = "", 0, []
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -1566,6 +1567,7 @@ def find_pm_review(request_id: str, h: str, project: str, scope: str | None = No
                     continue  # a record must name this project
                 if r.get("direction") == "outbound":
                     out_text += str(r.get("text") or "")
+                    requests += 1
                 elif r.get("direction") == "inbound" and r.get("correlated"):
                     replies.append(r)
     except OSError as e:
@@ -1607,6 +1609,15 @@ def find_pm_review(request_id: str, h: str, project: str, scope: str | None = No
         return None, f"the {verdict} reply to {request_id} names HEAD {', '.join(heads) or '(none)'}, not {h[:12]}", None
     if scope is not None and (len(heads) != 1 or heads[0].lower() != h.lower()):
         return None, f"scoped reply to {request_id} must name the full HEAD {h}", None
+    if full_request_head:  # what the push gate demands of request and reply (harness/hooks/_pm_approval.py)
+        answered = REQUEST_HEAD_LINE.findall(text)
+        if r.get("correlated") is not True:
+            return None, f"the latest reply to {request_id} is not marked `correlated: true`", None
+        if not answered or not all(h.startswith(x.lower()) for x in answered):
+            return None, f"the {verdict} reply to {request_id} has no line that is only `HEAD: {h}`", None
+        named = REQUEST_HEAD_LINE.findall(out_text)
+        if requests != 1 or len(named) != 1 or named[0].lower() != h.lower():
+            return None, f"request {request_id} must be one review request naming exactly one full `HEAD: {h}`", None
     reply_id = r.get("replyId") or r.get("messageId")
     if not isinstance(reply_id, str) or not reply_id.strip() or reply_id.strip().lower() == "none":
         return None, f"correlated reply to {request_id} has no valid reply ID", None
@@ -1992,12 +2003,14 @@ def c_approve(a, d):
             sys.exit(f"ledger: sprint {sprint_id} requires a fresh `sprint-regression {sprint_id} --by ... --evidence ...` "
                      f"covering all non-blocked tasks and required roles on outgoing HEAD {h[:12]} after all task verifications")
         reply, why, _ = find_pm_review(a.request_id, h, d.get("project") or main_root().name,
-                                       f"SPRINT {sprint_id}", delivery_scope=(target, base, remote) if base else None)
+                                       f"SPRINT {sprint_id}", delivery_scope=(target, base, remote) if base else None,
+                                       full_request_head=True)
     else:
         if active:
             sys.exit(f"ledger: active sprint {active['id']} requires `approve --sprint {active['id']} --request-id <UUID>`")
         reply, why, _ = find_pm_review(a.request_id, h, d.get("project") or main_root().name, reject_scoped=True,
-                                       delivery_scope=(target, base, remote) if base else None)
+                                       delivery_scope=(target, base, remote) if base else None,
+                                       full_request_head=True)
     if not reply:
         sys.exit(f"ledger: approval refused: {why}")
     d["approval"] = {"head": h, "by": "GPT-PM", "at": now(), "evidence": a.evidence or "",

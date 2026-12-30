@@ -513,13 +513,17 @@ def msg(p, direction, text, rid=RID, correlated=True, project=None, mid=None):
 
 
 def approve(p, rid=RID, *extra):
+    log = Path(p.messages)
+    if log.is_file() and not any(r["direction"] == "outbound" and r["reviewRequestId"] == rid
+                                 for r in map(json.loads, log.read_text(encoding="utf-8").splitlines())):
+        msg(p, "outbound", f"Review request\nHEAD: {p.head()}\n", rid=rid)  # approve needs the request's HEAD line
     return p.led("approve", "--request-id", rid, *extra, ok=False)
 
 
 def test_t6_approve_accepts_correlated_bare_approve_for_this_head():
     p = Proj("t6-ok")
     h = p.head()
-    msg(p, "outbound", "please review")
+    msg(p, "outbound", f"please review\nHEAD: {h}\n")
     msg(p, "inbound", f"Looks good.\nHEAD: {h}\nAPPROVE\n", mid="reply-ok")
     r = approve(p)
     assert r.rc == 0, r.all

@@ -1,6 +1,7 @@
 ---
 name: ds-ledger
 description: Track decisions during long work. Use only when the operator explicitly invokes ds-ledger.
+disable-model-invocation: true
 ---
 
 # Track decisions during long work

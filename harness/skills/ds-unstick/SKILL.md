@@ -1,6 +1,7 @@
 ---
 name: ds-unstick
 description: Diagnose a failure that repeats. Use only when the operator explicitly invokes ds-unstick.
+disable-model-invocation: true
 ---
 
 # Diagnose a failure that repeats

@@ -1,6 +1,7 @@
 ---
 name: ds-plan-loop
 description: Build a short plan with a check for each step. Use only when the operator explicitly invokes ds-plan-loop.
+disable-model-invocation: true
 ---
 
 # Build a short plan with a check for each step

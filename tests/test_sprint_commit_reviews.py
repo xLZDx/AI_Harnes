@@ -36,7 +36,7 @@ def _task_commit(repo, filename, content):
 def _pm_record(request_id, project, scope, sha, verdict, reply_id):
     return [
         {"direction": "outbound", "reviewRequestId": request_id, "project": project,
-         "text": f"HARNESS_REVIEW_SCOPE: {scope}\n"},
+         "text": f"HARNESS_REVIEW_SCOPE: {scope}\nHEAD: {sha}\n"},
         {"direction": "inbound", "reviewRequestId": request_id, "project": project,
          "correlated": True, "replyId": reply_id, "text": f"VERDICT: {verdict}\nHEAD: {sha}\n"},
     ]
@@ -45,7 +45,7 @@ def _pm_record(request_id, project, scope, sha, verdict, reply_id):
 def _legacy_pm_record(request_id, project, sha, reply_id):
     return [
         {"direction": "outbound", "reviewRequestId": request_id, "project": project,
-         "text": "Review this HEAD for delivery.\n"},
+         "text": f"Review this HEAD for delivery.\nHEAD: {sha}\n"},
         {"direction": "inbound", "reviewRequestId": request_id, "project": project,
          "correlated": True, "replyId": reply_id, "text": f"VERDICT: APPROVE\nHEAD: {sha}\n"},
     ]

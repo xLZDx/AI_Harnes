@@ -1,6 +1,7 @@
 ---
 name: ds-principles
 description: Choose the simplest compatible engineering approach. Use only when the operator explicitly invokes ds-principles.
+disable-model-invocation: true
 ---
 
 # Choose the simplest compatible engineering approach
