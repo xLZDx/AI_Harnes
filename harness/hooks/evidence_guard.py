@@ -70,10 +70,11 @@ PS_DATA_PARAMS = {"-value", "-encoding", "-inputobject", "-include", "-exclude",
                   "-erroraction", "-delimiter", "-width"}
 OUTPUT_FLAGS = {"sort": {"-o", "--output"}, "curl": {"-o", "--output"}, "wget": {"-o", "--output-document"},
                 "invoke-webrequest": {"-outfile"}, "iwr": {"-outfile"}, "invoke-restmethod": {"-outfile"},
-                "irm": {"-outfile"}, "tar": {"-c", "--directory"}, "unzip": {"-d"},
+                "irm": {"-outfile"}, "unzip": {"-d"},
                 "expand-archive": {"-destinationpath"}}
 UNRESOLVED_RE = re.compile(r"[$`]|%[^%/]+%")
 WILD_RE = re.compile(r"[*?\[]")
+PS_ASSIGN_RE = re.compile(r"^(?:[\s({]*(?:\[[\w.\[\]]+\]\s*)?\$\{?[\w:.]+\}?\s*[-+*/]?=)+\s*")
 
 
 def log(rec: dict) -> None:
@@ -233,7 +234,7 @@ class Guard:
                     return category
         return None
 
-    def _parent(self, form: str) -> str | None:
+    def _parent(self, form: str, worktree: bool = False) -> str | None:
         """Removing or moving this folder takes a protected file with it."""
         for path, _is_dir, category in self.fixed:
             if path.startswith(form + "/") and os.path.exists(path):
@@ -242,10 +243,30 @@ class Guard:
             return None
         base_name = form.rsplit("/", 1)[-1]
         for want, _is_dir, category in REPO_PATTERNS:
+            if worktree and want[0] == ".git":  # git does not rewrite its own folder from a tree
+                continue
             if os.path.exists("/".join([form, *want])):
                 return category
             if len(want) == 2 and base_name == want[0] and os.path.exists(f"{form}/{want[1]}"):
                 return category
+        return None
+
+    def check_tree(self, token: str, cwd: str) -> tuple[str, str] | None:
+        """A git pathspec: the path itself, or a folder that holds a protected file of the work tree."""
+        hit = self.check(token, cwd)
+        if hit:
+            return hit
+        path = _expand(token, cwd)
+        for form in _forms(path):
+            name = form.rsplit("/", 1)[-1]
+            for want, _is_dir, _category in REPO_PATTERNS:
+                if want[0] != ".git" and len(want) == 2 and name == want[0]:
+                    hit = self.check(f"{path}/{want[1]}", cwd)
+                    if hit:
+                        return hit[0], path
+            category = self._parent(form, worktree=True)
+            if category:
+                return category, path
         return None
 
     def check(self, token: str, cwd: str, parent: bool = False) -> tuple[str, str] | None:
@@ -359,7 +380,15 @@ def _split_args(args: list[str]) -> tuple[list[str], dict[str, list[str]], list[
 
 def _targets(name: str, args: list[str], cwd: str, ps: bool) -> list[tuple[str, bool]]:
     """(target, parent-check) pairs that a command writes, moves or removes."""
-    if ps:
+    if ps:  # -Path:x is -Path x; a switch such as -Confirm:$false has no path
+        split = []
+        for a in args:
+            m = re.match(r"(-[A-Za-z]+):(.*)$", a)
+            if not m:
+                split.append(a)
+            elif m.group(2).lower() not in ("$true", "$false"):
+                split += [m.group(1), m.group(2)]
+        args = split
         args = [part for a in args for part in (a.split(",") if not re.search(r"\s", a) else [a]) if part]
     pos, values, flags = _split_args(args)
     if name in DELETE:
@@ -399,20 +428,61 @@ def _targets(name: str, args: list[str], cwd: str, ps: bool) -> list[tuple[str, 
         return [(a, False) for a in pos]
     if name == "dd":
         return [(a[3:], False) for a in args if a.startswith("of=")]
+    if name == "tar":  # -C (also bundled, -xC) changes folder; -c only creates an archive
+        out = [(args[i + 1], False) for i, a in enumerate(args[:-1])
+               if a == "--directory" or re.fullmatch(r"-[A-Za-z]*C", a)]
+        return out + [(v, False) for v in values.get("--directory", []) if "--directory" not in args]
     if name in OUTPUT_FLAGS:
         return [(v, False) for f in OUTPUT_FLAGS[name] for v in values.get(f, [])]
-    if name == "find":
-        acts = "-delete" in flags or any(f in flags for f in ("-exec", "-execdir")) and \
-            any(a in DELETE | MOVE | {"truncate", "tee"} for a in args)
-        if not acts:
-            return []
-        roots = []
-        for a in args:
-            if a.startswith(("-", "(", "!")):
-                break
-            roots.append(a)
-        return [(r, False) for r in roots]
     return []
+
+
+def _find(guard: Guard, args: list[str], cwd: str):
+    """A find that deletes or moves what it matches. With -name only the protected files of those names under the
+    start folders count; without it everything under a start folder does."""
+    lower = [a.lower() for a in args]
+    acts = "-delete" in lower or any(f in lower for f in ("-exec", "-execdir", "-ok", "-okdir")) and \
+        any(a in DELETE | MOVE | {"truncate", "tee"} for a in args)
+    if not acts:
+        return None
+    roots = []
+    for a in args:
+        if a in ("-H", "-L", "-P"):
+            continue
+        if a.startswith(("-", "(", "!")):
+            break
+        roots.append(a)
+    names = [args[i + 1] for i, a in enumerate(lower[:-1])
+             if a in ("-name", "-iname") and (not i or lower[i - 1] not in ("!", "-not"))]
+
+    def matches(base_name):
+        return any(fnmatch.fnmatchcase(_norm(base_name), _norm(n)) for n in names)
+
+    for root in roots or ["."]:
+        if not names:
+            hit = guard.check(root, cwd, True) or guard.check_tree(root, cwd)
+            if hit:
+                return hit
+            continue
+        hit = guard.check(root, cwd)  # the start folder is itself protected
+        if hit:
+            return hit
+        top = _expand(root, cwd)
+        found = [p for p, _is_dir, _c in guard.fixed
+                 if p.startswith(_norm(top) + "/") and matches(p.rsplit("/", 1)[-1]) and os.path.exists(p)]
+        for want, _is_dir, _category in REPO_PATTERNS:
+            if not matches(want[-1]):
+                continue
+            paths = [f"{top}/{'/'.join(want)}"]
+            if len(want) == 2 and _norm(top).rsplit("/", 1)[-1] == want[0]:
+                paths.append(f"{top}/{want[1]}")
+            named = any(_norm(n) == want[-1] for n in names) and want[-1] in LONE_TAILS
+            found += [p for p in paths if named or os.path.exists(p)]
+        for p in found:
+            hit = guard.check(p, cwd)
+            if hit:
+                return hit
+    return None
 
 
 def _main_hooks_dir(cwd: str) -> str | None:
@@ -499,7 +569,7 @@ def _git(guard: Guard, args: list[str], cwd: str):
             elif a in ("-m", "--message", "-s", "--source", "-b", "-B", "-X", "--strategy"):
                 skip = True
             elif not a.startswith("-"):
-                hit = guard.check(a, gcwd, sub in ("rm", "mv", "clean"))
+                hit = guard.check(a, gcwd, True) if sub in ("rm", "mv", "clean") else guard.check_tree(a, gcwd)
                 if hit:
                     return hit
     return None
@@ -525,6 +595,8 @@ def analyze(guard: Guard, command: str, cwd: str, ps: bool, depth: int = 0):
             hit = guard.check(target, cur)
             if hit:
                 return hit
+        if ps:  # `$x = Remove-Item ...` still runs the command
+            seg = PS_ASSIGN_RE.sub("", seg)
         toks = clean_tokens(tokenize(re.sub(r"\{([^{}\s$'\"]*,[^{}\s'\"]*)\}", "*", seg)))
         while toks and (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", toks[0]) or toks[0] in ("&", ".", "call")):
             toks = toks[1:]
@@ -555,6 +627,8 @@ def analyze(guard: Guard, command: str, cwd: str, ps: bool, depth: int = 0):
             import _agentio
             for a, b in _agentio.PATCH_PATH_RE.findall(command.replace("\r\n", "\n")):
                 hit = hit or guard.check(a or b, cur)
+        elif name == "find":
+            hit = _find(guard, args, cur)
         elif name == "git":
             hit = _git(guard, args, cur)
         else:

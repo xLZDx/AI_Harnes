@@ -2064,3 +2064,7 @@ Decision: the operator ordered harness review proposals 3 to 7 ("do all of 3-7")
 ## 2026-12-30 HK-E1, HK-E2: evidence guard implemented
 
 Decision: harness/hooks/evidence_guard.py denies file-tool edits and shell writes of the evidence files named in docs/DESIGN_EVIDENCE_PROTECTION.md, registered with go_gate's matchers, with one line in CORE.md. go_gate._is_throwaway_path was not reused for the temporary-folder exemption: it never exempts anything inside a git repository and trusts extra temporary roots, so test fixtures would have been blocked. Accepted gaps reported by the implementer (xargs, PowerShell pipeline into Remove-Item, .NET IO calls, git apply and patch, archive extraction, a whole path held in a variable) go to the adversarial tests and the design gap list.
+
+## 2026-12-30 HK-E2: five defects of the first tester round fixed
+
+Decision: find with -delete or -exec rm, PowerShell -Path:value and assignments in front of a command, git commands naming a parent folder, and the false denial of tar -c are fixed in harness/hooks/evidence_guard.py. Git naming a parent folder of a protected file counts as a write (the design left it open).

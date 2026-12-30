@@ -1304,3 +1304,6 @@ Facts: the architect found before any code that reusing rules_gate.analyze() wou
 
 ## 2026-12-30 HK-E1, HK-E2: SHORTCOMING shell guard is a speed bump
 Facts: several shell forms still write protected files. Root cause: a command parser cannot see every writer. Layer: author (stated in the design). Rule: never report a shell-parsing guard as a security boundary; list what it does not stop.
+
+## 2026-12-30 HK-E2: FAILURE common shell forms passed the guard
+Facts: the tester found find -delete, Remove-Item -Path: and an assigned Remove-Item allowed, and tar -c denied. Root cause: the author diagnosed only the forms the author thought of; flags compared in lower case. Layer: tests (tester). Rule: for a command guard, try each verb with attached-value flags, an assignment in front and a case-sensitive flag pair before calling it done.
