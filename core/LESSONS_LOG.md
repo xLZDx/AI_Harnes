@@ -1334,3 +1334,6 @@ Facts: a killed runner lost its failures and verify accepted an older pass; a ve
 
 ## 2026-12-30 HK-RUNNER: SHORTCOMING a message told to rerun a deleted file
 Facts: the advice could not be followed. Root cause: one message for two situations. Layer: tester. Rule: every refusal names a step that can be taken.
+
+## 2026-12-30 HK-RUNNER: FAILURE the implementation could authorize its own failures
+Facts: the allow lists were read from the commit under test, and five internal reviewers accepted it. Root cause: 'committed' was taken to mean 'reviewed'. Layer: external reviewer. Rule: an exception list is read from the last merged version, never from the change it judges.

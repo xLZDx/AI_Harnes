@@ -67,3 +67,15 @@ ledger entry, with the limits named in DESIGN_EVIDENCE_PROTECTION.md. Sprint reg
 - A failed case is matched by its whole name, up to two spaces or `: `.
 - The process tree of every file is ended after it, `--timeout` is at most 3600 s, and sprint-regression applies the
   same latest-result check as verify.
+
+## Changes after the external review of `28fbd09` (changes requested; they replace the text above where they differ)
+
+- `expected_failures` and `runners` come from the sprint baseline commit when the file exists there; only a baseline
+  without the file falls back to the tested commit. A case therefore becomes expected only through a merged change.
+- Only test files run (`test_*`, `*_test`, or under `tests/` or `test/`); no tracked file may carry assume-unchanged
+  or skip-worktree, so a sparse checkout cannot use `run-tests`.
+- The qualifying record comes from `functional-test-reviewer` or `tdd-guide`; a pass clears an earlier failure only
+  inside a recorded agent run; failures count from every record; removed files are judged against the current HEAD.
+- Sprint regression in an opted-in repository needs a passing record inside one of its accepted runs.
+- On Windows a file is recorded as failed when its job object cannot be set up. A short window between process start
+  and assignment remains: a child started in it can escape the clean-up.

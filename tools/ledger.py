@@ -1320,7 +1320,8 @@ def _accepted_runs(entries: list, role: str, project: str):
 
 
 def require_agent_run(role: str, task_commit: str, what: str, min_start: float | None = None,
-                      field: str = "start", sprint_commits: set[str] | None = None) -> float:
+                      field: str = "start", sprint_commits: set[str] | None = None,
+                      accepted: list | None = None) -> float:
     """A pass/accepted result needs a finished run of that agent role that started after the task's last commit, as
     recorded by the agent_visibility hook. 2026-11-12 incident: a runaway helper session wrote 'verify pass' and
     'review accepted' for every S14 task with no test or review agent ever run, then closed the sprint.
@@ -1370,6 +1371,8 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
                  + _unfinished_runs(agent_entries, role, here, since) +
                  "(Claude Code or Codex lifecycle hooks record confirmed START/STOP; Antigravity/Cline runs are unconfirmed). "
                  "Run that agent in a supported client, then record the result.")
+    if accepted is not None:
+        accepted.extend(runs)
     return max(float(r[field]) for r in runs)
 
 
@@ -1442,11 +1445,11 @@ def _job_for(proc):
     if not job:
         return None
     limits = Limits(flags=0x2000)  # kill on close: also when the ledger itself is ended
-    k.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
-    if not k.AssignProcessToJobObject(job, int(proc._handle)):
-        k.CloseHandle(job)
-        return None
-    return k, job
+    if (k.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+            and k.AssignProcessToJobObject(job, int(proc._handle))):
+        return k, job
+    k.CloseHandle(job)
+    return None
 
 
 def _end_tree(proc, job) -> None:
@@ -1478,9 +1481,15 @@ def _run_file(argv: list[str], top: str, env: dict, limit: float) -> tuple[int |
         except (OSError, ValueError) as e:
             return None, False, f"cannot start {argv[0]}: {e}\n".encode("utf-8", errors="replace")
         job = None
-        try:
-            if os.name == "nt":
+        if os.name == "nt":
+            try:
                 job = _job_for(proc)
+            except OSError:
+                job = None
+            if not job:  # what the file starts could not be ended: the file does not count
+                _end_tree(proc, None)
+                return None, False, b"no job object for the process tree\n"
+        try:
             proc.wait(timeout=limit)
         except subprocess.TimeoutExpired:
             timed_out = True
@@ -1533,9 +1542,30 @@ def _as_committed(top: str, sha: str, rel: str) -> bool:
             and git("hash-object", "--", rel, cwd=top) == git("rev-parse", f"{sha}:{rel}", cwd=top))
 
 
+def _hidden_files(top: str) -> list[str]:
+    """Tracked files whose edits `git status` does not show: assume-unchanged (lower case) or skip-worktree (S)."""
+    return [x[2:] for x in git("ls-files", "-v", "-z", cwd=top).split("\0") if x and (x[0].islower() or x[0] == "S")]
+
+
+def _config_rev(s: dict, tested: str) -> str:
+    """The commit harness-runner.json is read from: the sprint baseline (reviewed, merged) when it has the file."""
+    try:
+        if s.get("base") and _has_runner_file(s["base"]):
+            return s["base"]
+    except GitError:
+        pass  # an unreadable baseline counts as "no file there"
+    return tested
+
+
+def _is_test_file(rel: str) -> bool:
+    *folders, name = rel.lower().split("/")
+    stem = name.rsplit(".", 1)[0]
+    return stem.startswith("test_") or stem.endswith("_test") or bool({"tests", "test"} & set(folders))
+
+
 def c_run_tests(a, d):
     """Run each named test file once and record what happened. The files run without the ledger lock."""
-    find_task(d, a.id)
+    s = find_task(d, a.id)[0]
     role = (a.by or "").strip().lower()
     if role not in TEST_ROLES:
         sys.exit(f"ledger: run-tests needs --by <one test agent role>: {', '.join(sorted(TEST_ROLES))}")
@@ -1547,7 +1577,7 @@ def c_run_tests(a, d):
     root = Path(top).resolve()
     sha = git("rev-parse", "HEAD")
     tree = git("rev-parse", f"{sha}^{{tree}}")
-    cfg = _runner_config(sha)
+    cfg = _runner_config(_config_rev(s, sha))
     plan: dict[str, list[str]] = {}
     for name in a.files:
         full = Path(name).resolve()
@@ -1556,6 +1586,8 @@ def c_run_tests(a, d):
         rel = full.relative_to(root).as_posix()
         if rel.startswith("-") or git("--literal-pathspecs", "ls-files", "-z", "--", rel, cwd=top) != rel + "\0":
             sys.exit(f"ledger: {name} is not a tracked file")
+        if not _is_test_file(rel):
+            sys.exit(f"ledger: {name} is not a test file (test_* or *_test, or under tests/ or test/)")
         ext = full.suffix.lower()
         if ext == ".py":
             plan[rel] = [sys.executable, *PY_FLAGS, rel]
@@ -1568,6 +1600,9 @@ def c_run_tests(a, d):
     for rel in plan:
         if not _as_committed(top, sha, rel):
             sys.exit(f"ledger: {rel} differs from the committed file (needs a clean tree; see assume-unchanged/skip-worktree)")
+    if hidden := _hidden_files(top):
+        sys.exit(f"ledger: {', '.join(hidden[:5])} marked assume-unchanged or skip-worktree; an edit there would not be "
+                 "seen, clear the mark first (`git update-index --no-assume-unchanged` / `--no-skip-worktree`)")
     env = {k: v for k, v in os.environ.items()
            if not k.upper().startswith("PYTHON") and k.upper() not in ("HV2_CASE", "HV2_LIMIT", "HV2_CASE_LIMIT")}
     env["PYTHONDONTWRITEBYTECODE"] = "1"  # for the processes a test starts
@@ -1591,7 +1626,7 @@ def c_run_tests(a, d):
         if why:
             print("\n".join(text.splitlines()[-40:]))
     stopped = time.time()
-    if (git("rev-parse", "HEAD") != sha or _tree_dirt(top)
+    if (git("rev-parse", "HEAD") != sha or _tree_dirt(top) or _hidden_files(top)
             or not all(_as_committed(top, sha, rel) for rel in plan)):  # recorded as a failure, not left out
         for r in rows:
             r["ok"], r["why"] = False, "HEAD or the tree changed during the run"
@@ -1620,6 +1655,11 @@ def _command_allowed(row: dict, runners: dict) -> bool:
     return ext in runners and cmd == [*runners[ext], path]
 
 
+def _in_a_run(record: dict, runs) -> bool:
+    """The record was made while one of these agent runs was open."""
+    return any(e["start"] <= record["start"] and record["stop"] <= e["stop"] for e in runs)
+
+
 def _runner_opted_in(s: dict, tip: str) -> bool:
     try:
         if s.get("base") and _has_runner_file(s["base"]):
@@ -1629,9 +1669,10 @@ def _runner_opted_in(s: dict, tip: str) -> bool:
     return any(_has_runner_file(rev) for rev in (tip, head()))
 
 
-def _latest_results(s: dict, last: str) -> tuple[dict, list]:
+def _latest_results(s: dict, last: str, entries: list) -> tuple[dict, list]:
     """(path -> (passed, record head)) of the latest result of every file over all records for the product code of
-    `last`, and the records made on `last` or on a later head that only adds docs, tests or recorded sprint commits."""
+    `last`, and the records made on `last` or on a later head that only adds docs, tests or recorded sprint commits.
+    A failure counts from any record; a pass clears it only from a record made inside an agent run."""
     _, same_product = _product_commit(last)
     sprint_commits = {c for x in s["tasks"] for c in x.get("commits", [])}
 
@@ -1640,16 +1681,19 @@ def _latest_results(s: dict, last: str) -> tuple[dict, list]:
             c in sprint_commits or _docs_or_tests_only(c) for c in git("rev-list", f"{last}..{h}").splitlines()))
 
     latest, strict = {}, []
+    here = os.path.normcase(str(main_root().resolve()))
     for r in sorted((r for x in s["tasks"] for r in x.get("test_runs") or []), key=lambda r: r["stop"]):
         later = covers(r["head"])
         if not later and r["head"] not in same_product:
             continue
-        runners = _runner_config(r["head"])["runners"]
-        good = all([bool(f["ok"]) and _command_allowed(f, runners) for f in r["files"]])
-        for f in r["files"]:
-            latest[f["path"]] = (bool(f["ok"]) and _command_allowed(f, runners), r["head"])
+        runners = _runner_config(_config_rev(s, r["head"]))["runners"]
+        inside = _in_a_run(r, _accepted_runs(entries, r["role"], here))
+        results = {f["path"]: bool(f["ok"]) and _command_allowed(f, runners) for f in r["files"]}
+        for path, ok in results.items():
+            if not ok or inside or path not in latest:
+                latest[path] = (ok, r["head"])
         if later:
-            strict.append((r, good))
+            strict.append((r, all(results.values())))
     return latest, strict
 
 
@@ -1662,12 +1706,9 @@ def _removed_by_tests_only(path: str, ran_at: str, tip: str) -> bool:
     return bool(gone) and all(_docs_or_tests_only(c) for c in gone)
 
 
-def _refuse_failing(latest: dict, tip: str | None, task_id: str) -> None:
-    failing = sorted(p for p, (ok, ran_at) in latest.items()
-                     if not ok and not (tip and _removed_by_tests_only(p, ran_at, tip)))
-    if failing and all(_removed_by_tests_only(p, latest[p][1], head()) for p in failing):  # nothing left to rerun
-        sys.exit(f"ledger: {', '.join(failing)} failed and was removed since; verify needs a passing `ledger.py run-tests "
-                 f"{task_id}` of the task's test files that exist now")
+def _refuse_failing(latest: dict, tip: str, task_id: str) -> None:
+    """Refuse while a file's latest result is a failure, unless docs/tests-only commits removed it before `tip`."""
+    failing = sorted(p for p, (ok, ran_at) in latest.items() if not ok and not _removed_by_tests_only(p, ran_at, tip))
     if failing:
         sys.exit(f"ledger: the latest recorded test run fails for {', '.join(failing)}; fix it and run "
                  f"`ledger.py run-tests {task_id}` on those files again")
@@ -1679,19 +1720,18 @@ def require_test_run(s: dict, t: dict, roles: list[str]) -> None:
     last = t["commits"][-1]
     if not _runner_opted_in(s, last):
         return
-    latest, strict = _latest_results(s, last)
-    here = os.path.normcase(str(main_root().resolve()))
     entries = _agents_state()
-    wanted = {r.lower() for r in roles}
+    latest, strict = _latest_results(s, last, entries)
+    here = os.path.normcase(str(main_root().resolve()))
+    wanted = {r.lower() for r in roles} & {"functional-test-reviewer", "tdd-guide"}
     own = t.get("test_runs") or []
-    qualified = [r for r, good in strict
-                 if good and r in own and r["role"] in wanted
-                 and any(e["start"] <= r["start"] and r["stop"] <= e["stop"]
-                         for e in _accepted_runs(entries, r["role"], here))]
-    _refuse_failing(latest, qualified[-1]["head"] if qualified else head(), t["id"])
+    qualified = any(good and r in own and r["role"] in wanted
+                    and _in_a_run(r, _accepted_runs(entries, r["role"], here)) for r, good in strict)
+    _refuse_failing(latest, head(), t["id"])
     if not qualified:
-        sys.exit(f"ledger: verify pass needs a passing `ledger.py run-tests {t['id']}` record for {last[:12]} on the task's test files that exist now, made by a "
-                 "role named in --by while that agent's run was open")
+        sys.exit(f"ledger: verify pass needs a passing `ledger.py run-tests {t['id']}` record for {last[:12]} on the task's "
+                 "test files that exist now, made by functional-test-reviewer or tdd-guide named in --by while that "
+                 "agent's run was open")
 
 
 def c_verify(a, d):
@@ -1751,12 +1791,18 @@ def c_sprint_regression(a, d):
         sys.exit(f"ledger: sprint-regression requires all non-blocked tasks verified pass first (pending: {', '.join(not_verified)}){STALE_HINT}")
     if last_task_run == math.inf:
         sys.exit("ledger: a task verify has no recorded end time (older record); record the verify again before the sprint regression")
+    accepted = {r.lower(): [] for r in roles}
     run_starts_by_role = {
-        r: require_agent_run(r, h, f"sprint {a.id} full regression ({r})", min_start=last_task_run or None)
+        r: require_agent_run(r, h, f"sprint {a.id} full regression ({r})", min_start=last_task_run or None,
+                             accepted=accepted[r.lower()])
         for r in roles
     }
-    if _runner_opted_in(s, h):  # the same latest-result check as verify
-        _refuse_failing(_latest_results(s, h)[0], h, "<task>")
+    if _runner_opted_in(s, h):  # the latest-result check of verify, and a passing record of this regression itself
+        latest, records = _latest_results(s, h, _agents_state())
+        _refuse_failing(latest, h, "<task>")
+        if not any(good and r["head"] == h and _in_a_run(r, accepted.get(r["role"], [])) for r, good in records):
+            sys.exit(f"ledger: sprint-regression needs a passing `ledger.py run-tests <task>` record for {h[:12]}, made "
+                     "while the regression run of a role in --by was open")
     declared = [x.strip() for x in (getattr(a, "covered_tasks", "") or "").split(",") if x.strip()]
     expected = {t["id"] for t in s.get("tasks", []) if not t.get("blocked")}
     if expected and not declared:

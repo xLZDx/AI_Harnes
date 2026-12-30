@@ -2104,3 +2104,7 @@ Decision: all findings of the test round and of code-reviewer, silent-failure-hu
 ## 2026-12-30 HK-RUNNER: message and design text for removed test files
 
 Decision: verify asks for a passing run of the test files that exist when the failing one was removed; the design sentence now says removal counts only through documentation- or tests-only commits.
+
+## 2026-12-30 HK-RUNNER: seven findings of the external review fixed
+
+Decision: GPT-PM answered CHANGES_REQUESTED on 28fbd09 (request 9a9f7d4a). All seven are fixed in tools/ledger.py, the most serious: configured runners and expected failures now come from the merged baseline, so an implementation cannot authorize its own command or its own failing case. Consequence: a sparse checkout cannot use run-tests.
