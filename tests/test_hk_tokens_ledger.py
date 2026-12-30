@@ -227,7 +227,9 @@ def test_end_to_end_with_real_event_times():
         f.row("late", "00:00:00", 4), timestamp=when)
     cfg.main("live", [early, late])
     res = h.ledger(r, "usage", env=env)
-    assert res.rc == 0 and "1 task(s) from 1 session(s), complete=true" in res.out, res.all
+    # Changed after the HK-TOKENS review: the window of S1-T1 is still open, so its figures are not final (was true).
+    assert res.rc == 0 and "1 task(s) from 1 session(s), complete=false" in res.out, res.all
+    assert h.task(r, "S1-T1")["tokens"]["complete"] is False
     assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(4, 0, 0, 0)}}
     assert _rest(r) == {"main": {"m-main": f.tok(3, 0, 0, 0)}}
 
@@ -252,7 +254,9 @@ def test_tool_files_installed_in_a_project_are_enough_to_collect():
 
 def test_deleted_subagent_log_keeps_its_figures_and_marks_the_task_incomplete():
     cfg = f.Cfg()
-    r = f.mk_ledger("hk_subgone", [f.start("S1-T1", "10:00:00", "s1")])
+    # Changed after the HK-TOKENS review: an open window is incomplete by itself, so the window is ended here to keep
+    # the complete=true -> false transition caused by the deleted log alone.
+    r = f.mk_ledger("hk_subgone", [f.start("S1-T1", "10:00:00", "s1"), _block("S1-T1", "11:00:00", "s1")])
     cfg.main("s1", [f.row("a", "10:30:00", 5)])
     sub = cfg.sub("s1", "x", [f.row("x1", "10:40:00", 7)], role="e2e-runner")
     _usage(r, cfg)
@@ -279,6 +283,117 @@ def test_resumed_session_is_not_counted_again_after_the_first_log_is_gone():
     assert _task_total(r, "S1-T2") == {"main": {"m-main": f.tok(7, 0, 0, 0)}}
     assert "tokens_unassigned" not in h.load_ledger(r)  # the repeated request is not filed a second time
     assert h.task(r, "S1-T1")["tokens"]["complete"] is False
+
+
+def _block(task, when, sid):
+    return {"at": f.at(when), "kind": "block", "task": task, "session": sid}
+
+
+def _complete(r, tid):
+    return h.task(r, tid)["tokens"]["complete"]
+
+
+def test_open_window_is_incomplete_until_it_ends():
+    cfg = f.Cfg()
+    r = f.mk_ledger("hk_open", [f.start("S1-T1", "10:00:00", "s1")])
+    cfg.main("s1", [f.row("a", "10:30:00", 5)])
+    assert "complete=false" in _usage(r, cfg).out
+    assert _complete(r, "S1-T1") is False
+    d = h.load_ledger(r)
+    d["events"].append(_block("S1-T1", "11:00:00", "s1"))
+    f.save(r, d)
+    assert "complete=true" in _usage(r, cfg).out
+    assert _complete(r, "S1-T1") is True
+
+
+def test_session_without_a_window_makes_the_task_incomplete():
+    for kind in ("commit", "verify", "review"):
+        cfg = f.Cfg()
+        r = f.mk_ledger("hk_nowin", [f.start("S1-T1", "10:00:00", "s1"), _block("S1-T1", "11:00:00", "s1"),
+                                     {"at": f.at("11:30:00"), "kind": kind, "task": "S1-T1", "session": "s2"}])
+        cfg.main("s1", [f.row("a", "10:30:00", 5)])
+        cfg.main("s2", [f.row("b", "11:20:00", 7)])
+        _usage(r, cfg)
+        assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(5, 0, 0, 0)}}, kind
+        assert _rest(r) == {"main": {"m-main": f.tok(7, 0, 0, 0)}}, kind
+        assert _complete(r, "S1-T1") is False, kind
+
+
+def test_overlapping_tasks_of_one_session_are_both_incomplete():
+    cfg = f.Cfg()
+    r = f.mk_ledger("hk_overlap", [f.start("S1-T1", "10:00:00", "s1"), f.start("S1-T2", "11:00:00", "s1"),
+                                   _block("S1-T1", "12:00:00", "s1"), _block("S1-T2", "13:00:00", "s1")])
+    cfg.main("s1", [f.row("a", "10:30:00", 5), f.row("b", "11:30:00", 7)])
+    _usage(r, cfg)
+    assert (_complete(r, "S1-T1"), _complete(r, "S1-T2")) == (False, False)
+
+
+def test_sprint_close_ends_the_open_window():
+    cfg = f.Cfg()
+    r = f.mk_ledger("hk_closewin", [f.start("S1-T1", "10:00:00", "s1")])
+    late = dict(f.row("late", "00:00:00", 7), timestamp="2099-01-01T00:00:00Z")
+    cfg.main("s1", [f.row("a", "10:30:00", 5), late])
+    res = h.ledger(r, "sprint-close", "S1", "--force", env=cfg.env())
+    assert res.rc == 0, res.all
+    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(5, 0, 0, 0)}}
+    assert _rest(r) == {"main": {"m-main": f.tok(7, 0, 0, 0)}}
+    assert _complete(r, "S1-T1") is True
+
+
+def test_failed_collection_is_recorded_exits_1_and_is_cleared_by_a_good_one():
+    r, cfg = _two_tasks()
+    d = h.load_ledger(r)
+    d["tokens_unassigned"] = {"by_file": {"s1:broken": {}}}  # a stored entry without its fields: the recompute raises
+    d["sprints"][0]["tasks"][0]["commits"] = [h.head(r)]
+    f.save(r, d)
+    res = h.ledger(r, "usage", env=cfg.env())
+    assert res.rc == 1 and "not collected" in res.err, res.all
+    error = h.load_ledger(r)["usage_error"]
+    assert set(error) == {"at", "error"} and error["error"] == "KeyError", error
+    res = h.ledger(r, "verify", "S1-T1", "--result", "fail", "--evidence", "e", env=cfg.env())
+    assert res.rc == 0 and "not collected" in res.err, res.all  # the triggering command still succeeds
+    d = h.load_ledger(r)
+    assert _events(r, "verify")[-1]["result"] == "fail" and "usage_error" in d
+    del d["tokens_unassigned"]
+    f.save(r, d)
+    _usage(r, cfg)
+    assert "usage_error" not in h.load_ledger(r)
+
+
+def test_read_older_than_the_stored_one_changes_nothing():
+    r, cfg = _two_tasks()
+    _usage(r, cfg)
+    d = h.load_ledger(r)
+    newer = "2099-01-01T00:00:00+00:00"
+    d["sprints"][0]["tasks"][0]["tokens"]["collected_at"] = newer
+    d["usage_error"] = {"at": newer, "error": "OSError"}
+    f.save(r, d)
+    before = h.load_ledger(r)
+    cfg.main("s1", [f.row("t1a", "10:00:00", 999)])
+    res = _usage(r, cfg)
+    assert "later token usage collection" in res.out, res.all
+    assert h.load_ledger(r) == before
+
+
+def test_request_repeated_in_a_second_file_does_not_mark_the_first_holder_lost():
+    cfg = f.Cfg()
+    r = f.mk_ledger("hk_repeat", [f.start("S1-T1", "10:00:00", "s1"), _block("S1-T1", "11:00:00", "s1")])
+    cfg.main("s1", [f.row("b", "10:20:00", 7)])
+    cfg.sub("s1", "x", [f.row("a", "10:30:00", 5)], role="e2e-runner")
+    _usage(r, cfg)
+    cfg.main("s1", [f.row("b", "10:20:00", 7), f.row("a", "10:30:00", 5)])  # the main log now holds it too
+    assert "complete=true" in _usage(r, cfg).out
+    assert _complete(r, "S1-T1") is True
+    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(12, 0, 0, 0)}}  # 7 + 5, once
+
+
+def test_unknown_task_id_goes_to_unassigned():
+    cfg = f.Cfg()
+    r = f.mk_ledger("hk_unknown", [f.start("S9-T9", "10:00:00", "s1")])
+    cfg.main("s1", [f.row("a", "10:30:00", 5)])
+    _usage(r, cfg)
+    assert _rest(r) == {"main": {"m-main": f.tok(5, 0, 0, 0)}}
+    assert all(not t.get("tokens") for t in h.load_ledger(r)["sprints"][0]["tasks"])
 
 
 if __name__ == "__main__":

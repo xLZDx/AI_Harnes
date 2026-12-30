@@ -109,5 +109,21 @@ def test_collected_usage_reaches_the_report():
     assert _row(s, "S1-T2")[1] == NR
 
 
+def test_failed_collection_is_shown_and_stored_figures_are_marked_incomplete():
+    r = _ledger({"S1-T1": {**_stored({"main": {"m1": f.tok(5, 6, 7, 8)}}), "collected_at": "2026-01-01T10:00:00+00:00"}},
+                unassigned=_stored({"main": {"m1": f.tok(1, 1, 1, 1)}}), tasks=1)
+    s = _section(r)
+    assert "Последний сбор не удался" not in s and "неполные" not in _row(s, "S1-T1")[-1]
+    assert "2026-01-01 10:00:00" in s
+    d = h.load_ledger(r)
+    d["usage_error"] = {"at": "2026-01-02T11:00:00+00:00", "error": "KeyError"}
+    f.save(r, d)
+    s = _section(r)
+    assert "Последний сбор не удался" in s and "2026-01-02 11:00:00" in s and "KeyError" in s
+    for key in ("S1-T1", "Не отнесено"):
+        assert "неполные" in _row(s, key)[-1], key
+    assert _row(s, "S1-T1")[1:5] == ["5", "6", "7", "8"]  # the stored figures stay visible
+
+
 if __name__ == "__main__":
     sys.exit(h.run_all(globals()))
