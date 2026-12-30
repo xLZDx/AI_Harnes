@@ -1284,3 +1284,5 @@ HK-TOKENS.2 | FAILURE | Two successive rules for attributing late review work ea
 HK-TOKENS.2 | SUCCESS | Each new case was run against the code before the fix and failed there. Rule: keep that step for every accounting rule.
 
 HK-TOKENS.2 | FAILURE | Three versions of a rule that guessed which task a shared review round belongs to each had a hole. Layer: author. Rule: shared work is reported as shared; no heuristic splits it.
+
+HK-TOKENS.2 | SHORTCOMING | Removing review events from the check also dropped the out-of-order case. Layer: author; found by the tester. Rule: when an event kind is removed from a check, each thing the check caught with it is listed.

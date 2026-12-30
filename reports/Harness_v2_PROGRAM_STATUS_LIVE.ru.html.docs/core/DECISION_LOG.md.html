@@ -2044,4 +2044,6 @@ HK-TOKENS, internal round 3 at a18b3f1 (2026-12-30): python-reviewer not accepte
 HK-TOKENS tests for the window rule (2026-12-30, at 446cd1a): three new cases, red against a18b3f1; four files, 92 cases, 0 failed.
 
 HK-TOKENS, final internal round at ec72b59 (2026-12-30): python-reviewer not accepted, the review extension could put the whole sprint review round on the task recorded first. The extension is removed: a task figure covers its work from start to verify; a review recorded after that does not make it incomplete and its usage stays unassigned, which the report says. Rejected: a fourth heuristic for splitting a shared round.
+
+HK-TOKENS tests for the shared-review rule (2026-12-30): test_hk_tokens_ledger changed on purpose -- a late review no longer marks a task incomplete or widens its window, and a whole review round stays unassigned; the old cases that expected the extension were updated, no other assertion weakened. One red case showed that a review recorded before the task&#x27;s start was also ignored; the code was fixed, not the test.
 </pre></main></body></html>

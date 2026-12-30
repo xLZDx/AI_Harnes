@@ -307,7 +307,9 @@ def test_open_window_is_incomplete_until_it_ends():
 
 
 def test_session_without_a_window_makes_the_task_incomplete():
-    for kind in ("commit", "verify", "review"):
+    # Changed at 4d5015d (window rule): a review recorded after the window closed is the sprint's shared review round.
+    # It no longer marks the task; commit and verify still do. Its usage stays unassigned as before.
+    for kind, complete in (("commit", False), ("verify", False), ("review", True)):
         cfg = f.Cfg()
         r = f.mk_ledger("hk_nowin", [f.start("S1-T1", "10:00:00", "s1"), _block("S1-T1", "11:00:00", "s1"),
                                      {"at": f.at("11:30:00"), "kind": kind, "task": "S1-T1", "session": "s2"}])
@@ -316,7 +318,7 @@ def test_session_without_a_window_makes_the_task_incomplete():
         _usage(r, cfg)
         assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(5, 0, 0, 0)}}, kind
         assert _rest(r) == {"main": {"m-main": f.tok(7, 0, 0, 0)}}, kind
-        assert _complete(r, "S1-T1") is False, kind
+        assert _complete(r, "S1-T1") is complete, kind
 
 
 def test_overlapping_tasks_of_one_session_are_both_incomplete():
@@ -417,10 +419,6 @@ def test_work_recorded_outside_the_window_of_its_session_makes_the_task_incomple
         "commit after block": [start, block, _event("commit", "11:30:00")],
         "commit after passing verify": [start, passed, _event("commit", "11:30:00")],
         "verify after block": [start, block, _event("verify", "11:30:00", "fail")],
-        "review before start": [_event("review", "09:00:00", "accepted"), start, block],
-        "rejected review after block": [start, block, _event("review", "11:30:00", "rejected")],
-        "accepted review after another start": [start, passed, other, _event("review", "11:30:00", "accepted"),
-                                                _block("S1-T2", "12:00:00", "s1")],
     }
     for name, events in cases.items():
         cfg = f.Cfg()
@@ -431,14 +429,44 @@ def test_work_recorded_outside_the_window_of_its_session_makes_the_task_incomple
         assert _complete(r, "S1-T1") is False, name
 
 
-def test_accepted_review_after_passing_verify_takes_the_work_between_them():
+def test_review_recorded_after_the_window_closed_does_not_mark_the_task():
+    # Changed at 4d5015d (window rule): these two cases were in the list above and expected complete=false.
+    start, block = f.start("S1-T1", "10:00:00", "s1"), _block("S1-T1", "11:00:00", "s1")
+    passed, other = _event("verify", "11:00:00", "pass"), f.start("S1-T2", "11:10:00", "s1")
+    cases = {
+        "rejected review after block": [start, block, _event("review", "11:30:00", "rejected")],
+        "accepted review after another start": [start, passed, other, _event("review", "11:30:00", "accepted"),
+                                                _block("S1-T2", "12:00:00", "s1")],
+    }
+    for name, events in cases.items():
+        cfg = f.Cfg()
+        r = f.mk_ledger("hk_latereview", events)
+        cfg.main("s1", [f.row("a", "10:30:00", 5)])
+        _usage(r, cfg)
+        assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(5, 0, 0, 0)}}, name
+        assert _complete(r, "S1-T1") is True, name
+
+
+def test_review_recorded_before_the_start_makes_the_task_incomplete():
+    # Kept from the list above unchanged: not a late review, so the 4d5015d window rule does not speak about it.
+    cfg = f.Cfg()
+    r = f.mk_ledger("hk_earlyreview", [_event("review", "09:00:00", "accepted"), f.start("S1-T1", "10:00:00", "s1"),
+                                       _block("S1-T1", "11:00:00", "s1")])
+    cfg.main("s1", [f.row("a", "10:30:00", 5)])
+    _usage(r, cfg)
+    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(5, 0, 0, 0)}}
+    assert _complete(r, "S1-T1") is False
+
+
+def test_accepted_review_after_passing_verify_does_not_widen_the_window():
     cfg = f.Cfg()
     r = f.mk_ledger("hk_reviewed", [f.start("S1-T1", "10:00:00", "s1"), _event("verify", "11:00:00", "pass"),
                                     _event("review", "12:00:00", "accepted")])
     cfg.main("s1", [f.row("a", "10:30:00", 5), f.row("b", "11:30:00", 7), f.row("c", "12:30:00", 100)])
     _usage(r, cfg)
-    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(12, 0, 0, 0)}}
-    assert _rest(r) == {"main": {"m-main": f.tok(100, 0, 0, 0)}}
+    # Changed at 4d5015d (window rule): the figure covers start to verify; the 7 before the review is unassigned.
+    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(5, 0, 0, 0)}}
+    assert _rest(r) == {"main": {"m-main": f.tok(107, 0, 0, 0)}}  # 7 + 100
     assert _complete(r, "S1-T1") is True
 
 
@@ -488,7 +516,29 @@ def test_accepted_review_does_not_extend_a_window_that_a_block_closed():
     _usage(r, cfg)
     assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(12, 0, 0, 0)}}  # 5 + 7
     assert _rest(r) == {"main": {"m-main": f.tok(100, 0, 0, 0)}}
-    assert _complete(r, "S1-T1") is False  # the review of s1 lies outside the window of s1
+    # Changed at 4d5015d (window rule): the late review of s1 no longer marks the task (was False).
+    assert _complete(r, "S1-T1") is True
+
+
+def test_whole_sprint_review_round_stays_unassigned_and_no_task_absorbs_it():
+    cfg = f.Cfg()
+    ids = ("S1-T1", "S1-T2", "S1-T3", "S1-T4")
+    events = []
+    for n, tid in enumerate(ids):
+        events += [f.start(tid, f"1{n}:00:00", "s1"), _event("verify", f"1{n}:30:00", "pass", task=tid)]
+    round_order = ("S1-T4", "S1-T1", "S1-T2", "S1-T3")  # the task started last is reviewed first
+    events += [_event("review", f"1{4 + n}:00:00", "accepted", task=tid) for n, tid in enumerate(round_order)]
+    r = f.mk_ledger("hk_round", events, tasks=4)
+    cfg.main("s1", [f.row("t1", "10:15:00", 1), f.row("t2", "11:15:00", 10), f.row("t3", "12:15:00", 100),
+                    f.row("t4", "13:15:00", 1000), f.row("before-round", "13:45:00", 10000),
+                    f.row("in-round", "15:30:00", 20000), f.row("after-round", "18:00:00", 40000)])
+    cfg.sub("s1", "rev", [f.row("r1", "13:50:00", 300000), f.row("r2", "16:30:00", 400000)], role="code-reviewer")
+    assert "complete=true" in _usage(r, cfg).out
+    for tid, own in zip(ids, (1, 10, 100, 1000)):
+        assert _task_total(r, tid) == {"main": {"m-main": f.tok(own, 0, 0, 0)}}, tid
+        assert _complete(r, tid) is True, tid
+    assert _rest(r) == {"main": {"m-main": f.tok(70000, 0, 0, 0)},  # 10000 + 20000 + 40000
+                        "code-reviewer": {"m-main": f.tok(700000, 0, 0, 0)}}  # 300000 + 400000
 
 
 def test_late_code_commit_from_outside_the_window_makes_the_task_incomplete():

@@ -144,6 +144,7 @@ def _windows(data: dict) -> tuple[dict, set]:
     doubtful: set[str] = set()
     unfinished: dict[str, set] = {}  # session -> started tasks not yet ended
     worked: list = []  # (session, task, time) of commit and verify events
+    reviewed: list = []  # (session, task, time) of review events
     sprints = {s.get("id"): {t.get("id") for t in s.get("tasks", [])} for s in data.get("sprints", [])}
     for e in data.get("events", []):
         kind, task, at, sid = e.get("kind"), e.get("task"), _epoch(e.get("at")), e.get("session")
@@ -151,6 +152,8 @@ def _windows(data: dict) -> tuple[dict, set]:
             worked.append((sid, task, at))
         if at is None:
             continue
+        if task and sid and kind == "review":
+            reviewed.append((sid, task, at))
         if kind == "start" and task:
             if not sid:
                 doubtful.add(task)
@@ -181,6 +184,10 @@ def _windows(data: dict) -> tuple[dict, set]:
                  if at is None or not any(w[0] == task and w[1] <= at and (w[2] is None or at <= w[2])
                                           for w in windows.get(sid, []))}
     doubtful |= {w[0] for mine in windows.values() for w in mine if w[2] is None}
+    # A review from before the session first started the task is out of order, not the shared round that follows it.
+    doubtful |= {task for sid, task, at in reviewed
+                 if any(w[0] == task and at < w[1] for w in windows.get(sid, []))
+                 and not any(w[0] == task and w[1] <= at for w in windows.get(sid, []))}
     return windows, doubtful
 
 
