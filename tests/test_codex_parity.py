@@ -247,6 +247,7 @@ def _home(config="[features]\nhooks = true\n", hooks_json=True):
     _w(home / "config.toml", config)
     _w(home / "AGENTS.md", "old agents md\n")
     _w(home / "agents" / "stale-agent.toml", "stale\n")
+    _w(home / "agents" / "planner.toml", "dropped\n")  # listed in dropped_agents of harness/manifest.json
     _w(home / "agents" / "keepme.txt", "not toml\n")
     _w(home / "skills" / "my-own-skill" / "SKILL.md", "mine\n")
     _w(home / "prompts" / "old.md", "old prompt\n")
@@ -259,11 +260,11 @@ def _home(config="[features]\nhooks = true\n", hooks_json=True):
     return root, home
 
 
-def _inst(home, snap, source=None):
+def _inst(home, snap, source=None, env=None):
     args = [PYX, "-s", str(h.SRC / "tools" / "install_codex.py"), "--home", str(home), "--snapshot", str(snap)]
     if source is not None:
         args += ["--source", str(source)]
-    return h.run(args, h.SRC)
+    return h.run(args, h.SRC, env)
 
 
 def _src_files(d):
@@ -296,9 +297,11 @@ def test_install_happy_path_overwrites_snapshots_and_never_touches_config():
     assert (home / "agents" / "keepme.txt").read_bytes() == b"not toml\n"
     assert (home / "prompts" / "old.md").read_bytes() == b"old prompt\n"
     assert (home / "hooks" / "old_hook.py").read_bytes() == b"print(1)\n"
-    # stale agent moved out
-    assert not (home / "agents" / "stale-agent.toml").exists()
-    assert (snap / "moved-out" / "agents" / "stale-agent.toml").read_bytes() == b"stale\n"
+    # an agent listed as dropped is moved out; an own agent the harness does not ship stays
+    assert not (home / "agents" / "planner.toml").exists()
+    assert (snap / "moved-out" / "agents" / "planner.toml").read_bytes() == b"dropped\n"
+    assert (home / "agents" / "stale-agent.toml").read_bytes() == b"stale\n"
+    assert not (snap / "moved-out" / "agents" / "stale-agent.toml").exists()
     # snapshot holds the pre-install state and restore.ps1
     assert (snap / "restore.ps1").is_file() and (snap / "restore.ps1").stat().st_size > 0
     for rel in ("AGENTS.md", "config.toml", "hooks.json", "agents/stale-agent.toml", "skills/my-own-skill/SKILL.md",
@@ -427,13 +430,13 @@ def test_install_source_folder_missing_stops():
 def test_install_failure_half_way_prints_restore_path_and_exits_1():
     src = _build_global()
     root, home = _home()
-    shutil.rmtree(home / "prompts")
-    _w(home / "prompts", "a file where a folder is needed\n")  # mkdir of prompts fails after AGENTS.md was overwritten
     snap = root / "snap"
     cfg_before = (home / "config.toml").read_bytes()
-    res = _inst(home, snap, src)
+    # the second write step fails, after AGENTS.md was overwritten (a file in place of a folder is refused earlier now)
+    res = _inst(home, snap, src, {"HARNESS_INSTALL_FAIL_AFTER": "2"})
     assert res.rc == 1, res.all
-    assert str(snap / "restore.ps1") in res.all, res.all
+    assert "install FAILED half-way" in res.all and str(snap / "restore.ps1") in res.all, res.all
+    assert (home / "AGENTS.md").read_bytes() != b"old agents md\n", "the failure came before the first write"
     assert (snap / "restore.ps1").is_file()
     assert (snap / "AGENTS.md").read_bytes() == b"old agents md\n", "snapshot taken before any change"
     assert (home / "config.toml").read_bytes() == cfg_before

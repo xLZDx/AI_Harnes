@@ -357,16 +357,9 @@ def test_d_unknown_publication_fails_and_changes_nothing():
     assert _commits(f) == [f.u1]
 
 
-def _run_stop(d, stop):
-    """hkd.Delivery.evidence() writes a verify record with run_start 100 and no run_stop; add the end of the run."""
-    data = d.data()
-    data["sprints"][0]["tasks"][0]["verify"]["run_stop"] = stop
-    d.write(data)
+# ---- E. a linked older commit needs no GPT-PM receipt of its own ------------
 
-
-# ---- E. a linked older commit still needs its own review --------------------
-
-def test_e_linked_commit_needs_a_review_receipt_before_sprint_approval():
+def test_e_linked_commit_needs_no_review_receipt_before_sprint_approval():
     d = hkd.Delivery("s51_receipt", sprint=False)
     published = h.head(d.repo)
     older = d.commit("a.py", "value = 1\n", "Task: S1-T1")
@@ -376,15 +369,20 @@ def test_e_linked_commit_needs_a_review_receipt_before_sprint_approval():
     ok(d.ledger("sprint-set", "S1", "--base", published, "--reason", REASON))
     ok(d.ledger("link-commit", "S1-T1", "--head", older))
     assert d.data()["sprints"][0]["tasks"][0]["commits"] == [older, newer]
-    rid = d.reply("COMMIT S1-T1", newer)
-    ok(d.ledger("review-commit", "S1-T1", "--head", newer, "--request-id", rid))
     result = d.approve()
-    refused(result, "missing commit review receipt", older[:12])
+    refused(result, "without a passing verify")  # control: the sprint is not approved on nothing
     d.assert_not_approved()
-    d.evidence()  # control: with the older commit reviewed too the same sprint is approved
-    _run_stop(d, 150.0)
+    data = d.data()
+    sprint = data["sprints"][0]
+    sprint["tasks"][0]["verify"] = {"result": "pass", "run_start": 100.0, "run_stop": 150.0, "task_commit": newer}
+    sprint["tasks"][0]["review"] = {"result": "accepted", "findings": 0, "at": "2026-01-01T00:00:00Z",
+                                    "task_commit": newer}
+    sprint["regression"] = {"head": newer, "run_starts": {"functional-test-reviewer": 200.0},
+                            "oldest_run_start": 200.0, "declared_covered_tasks": ["S1-T1"]}
+    d.write(data)
     ok(d.approve())
     assert d.data()["approval"]["head"] == newer
+    assert not d.data()["sprints"][0]["tasks"][0].get("commit_reviews")
 
 
 # ---- F. agent runs bound to an empty diff -----------------------------------

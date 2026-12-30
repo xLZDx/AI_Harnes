@@ -17,8 +17,7 @@ Two planning levels only: a sprint and the tasks inside it. Epics exist only as 
 2. Implement with `implementation-engineer`: the whole task, no tests, no documentation.
 3. No tests at this step: tests are written and run only when the sprint's stories are coded, before the push (CORE.md development rule 2).
 4. Commit the implementation. The message is at most two sentences plus a last line `Task: <ID>`. Commit before any push.
-5. Send the exact commit through the per-commit path in `gpt-pm-gate`. Record the verdict before moving on.
-   If PM Bridge is down, keep the commit local and retry the missing review before delivery.
+5. Do not send the task commit to GPT-PM: GPT-PM reviews once per sprint, at `/ship` (`gpt-pm-gate`).
 
 ## /verify
 The ledger requires a recorded, independently confirmed start and finish for the tester in the same
@@ -36,9 +35,9 @@ Codex when verifiable lifecycle evidence is required.
 ## /ship
 1. Run `python .harness-tools/route.py --task <id>` to choose reviewers (0-4 by risk). Launch them as real agents with the diff file, the changed-file list and the acceptance criteria. Apply `agent-consensus`.
 2. Fix every accepted BLOCKER/MAJOR in one batch and record `python .harness-tools/ledger.py review <id> --result accepted --findings <n> --by <reviewer roles>`. Use the same client handoff as verification if the current client does not record agent completion.
-3. Complete any missing GPT-PM commit reviews. Intermediate tasks then continue at `/next` without a push.
+3. Steps 1-2 run once per sprint, at the final task, for every task of the sprint (one reviewer round over all task diffs, one `review` record per task); intermediate tasks go to `/next` without a push. Task commits get no GPT-PM review of their own.
 4. After all sprint tasks finish, run the full sprint regression (`functional-test-reviewer`, plus `e2e-runner` for journey sprints) and record `python .harness-tools/ledger.py sprint-regression <sprint-id> --by <roles> --covered-tasks <task-ids> --evidence "<summary>"`, then run the separate full-sprint review in `gpt-pm-gate` against the target `main` or `master`.
-5. Only after that APPROVE (recorded via `ledger.py approve`), push the sprint branch and open or update its single PR. Merge only the approved head. Every new commit needs its own review and a new sprint approval.
+5. Only after that APPROVE (recorded via `ledger.py approve`), push the sprint branch and open or update its single PR. Merge only the approved head. Every new commit needs a new full-sprint approval.
 
 ## /close
 1. `technical-writer` updates existing documents to match the code.

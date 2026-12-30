@@ -1172,3 +1172,59 @@ HK-GIT-LOAD.3 | SHORTCOMING | Two review rounds were needed, because the faster 
 HK-GIT-LOAD.3 | SHORTCOMING | The test of a silent git ended the child of the fake itself, so it could not see that ending only the direct process may leave the pipe open; three reviewers named the same gap. Layer: tests. Rule: a test of a time limit lets a grandchild keep the pipe, because that is the case in which the reader waits for ever.
 
 HK-GIT-LOAD | SUCCESS | Tests, repetitions and the regression ran on the second laptop while the main machine stayed free, at the same speed per file. Rule: a tester gets the stand as the default place and names what has to run on the main machine and why.
+
+HK-GIT-LOAD | FAILURE | Fourteen agent runs were bound to the wrong commit, because the session had left the worktree of the sprint before it started them; six of them had to be repeated. Layer: coordinator. Rule: before the first agent of a sprint check that the working directory of the session is the worktree of the sprint, and look at head_at_start of the first run in the registry.
+
+HK-TEST-SPEED | SUCCESS | The last open question, whether the program works without its protection driver, was answered by measuring while it was in use. Rule: close a machine setting only after a measurement with the affected program running.
+
+Harness review | SHORTCOMING | Token use of 16.6 billion cached tokens in a week was visible only after a one-off script read the client logs; the ledger field for tokens is empty for all 126 tasks and the metrics report says that tokens are not logged. Layer: harness design. Rule: a cost that is not recorded is not managed; record tokens per task automatically before optimising anything else.
+
+Harness review | SHORTCOMING | The first version of the review presented three interpretations as findings (reviewers overlap, checks without refusals are not needed, per-commit reviews cost too much) and left out whether evidence can be forged. Layer: author; found by GPT-PM. Rule: in a review, write measured facts, hypotheses and proposals in separate sections, and ask of every safeguard first what happens when the checked party attacks it.
+
+Harness review | SUCCESS | Asking the external reviewer to argue against the review, instead of to confirm it, brought the missing subject (forged evidence) in one round. Rule: send a review or a plan to the second reviewer with the request to find what is wrong and what is missing.
+
+Harness review | FAILURE | Three of four clients run rule and hook files that are weeks behind the source (Codex 12 hooks, Antigravity without the operator's development rules), because every sprint installed only the files it had changed, for the clients it had in mind, and nothing compares the installed state with the source. Layer: delivery process. Rule: an installation ends with a comparison of every installed file of every client against a fresh build, and the count of differences goes into the closing record.
+
+Harness review | SHORTCOMING | The record said that clients "run" outdated files and named a cause, although only files had been compared. Layer: author; found by GPT-PM. Rule: after a comparison of files write "installed", not "runs", and call a cause likely until it is shown.
+
+Installed state | FAILURE | The Claude installer copies hooks, agents, skills and rules but not commands, so `next`, `verify` and `ship` stayed weeks old after every installation; a second Antigravity rules file lay in a plugin folder no tool writes. Layer: installer; found by comparing files. Rule: an installer installs every folder the build produces for its client, and the closing comparison lists every installed copy of the rules, not only the one the installer wrote.
+
+Installed state | SHORTCOMING | The Codex installer moved 8 custom agents of the operator out together with the dropped ones; they were copied back by hand. Layer: installer. Rule: an installer moves out only what the manifest names as dropped.
+
+HK-SYNC.1 | SHORTCOMING | The per-commit GPT review of 2026-12-01 cost 173 verdicts in a week and the operator took it back after four weeks; nobody had measured what the commit reviews found that the sprint review would not. Layer: process design. Rule: a new mandatory review step is introduced with a count that will show after two weeks whether it finds what the existing steps miss, and is removed if it does not.
+
+HK-SYNC.2 | SUCCESS | The implementer tried both installers on temporary homes with one own file, one stale file and one dropped file each, never on the real homes. Rule: an installer is tried on a prepared temporary home that holds one file of every kind it must keep, replace and move.
+
+HK-SYNC.3 | SUCCESS | The first run of the new check found what the hand-made comparison had missed: the commands plan and close of Claude Code and the legacy Antigravity rules copy differ from the build. Rule: replace a one-off comparison script by the tool as soon as it exists and rerun the claim with the tool.
+
+HK-SYNC.1 | FAILURE | The implementer and the coordinator wrote "internal review per task is kept" into the decision log without reading whether the approval checks it; it did not, so removing the commit receipts left a task commit with no enforced review. Layer: author and coordinator; found by the tester's test written from the criterion. Rule: before a safeguard is removed, name the line of code that enforces the safeguard said to remain, and write a criterion that fails without it.
+
+HK-SYNC tests | SHORTCOMING | The first tester started 14 runs on the second laptop at once and several SSH connections dropped (exit 255); the second kept to five and had none. Layer: coordinator's brief. Rule: a brief for stand runs names the number of runs at the same time (five).
+
+HK-SYNC.1 | SUCCESS | The first version of the verdict change also loosened which lines refuse an approval; before applying it a search for the old pattern found a second, stricter reader in the push hook, and the loosening was dropped. Rule: before changing how a verdict or permission is read, search the whole tree for every reader of the same text and change them together or not at all.
+
+HK-SYNC.1 | FAILURE | A second edit of the verdict patterns replaced a slice of tools/ledger.py "from this comment to that function" and took the unrelated `HEAD_LINE` definition with it; the coordinator's probe called only the new function, so the commit that broke every approval looked checked. Layer: coordinator as author; found by python-reviewer and the tester within one round. Rule: after an edit made by slicing a file, read the diff for removed lines before committing, and probe the whole command path (here: one approve in a temporary repository), not the changed function alone.
+
+HK-SYNC.1 | SHORTCOMING | Making the internal review a condition of approval was decided without reading how a review record is bound to a commit; the binding contradicted "reviewers once per sprint". Layer: coordinator; found by code-reviewer. Rule: when a recorded evidence becomes mandatory, read the function that accepts that record and walk the normal sprint order through it first.
+
+HK-SYNC.1 | FAILURE | The verdict reader was changed three times in one evening, each time by adding a pattern for the last reported reply, and each version opened a new wrong reading; three reviewers and the tester reported different ones in the same round. Root cause: approval and recording were decided by one rule set, so every loosening for recording loosened approval. Layer: coordinator's design. Rule: when one parser serves a permission and a record, write the permission as "the positive line and nothing that can be read as a refusal" and never share a loosening between the two.
+
+HK-SYNC | SUCCESS | Giving each reviewer of the second look its own first-round findings with the claimed fix, and asking CLOSED / NOT CLOSED per finding, produced three short reports that agreed on what was closed and on the one area that was not. Rule: a second look gets the list of its own findings and the claimed fixes, not the whole diff again.
+
+HK-SYNC.1 | FAILURE | Two fix rounds on the verdict reader each closed the reported replies and opened new ones (five newly approved forms in the second round), because each round compared the new reader with the reviewers' examples and not with the reader it replaced. Layer: coordinator; found by two reviewers and the tester. Rule: when a permission check is rewritten, keep the old check as a necessary condition (new result = old result AND new rules) until a comparison on recorded real inputs shows the old one can go.
+
+HK-SYNC.1 | FAILURE | "Nothing refused before can be approved now" was written into a commit message and the decision log although the old patterns ran on cleaned text; two reviewers found the counter-example by reading. Layer: coordinator. Rule: a claim "never looser than before" is checked by running the old code on the same raw input over generated cases, before it is written down.
+
+HK-SYNC.2 | SHORTCOMING | Two internal reviewers saw that the Codex installer removes shipped skill folders with everything inside and set it aside as "older than the change", although the criterion of the task says an own file of the operator is never removed. Layer: internal review and coordinator; found by GPT-PM. Rule: an old defect that breaks an acceptance criterion of the running task is a finding of that task, not a note.
+
+HK-SYNC.2 | SHORTCOMING | A strict folder walk was added to the installer and tried only where the folder existed; with an absent dropped skill it stopped every installation. The run of the existing test files before the commit caught it. Layer: coordinator; caught by tests. Rule: a check that is made to raise is tried on the absent case first.
+
+HK-SYNC | SHORTCOMING | A sprint planned as three small tasks took ten code commits and twenty-odd external review requests, because the verdict reader was opened as a side remark in the middle and every fix commit was recorded under all three tasks. Layer: coordinator. Rule: a new wish that arrives during the review stage becomes its own task with its own criteria and examples before the first edit, or goes to the next sprint.
+
+HK-SYNC.1 | SHORTCOMING | A new check in the delivery path asked git about every commit of every task, and the file that counts git starts was not among the tests run after the change; only the sprint regression found it. Layer: coordinator's test selection. Rule: a change in ledger.py's delivery path also runs tests/test_hk_git_load.py.
+
+HK-SYNC.2 | FAILURE | Four internal review rounds looked at links and missed that a name from the manifest was matched against whatever had that name, a folder included; the external sprint review found it. Layer: internal review. Rule: before an installer moves or removes anything, check the kind of the target (plain file or folder as expected) as well as its name and links.
+
+HK-SYNC.2 | SHORTCOMING | The link and kind check was added folder by folder over two rounds, and the single files the installer writes whole came last. Layer: author. Rule: a pre-flight check is written from the list of every path the installer writes or removes, taken from the code, not from the report of the last defect.
+
+HK-SYNC.2 | SUCCESS | Asking the tester to remove the new check and see which tests stay green showed at once that nothing covered it. Rule: a new refusal is accepted only with a test that goes red when the refusal is removed.

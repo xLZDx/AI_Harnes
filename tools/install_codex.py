@@ -6,12 +6,13 @@
 What it does (nothing is deleted without a copy in the snapshot folder):
   AGENTS.md, config.toml, hooks.json, agents/, skills/, prompts/, hooks/  -> copied to <snapshot> first, with restore.ps1
   AGENTS.md, agents/*.toml, skills/<name>, prompts/*.md, hooks/*          -> overwritten from out/codex
-  agents/*.toml that the harness does not ship                           -> moved to <snapshot>/moved-out/agents
+  agents and skills listed as dropped in harness/manifest.json           -> moved to <snapshot>/moved-out/
+      (any other agent or skill the harness does not ship is the operator's own and stays in place)
   hooks.json                                                              -> merged: entries running a script the
       harness replaces are dropped, every other entry (for example a SessionEnd hook) is kept, harness entries added
 It never edits config.toml and never writes a hook trust hash: Codex runs new or changed hooks only after the
 operator approves them (CLI: /hooks or the startup screen "Hooks need review"; app: Settings -> Hooks or "Review hooks"). Before touching anything it checks: the snapshot folder does not exist,
-out/codex is complete, hooks.json (old and new) has the expected shape and the merge works, and config.toml has
+out/codex is complete, harness/manifest.json is readable, hooks.json (old and new) has the expected shape and the merge works, and config.toml has
 `hooks = true` under [features]. restore.ps1 does not restore config.toml (the install never changes it, and Codex
 may have changed it since: trust state).
 """
@@ -55,6 +56,18 @@ def _copy_file(src: Path, dst: Path) -> None:
         os.chmod(dst, stat.S_IWRITE)
     shutil.copy2(src, dst)
     _tick()
+
+
+def _move_out(src: Path, dst: Path) -> None:
+    """Copy into the snapshot (which may be on another drive), then remove the original, read-only files included."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if src.is_dir():
+        shutil.copytree(src, dst, symlinks=True)
+        shutil.rmtree(src, onexc=_rm_readonly)
+    else:
+        shutil.copy2(src, dst)
+        os.chmod(src, stat.S_IWRITE)
+        src.unlink()
 
 
 def _copy_tree(src: Path, dst: Path) -> None:
@@ -128,6 +141,43 @@ def restore_script(home: Path, snap: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _skill_conflicts(source: Path, home: Path) -> list[str]:
+    """Places where writing the shipped skills, agents, prompts and hooks file by file would leave the home through a
+    link or hit a file where a folder belongs (or the reverse)."""
+    bad = []
+    for src in (q for sub in ("skills", "agents", "prompts", "hooks") if (source / sub).is_dir()
+                for q in (source / sub, *(source / sub).rglob("*"))):
+        if "__pycache__" in src.parts:
+            continue
+        dst = home / src.relative_to(source)
+        if dst.is_symlink() or dst.is_junction():
+            bad.append(f"{dst} is a link")
+        elif dst.exists() and dst.is_dir() != src.is_dir():
+            bad.append(f"{dst} is a {'folder' if dst.is_dir() else 'file'}")
+    for dst in (home / n for n in ("AGENTS.md", "hooks.json", "hooks.json.tmp")):  # written whole: plain files only
+        if dst.is_symlink() or dst.is_junction():
+            bad.append(f"{dst} is a link")
+        elif dst.exists() and not dst.is_file():
+            bad.append(f"{dst} is not a plain file")
+    return bad
+
+
+def _holds_link(path: Path) -> bool:
+    """A link, or a folder with a link or junction anywhere inside. A folder that cannot be listed raises."""
+    def stop(error: OSError):
+        raise error
+    if path.is_symlink() or path.is_junction() or not path.is_dir():
+        return path.is_symlink() or path.is_junction()
+    return any((Path(folder) / n).is_symlink() or (Path(folder) / n).is_junction()
+               for folder, dirs, names in os.walk(path, onerror=stop) for n in (*dirs, *names))
+
+
+def _bad_names(manifest: dict) -> list[str]:
+    """Dropped entries that are not one plain file or folder name: they would point outside agents/ or skills/."""
+    return [repr(n) for key in ("dropped_agents", "dropped_skills") for n in manifest.get(key, [])
+            if not isinstance(n, str) or not re.fullmatch(r"[A-Za-z0-9][\w.-]*", n)]
+
+
 def _complete(source: Path) -> list[str]:
     bad = []
     for name, ok in (("AGENTS.md", (source / "AGENTS.md").is_file()),
@@ -159,6 +209,12 @@ def install(home: Path, snap: Path, source: Path) -> int:
         hp = home / "hooks.json"
         old_cfg = json.loads(hp.read_text(encoding="utf-8-sig")) if hp.is_file() else {"hooks": {}}
         merged = merge_hooks(old_cfg, new_cfg)
+        manifest = json.loads((ROOT / "harness" / "manifest.json").read_text(encoding="utf-8-sig"))
+        if _bad_names(manifest):
+            raise ValueError("harness/manifest.json: not a plain name: " + ", ".join(_bad_names(manifest)))
+        if _skill_conflicts(source, home):
+            raise ValueError("; ".join(_skill_conflicts(source, home)))
+        linked_skills = {n for n in manifest.get("dropped_skills", []) if _holds_link(home / "skills" / n)}
     except (ValueError, OSError) as e:
         print(f"install stopped before any change: {e}")
         return 1
@@ -180,22 +236,36 @@ def install(home: Path, snap: Path, source: Path) -> int:
     env_n = os.environ.get("HARNESS_INSTALL_FAIL_AFTER", "").strip()
     if env_n.isdigit():
         _FAIL_AFTER = int(env_n)
+    moved, linked = [], []
     try:
         _copy_file(source / "AGENTS.md", home / "AGENTS.md")
         (home / "agents").mkdir(exist_ok=True)
         ship = {p.name for p in (source / "agents").glob("*.toml")}
+        dropped_agents = set(manifest.get("dropped_agents", []))
         for p in sorted((home / "agents").glob("*.toml")):
-            if p.name not in ship:
-                (snap / "moved-out" / "agents").mkdir(parents=True, exist_ok=True)
-                shutil.move(str(p), str(snap / "moved-out" / "agents" / p.name))
+            if p.stem in dropped_agents and p.name not in ship:
+                if p.is_symlink() or p.is_junction() or not p.is_file():  # only a plain file is an agent
+                    linked.append(f"agents/{p.name}")
+                    continue
+                _move_out(p, snap / "moved-out" / "agents" / p.name)
+                moved.append(f"agents/{p.name}")
         for p in (source / "agents").glob("*.toml"):
             _copy_file(p, home / "agents" / p.name)
         (home / "skills").mkdir(exist_ok=True)
         for d in (source / "skills").iterdir():
-            if d.is_dir():
-                if (home / "skills" / d.name).is_dir():
-                    shutil.rmtree(home / "skills" / d.name, onexc=_rm_readonly)
+            if d.is_dir():  # file by file: the operator's own files inside a shipped skill folder stay
                 _copy_tree(d, home / "skills" / d.name)
+        for name in manifest.get("dropped_skills", []):
+            p = home / "skills" / name
+            if (source / "skills" / name).exists():
+                continue
+            if name in linked_skills or _holds_link(p):  # asked again right before the move
+                linked.append(f"skills/{name}")  # a link, or a folder with a link inside: left in place
+            elif p.exists() and not p.is_dir():
+                linked.append(f"skills/{name}")  # a file where the dropped folder was: the operator's
+            elif p.is_dir():
+                _move_out(p, snap / "moved-out" / "skills" / name)
+                moved.append(f"skills/{name}")
         (home / "prompts").mkdir(exist_ok=True)
         for p in (source / "prompts").glob("*.md"):
             _copy_file(p, home / "prompts" / p.name)
@@ -227,6 +297,10 @@ def install(home: Path, snap: Path, source: Path) -> int:
     print(f"installed into {home}: {len(ship)} agents, {len(list((source / 'skills').iterdir()))} skills, "
           f"{len(list((source / 'prompts').glob('*.md')))} prompts, hooks.json with {n_hooks} hook entries.")
     print(f"snapshot and restore script: {snap}")
+    for name in moved:
+        print(f"moved into the snapshot (dropped from the harness): {name}")
+    for name in linked:
+        print(f"dropped from the harness but left in place (not a plain file, or a link or holds one): {name}")
     old_hooks = (old_cfg.get("hooks") or {})
     dropped = [f"{ev}: {h.get('command') or h.get('commandWindows')}" for ev, gs in old_hooks.items() for g in gs
                for h in g.get("hooks", []) if _scripts(h) & replaced_scripts(new_cfg)]

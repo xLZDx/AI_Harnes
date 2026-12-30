@@ -22,17 +22,16 @@ def sprint(name, *commits):
 
 
 class ProtectedDeliveryRangeTests(unittest.TestCase):
-    def test_published_latest_missing_receipt_rejects_mixed_task_history(self):
+    def test_published_commit_is_skipped_and_outgoing_commit_needs_no_receipt(self):
         published, outgoing = "published-latest", "new-outgoing"
         item = sprint("MIXED", outgoing, published)
-        item["tasks"][0]["commit_reviews"][outgoing] = {
-            "request_id": "review", "reply_id": "reply", "verdict": "APPROVE"
-        }
         with patch.object(ledger, "git", return_value="published-latest"), \
-             patch.object(ledger, "is_ancestor", return_value=True), \
-             patch.object(ledger, "find_pm_review", return_value=("reply", "", "APPROVE")):
+             patch.object(ledger, "is_ancestor", side_effect=lambda a, b: a == outgoing and b == "tip"):
+            self.assertIsNone(ledger.sprint_receipt_error(item, "tip", "Fitness_App", "sprint-review", "base"))
+        with patch.object(ledger, "git", return_value="published-latest"), \
+             patch.object(ledger, "is_ancestor", return_value=False):
             error = ledger.sprint_receipt_error(item, "tip", "Fitness_App", "sprint-review", "base")
-        self.assertIn("missing commit review receipt for T1 published", error)
+        self.assertIn(f"recorded commit T1 {outgoing[:12]} is not an ancestor", error)
 
     def test_protected_source_must_match_bound_sprint_branch(self):
         args = argparse.Namespace(remote="origin", url="https://example.test/repo.git")
@@ -80,7 +79,7 @@ class ProtectedDeliveryRangeTests(unittest.TestCase):
             candidates = ledger.sprint_candidates(data, "tip", {"main"}, {new})
             self.assertEqual(["NEW"], [s["id"] for s in candidates])
             with patch.object(ledger, "is_ancestor", return_value=True), patch.object(ledger, "git", return_value="base"):
-                self.assertIn("missing commit review receipt", ledger.sprint_receipt_error(data["sprints"][1], "tip", "Fitness_App", "request", "base"))
+                self.assertIsNone(ledger.sprint_receipt_error(data["sprints"][1], "tip", "Fitness_App", "request", "base"))
 
 
     def test_check_approval_rejects_zero_old_sha_and_remote_mismatch(self):

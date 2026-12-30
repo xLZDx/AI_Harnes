@@ -40,14 +40,14 @@ sys.exit(subprocess.call(["git", service[4:], os.path.join(root, path.lstrip("/"
 class RealFx(s44.Fx):
     """S44's repository, remotes and hooks; only the way the approval is produced differs."""
 
-    def agent_run(self, name):
+    def agent_run(self, name, role=ROLE):
         """One finished agent run as the lifecycle hook records it. The hook gives each git call 2 s and records
         snapshot_ok=False when a loaded machine misses that, so such a run is repeated (never edited), up to 3 times."""
         seen = []
         for attempt in range(3):
             agent_id = f"{name}-{attempt}"
             for event in ("SubagentStart", "SubagentStop"):
-                payload = {"hook_event_name": event, "agent_type": ROLE, "agent_id": agent_id,
+                payload = {"hook_event_name": event, "agent_type": role, "agent_id": agent_id,
                            "session_id": "s45", "cwd": str(self.repo)}
                 s44._ok(h.run([h.PY, "-s", "-X", "utf8", str(RUNNER), "agent_visibility.py", "--harness-client=claude"],
                               self.repo, self.env, inp=json.dumps(payload)))
@@ -58,7 +58,7 @@ class RealFx(s44.Fx):
                 return
             seen.append(run)
             print(f"note: agent run {agent_id} has no usable snapshot, repeating")
-        raise AssertionError(f"agent_visibility recorded no usable {ROLE} run: {seen}")
+        raise AssertionError(f"agent_visibility recorded no usable {role} run: {seen}")
 
     def approve(self):
         self.env["HARNESS_HOOK_STATE"] = str(h.fresh("s45_state"))
@@ -79,6 +79,8 @@ class RealFx(s44.Fx):
         self.ledger("review-commit", "S1-T1", "--head", self.sha, "--request-id", s44.COMMIT_REQ)
         self.agent_run("s45-verify")
         self.ledger("verify", "S1-T1", "--result", "pass", "--by", ROLE, "--evidence", "synthetic task run")
+        self.agent_run("s45-review", "code-reviewer")
+        self.ledger("review", "S1-T1", "--result", "accepted", "--by", "code-reviewer")
         early = h.run([h.PY, "-I", str(self.repo / ".harness-tools" / "ledger.py"), *approve], self.repo, self.env)
         assert early.rc != 0 and "requires a fresh `sprint-regression S1" in early.all, early.all
         self.agent_run("s45-regression")
