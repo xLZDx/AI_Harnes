@@ -80,6 +80,30 @@ def client(data: dict) -> str:
     return "claude"
 
 
+def normalize(payload) -> dict:
+    """One hook payload shape for every client. A Claude Code or Codex payload is returned as a copy; an Antigravity
+    `toolCall` payload gets the same field names, with its own tool name kept under "source_tool". Values are not
+    validated here: each caller keeps its own refusals."""
+    if not isinstance(payload, dict):
+        return {}
+    call = payload.get("toolCall")
+    if not isinstance(call, dict):
+        return dict(payload)
+    name = call.get("name")
+    args = call.get("args") if isinstance(call.get("args"), dict) else {}
+    shell = name == "run_command"  # map only the shell executable this operating system exposes
+    return {
+        "hook_event_name": payload.get("hookEventName"),
+        "source_tool": name,
+        "tool_name": ("PowerShell" if os.name == "nt" else "Bash") if shell else str(name or ""),
+        "tool_input": {"command": args.get("CommandLine")} if shell else args,
+        "tool_response": payload.get("toolResponse"),
+        "cwd": payload.get("cwd"),
+        "session_id": str(payload.get("conversationId") or ""),
+        "tool_use_id": str(call.get("id") or ""),
+    }
+
+
 def tool_name(data: dict) -> str:
     return str(data.get("tool_name") or "")
 
@@ -437,6 +461,31 @@ def records(transcript_path) -> list[dict]:
     except (OSError, TypeError, ValueError):
         return []
     return out
+
+
+def tail_rows(fh, max_bytes=None, *, text=False, last_lines=None) -> list:
+    """Parsed JSON rows of the last `max_bytes` of an open binary transcript (all of it when None), oldest first.
+    The limit is the caller's own. A line cut by the limit and a line that does not parse are skipped. `text` decodes
+    with errors replaced before splitting; `last_lines` keeps only that many lines before parsing."""
+    fh.seek(0, 2)
+    size = fh.tell()
+    cut = max_bytes is not None and size > max_bytes
+    fh.seek(size - max_bytes if cut else 0)
+    data = fh.read()
+    lines = data.decode("utf-8", errors="replace").splitlines() if text else data.split(b"\n")
+    if cut:
+        lines = lines[1:]
+    if last_lines is not None:
+        lines = lines[-last_lines:]
+    rows = []
+    for line in lines:
+        line = line.strip()
+        if line:
+            try:
+                rows.append(json.loads(line))
+            except (ValueError, RecursionError):
+                pass
+    return rows
 
 
 # ---- partial readers ----------------------------------------------------------------------------------------------

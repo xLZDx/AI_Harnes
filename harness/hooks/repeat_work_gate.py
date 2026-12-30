@@ -67,25 +67,11 @@ DENY_ESCALATE = (
 
 
 def tail_rows(path, max_bytes=40_000_000):
-    rows = []
     try:
         with open(path, "rb") as fh:
-            fh.seek(0, 2)
-            size = fh.tell()
-            fh.seek(max(0, size - max_bytes))
-            data = fh.read()
-        lines = data.split(b"\n")
-        if size > max_bytes:
-            lines = lines[1:]
-        for ln in lines:
-            if ln.strip():
-                try:
-                    rows.append(json.loads(ln))
-                except Exception:
-                    pass
+            return agentio.tail_rows(fh, max_bytes)
     except Exception:
-        pass
-    return rows
+        return []
 
 
 def is_human(row) -> bool:

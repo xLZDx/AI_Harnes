@@ -8,8 +8,8 @@ mechanism exists, so it fails closed. Haiku/Fable and anything else are denied. 
 
 Codex (operator rule 2026-11-11): subagents run only on the latest Luna model at medium effort. The `spawn_agent`
 branch denies an explicit model or effort that differs, and an agent TOML that declares something else. The
-required values come from codex_policy.json (written by build.py from CODEX_MODEL / CODEX_EFFORT). Any other
-tool_name passes.
+required values of both clients come from model_tiers.json next to this file (build.py reads and ships it). Any
+other tool_name passes.
 """
 from __future__ import annotations
 
@@ -30,12 +30,31 @@ SONNET_ID = re.compile(r"^claude-sonnet-(\d+)-(\d+)(?:-\d{8})?$")
 EFFORTS = {"low", "medium", "high", "xhigh"}
 
 
+def tiers() -> dict:
+    """The "agent" tier of model_tiers.json, per client. A missing or malformed file gives the strict built-in
+    defaults as a whole, and the file can never go below them: Claude stays on Sonnet 5.5+, Codex on Luna 6+."""
+    try:
+        tier = json.loads((Path(__file__).resolve().parent / "model_tiers.json").read_text(encoding="utf-8"))
+        tier = tier["tiers"]["agent"]
+        claude, codex = tier["claude"], tier["codex"]
+        floor = claude["min_version"]
+        luna = re.fullmatch(r"gpt-(\d+)(?:\.\d+)?-luna", codex["model"])
+        if (claude["model"] == "sonnet" and len(floor) == 2 and all(type(n) is int for n in floor)
+                and tuple(floor) >= (5, 5) and claude["effort"] in EFFORTS
+                and luna and int(luna.group(1)) >= 6 and codex["effort"] in EFFORTS):
+            return tier
+    except Exception:
+        pass
+    return {"claude": {"model": "sonnet", "min_version": [5, 5], "effort": "medium"},
+            "codex": {"model": "gpt-6-luna", "effort": "medium"}}
+
+
 def model_ok(model: str) -> bool:
     m = (model or "").strip().lower()
     if m == "sonnet":
         return True
     hit = SONNET_ID.match(m)
-    return bool(hit) and (int(hit.group(1)), int(hit.group(2))) >= (5, 5)
+    return bool(hit) and (int(hit.group(1)), int(hit.group(2))) >= tuple(tiers()["claude"]["min_version"])
 
 
 def deny(reason: str) -> None:
@@ -98,13 +117,9 @@ def effective_subagent_model() -> str:
 
 
 def codex_policy() -> tuple[str, str]:
-    """(model, effort) every Codex subagent must use; build.py writes codex_policy.json from the same constants
-    that generate the agent TOML files. Missing file = the built-in defaults, never a weaker policy."""
-    try:
-        p = json.loads((Path(__file__).resolve().parent / "codex_policy.json").read_text(encoding="utf-8"))
-        return str(p["model"]), str(p["effort"])
-    except (OSError, ValueError, KeyError):
-        return "gpt-6-luna", "medium"
+    """(model, effort) every Codex subagent must use."""
+    codex = tiers()["codex"]
+    return codex["model"], codex["effort"]
 
 
 def codex_agent_toml(name: str, cwd: Path) -> Path | None:

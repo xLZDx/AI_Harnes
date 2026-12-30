@@ -159,19 +159,10 @@ def last_assistant_text(transcript_path: str) -> str:
     """Text of the last assistant message that has text; '' when unreadable."""
     try:
         with Path(transcript_path).open("rb") as fh:  # tail only: transcripts reach hundreds of MB
-            fh.seek(0, 2)
-            start = max(0, fh.tell() - 1_500_000)
-            fh.seek(start)
-            lines = fh.read().decode("utf-8", errors="replace").splitlines()
-            if start:
-                lines = lines[1:]  # first line is cut mid-record
+            entries = _agentio.tail_rows(fh, 1_500_000, text=True, last_lines=400)
     except OSError:
         return ""
-    for raw in reversed(lines[-400:]):
-        try:
-            entry = json.loads(raw)
-        except ValueError:
-            continue
+    for entry in reversed(entries):
         if entry.get("type") != "assistant":
             continue
         content = (entry.get("message") or {}).get("content")

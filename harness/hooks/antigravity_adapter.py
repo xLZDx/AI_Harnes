@@ -104,22 +104,31 @@ def _subagent_cwd(payload: dict[str, Any], spec: dict[str, Any]) -> str:
     return ""
 
 
+def _normalize(payload: Any) -> dict[str, Any]:
+    hooks_dir = str(Path(__file__).resolve().parent)
+    if hooks_dir not in sys.path:
+        sys.path.insert(0, hooks_dir)
+    from _agentio import normalize
+
+    return normalize(payload)
+
+
 def _record_subagent(event: str, payload: dict[str, Any]) -> None:
-    call = payload.get("toolCall")
-    if not isinstance(call, dict):
+    if not isinstance(payload.get("toolCall"), dict):
         return
-    args = call.get("args") if isinstance(call.get("args"), dict) else {}
+    data = _normalize(payload)
+    args = data["tool_input"]
     specs = args.get("Subagents")
     if not isinstance(specs, list):
         print("[agent] Antigravity invoke_subagent has no Subagents array; lifecycle evidence not recorded",
               file=sys.stderr)
         return
-    call_id = str(call.get("id") or "")
+    call_id = data["tool_use_id"]
     if not call_id:
         print("[agent] Antigravity invoke_subagent has no tool-call ID; lifecycle evidence not recorded",
               file=sys.stderr)
         return
-    session = str(payload.get("conversationId") or "")
+    session = data["session_id"]
     hooks_dir = str(Path(__file__).resolve().parent)
     if hooks_dir not in sys.path:
         sys.path.insert(0, hooks_dir)
@@ -152,7 +161,7 @@ def _record_subagent(event: str, payload: dict[str, Any]) -> None:
         elif event == "PostToolUse":
             # Antigravity only reports parent invoke_subagent PostToolUse without per-child exit status or
             # independently confirmed child role identity, so child execution is recorded as unconfirmed.
-            raw_resp = payload.get("toolResponse") if isinstance(payload.get("toolResponse"), dict) else {}
+            raw_resp = data["tool_response"] if isinstance(data["tool_response"], dict) else {}
             failed = bool(raw_resp.get("isError") or raw_resp.get("error"))
             agent_visibility.announce_stop(
                 {
@@ -171,32 +180,23 @@ def _pre_tool_use(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict) or payload.get("hookEventName") != "PreToolUse":
         return _tool_denial(MALFORMED_COMMAND)
 
-    call = payload.get("toolCall")
-    if not isinstance(call, dict):
+    if not isinstance(payload.get("toolCall"), dict):
         return _tool_denial(MALFORMED_COMMAND)
-    if call.get("name") == "invoke_subagent":
+    data = _normalize(payload)
+    if data["source_tool"] == "invoke_subagent":
         _record_subagent("PreToolUse", payload)
         return {"decision": "allow"}
-    if call.get("name") != "run_command":
-        return _tool_denial(MALFORMED_COMMAND)
-    args = call.get("args")
-    if not isinstance(args, dict):
+    if data["source_tool"] != "run_command":
         return _tool_denial(MALFORMED_COMMAND)
 
-    command = args.get("CommandLine")
-    cwd = payload.get("cwd")
+    command = data["tool_input"]["command"]
+    cwd = data["cwd"]
     if (not isinstance(command, str) or not command.strip() or "\x00" in command
             or not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir()):
         return _tool_denial(MALFORMED_COMMAND)
 
-    # Antigravity does not supply the host tools' session or agent role. Only
-    # map the actual shell executable exposed by this operating system.
-    tool_name = "PowerShell" if os.name == "nt" else "Bash"
-    gate_input = {
-        "tool_name": tool_name,
-        "tool_input": {"command": command},
-        "cwd": cwd,
-    }
+    # Antigravity does not supply the host tools' session or agent role.
+    gate_input = {"tool_name": data["tool_name"], "tool_input": data["tool_input"], "cwd": cwd}
     try:
         reason = _rules_gate_decision(gate_input)
     except Exception:

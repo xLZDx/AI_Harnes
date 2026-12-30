@@ -2148,3 +2148,9 @@ PR 47 merged at e47f806, approved head deb9f08 (GPT-PM request e765e1da; finding
 ## 2026-12-30 HK-EVENTS: stages 1 to 3 of proposal 6 accepted
 
 Decision: the question about the scope of proposal 6 was answered with stages 1 to 3 (one transcript parser, one payload normalization, model tiers in one file). Stage 4, a hook-written event log replacing transcript reading, is deferred because a gap in it would be a silent pass.
+
+## 2026-12-30 HK-EVENTS: correction, the scope was auto-accepted
+
+Correction of the earlier entry of today: the operator did not answer the question about the scope of proposal 6. The recommended option (stages 1 to 3) was accepted automatically while the operator was silent. It is reverted if the operator disagrees.
+
+Decision: the implementation of stages 1 to 3 is committed: one tail reader and Codex custom_tool_call and local_shell_call visible to the Codex turn reader, one payload normalization used by the Antigravity adapter, model tiers in harness/hooks/model_tiers.json with the old strict defaults on a bad file.

@@ -273,23 +273,12 @@ def _tail_rows(transcript_path: str | Path | None, *, full: bool = False):
     try:
         if not path.is_file():
             return
-        size = path.stat().st_size
         with path.open("rb") as fh:
-            if not full and size > TRANSCRIPT_TAIL_BYTES:
-                fh.seek(size - TRANSCRIPT_TAIL_BYTES)
-                fh.readline()  # drop the partial line the seek landed inside
-            raw = fh.read().decode("utf-8", "replace")
+            rows = agentio.tail_rows(fh, None if full else TRANSCRIPT_TAIL_BYTES, text=True)
     except OSError:
         return
 
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
+    for row in rows:
         if isinstance(row, dict) and row.get("type") == "response_item":
             yield from _codex_row_as_claude(row)  # Codex transcript row -> Claude-shaped row(s)
         else:

@@ -46,8 +46,10 @@ def frontmatter(text: str) -> dict:
     return d
 
 
-CODEX_MODEL = "gpt-6-luna"
-CODEX_EFFORT = "medium"
+# one data file for both this build and the installed agent_model_gate; a bad file stops the build
+MODEL_TIERS = json.loads((SRC / "hooks" / "model_tiers.json").read_text(encoding="utf-8"))["tiers"]["agent"]
+CODEX_MODEL = MODEL_TIERS["codex"]["model"]
+CODEX_EFFORT = MODEL_TIERS["codex"]["effort"]
 NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 WIN_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 
@@ -377,8 +379,9 @@ def check(manifest: dict) -> list[str]:
             errs.append(f"missing agent {p.name}")
             continue
         fm = frontmatter(p.read_text(encoding="utf-8"))
-        if fm.get("model") != "sonnet" or fm.get("effort") != "medium":
-            errs.append(f"{p.name}: model/effort must be sonnet/medium (got {fm.get('model')}/{fm.get('effort')})")
+        model, effort = MODEL_TIERS["claude"]["model"], MODEL_TIERS["claude"]["effort"]
+        if fm.get("model") != model or fm.get("effort") != effort:
+            errs.append(f"{p.name}: model/effort must be {model}/{effort} (got {fm.get('model')}/{fm.get('effort')})")
         for s in filter(None, (x.strip() for x in fm.get("skills", "").split(","))):
             if s not in skills:
                 errs.append(f"{p.name}: unknown skill {s}")
@@ -561,8 +564,7 @@ def emit_hooks(manifest: dict, client_dir: Path, client: str, home_dir: Path, py
         if f.name == "antigravity_adapter.py" or (f.name == "run_hook_group.py" and client != "claude"):
             continue
         shutil.copy2(f, hooks_out / f.name)
-    (hooks_out / "codex_policy.json").write_text(json.dumps({"model": CODEX_MODEL, "effort": CODEX_EFFORT}) + "\n",
-                                                 encoding="utf-8", newline="\n")
+    shutil.copy2(SRC / "hooks" / "model_tiers.json", hooks_out / "model_tiers.json")
     (hooks_out / "evidence_skip.json").write_text(json.dumps(evidence_skip(), indent=1) + "\n", encoding="utf-8",
                                                   newline="\n")
     cfg = hook_config(client, home_dir / "hooks", python)
