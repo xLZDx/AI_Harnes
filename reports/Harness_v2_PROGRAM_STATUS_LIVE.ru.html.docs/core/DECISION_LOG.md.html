@@ -2038,4 +2038,6 @@ HK-TOKENS tests after the review fixes (2026-12-30, at c0d20e7): 9 files, 158 ca
 HK-TOKENS, GPT-PM sprint review at 4b8afeb (request 08c69522, APPROVE with 3 MAJOR accounting findings, not used for delivery): bad usage records counted as complete, work outside a closed window left the task complete, stored figures could shrink silently. All three fixed in tools/usage.py; an accepted review after the closing verify extends the window, or every task of the normal flow would be incomplete. Field presence counted on 9546 real logs: only synthetic zero-count lines lack requestId.
 
 HK-TOKENS tester findings at 4da6653 (2026-12-30): an accepted review reopened a window closed by a block; fixed, only a window closed by a passing verify is extended. A shrunken request hidden by growth elsewhere is left as B194.
+
+HK-TOKENS, internal round 3 at a18b3f1 (2026-12-30): python-reviewer not accepted (the review extension could take work on other tasks and still say complete); fixed: a window is extended only if the session did nothing for another task in between, the closing window is remembered itself, a late code commit marks the task incomplete. In a sprint-end verify and review round most tasks will therefore show as incomplete; that is honest. Reliability minors on per-request shrink are B194.
 </pre></main></body></html>

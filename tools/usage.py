@@ -4,8 +4,9 @@ Only these fields of a log line are used: type, timestamp, requestId and message
 never read out. One API response is written as several log lines, so usage is counted once per (message.id, requestId).
 ledger.py calls session_ids(), read_sessions() (slow, no lock) and apply() (fast, under the ledger lock).
 A task window runs from its `start` to a block, passing verify, accepted review, sprint close or the next `start` of that
-session. Rework after a passing verify without a new `start` is therefore unassigned, and a commit, verify or review
-recorded outside the task's window marks the task incomplete.
+session. An accepted review after the verify that closed the window reaches back into it only if that session did
+nothing for another task in between. Other rework after a passing verify without a new `start` is unassigned, and a
+commit, verify or review recorded outside the task's window marks the task incomplete.
 """
 from __future__ import annotations
 
@@ -143,11 +144,11 @@ def _windows(data: dict) -> tuple[dict, set]:
     doubtful: set[str] = set()
     unfinished: dict[str, set] = {}  # session -> started tasks not yet ended
     worked: list = []  # (session, task, time) of commit, verify and review events
-    verified: set = set()  # tasks whose window a passing verify closed and no block or sprint close followed
+    verified: set = set()  # ids of the windows a passing verify closed; a block or sprint close removes them
     sprints = {s.get("id"): {t.get("id") for t in s.get("tasks", [])} for s in data.get("sprints", [])}
     for e in data.get("events", []):
         kind, task, at, sid = e.get("kind"), e.get("task"), _epoch(e.get("at")), e.get("session")
-        if task and sid and kind in ("commit", "verify", "review"):
+        if task and sid and (kind in ("commit", "verify", "review") or (kind == "commit-after-close" and e.get("code"))):
             worked.append((sid, task, at))
         if at is None:
             continue
@@ -172,19 +173,22 @@ def _windows(data: dict) -> tuple[dict, set]:
         else:
             continue
         if kind == "verify":
-            verified |= {w[0] for mine in windows.values() for w in mine if w[0] in ended and w[2] is None}
+            verified |= {id(w) for mine in windows.values() for w in mine if w[0] in ended and w[2] is None}
         elif kind != "review":
-            verified -= ended
+            verified -= {id(w) for mine in windows.values() for w in mine if w[0] in ended}
         for mine in windows.values():
             for w in mine:
                 if w[0] in ended and w[2] is None:
                     w[2] = at
         # A review accepted after the verify that closed the window is still work on the task: until the next
         # start of that session its window reaches the review.
-        if kind == "review" and e.get("result") == "accepted" and task in verified:
+        if kind == "review" and e.get("result") == "accepted":
             mine = windows.get(sid) or []
-            if mine and mine[-1][0] == task and mine[-1][2] is not None and mine[-1][2] < at:
-                mine[-1][2] = at
+            last = mine[-1] if mine else None
+            if (last and last[0] == task and id(last) in verified and last[2] < at
+                    and not any(s == sid and t != task and (when is None or last[2] <= when <= at)
+                                for s, t, when in worked)):  # work on another task in between: not certainly this one
+                last[2] = at
         for others in unfinished.values():
             others -= ended
     doubtful |= {task for sid, task, at in worked  # the end is inside: a verify or review closes its own window
