@@ -1385,3 +1385,6 @@ Facts: the 133-of-160 figure has no per-verdict labels. Root cause: classificati
 
 ## 2026-12-30 SHORTCOMING: a bad tiers file silently lowered a raised floor
 Facts: B208. Root cause: fallback to built-in defaults without a report. Caught by: external review. Rule: a policy file that fails to load is reported and never weakens the last valid policy.
+
+## 2026-12-30 SHORTCOMING: a check reported success when it could not read
+Facts: B205. Root cause: every read error was treated as absence. Caught by: external review. Rule: only a confirmed absence is absence; any other read error fails the check.

@@ -2171,3 +2171,6 @@ The operator asked to finish all of proposals 3-7. Scan limits of the evidence g
 
 ## 2026-12-30 HK-CLOSE-3: transcript and tier defects, event log
 Stage 4 is done in a strictness-only form: the log is read only when the transcript shows no change, so a missing or forged log cannot turn a refusal into a pass. Rejected: replacing transcript reading with the log.
+
+## 2026-12-30 HK-CLOSE-4: the drift command says 'cannot tell' instead of 'intact'
+Unreadable paths, an incomplete build and duplicate registrations give exit 2 or a difference. --drift with --json or --project is refused rather than implemented.
