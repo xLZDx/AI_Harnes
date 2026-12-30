@@ -203,6 +203,11 @@ $exists = [bool]$user
 $manifest = [ordered]@{ account = $AccountName; createdAccount = -not $exists; targets = @() }
 if ($exists) {
     Write-Host "account $AccountName exists; it is not changed"
+    if (-not $user.Enabled) {
+        # rights granted to a disabled account leave nothing able to write the protected files
+        if ($Apply) { throw "account $AccountName is disabled: enable it (Enable-LocalUser) or remove it first" }
+        Write-Host "WARNING: account $AccountName is disabled; -Apply would refuse"
+    }
 }
 elseif ($Apply) {
     $password = Read-Host -AsSecureString -Prompt "Password for the new account $AccountName"

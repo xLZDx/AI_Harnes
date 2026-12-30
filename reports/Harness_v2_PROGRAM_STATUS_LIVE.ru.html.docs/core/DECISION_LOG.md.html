@@ -2185,4 +2185,10 @@ Four reviewers (code, silent-failure, Python, reliability): no blocker, one majo
 
 ## 2026-12-30 HK-CLOSE: bound the whole external call; regression tests for the review fixes
 The external client&#x27;s deadline now covers response headers (found by a test against a trickling server). Changed existing test test_account_script_undo_without_apply_changes_nothing: for a saved account that does not exist the script now says there is nothing to disable instead of &#x27;would disable&#x27;; the unchanged-files-and-rights checks stay.
+
+## 2026-12-30 HK-CLOSE: delta review and regression fixes
+go_gate treats a transcript cut part way as &#x27;no GO&#x27; for Claude and runs the other checks (Codex still denies). The drift command names one extra Antigravity registration once. The account script refuses a disabled writer account. Kept on purpose: a failing run on a head that does not contain the recorded commit (rebase) does not revoke the old pass, because delivery refuses the unrecorded commit.
+
+## 2026-12-30 HK-CLOSE: tests for the delta fixes
+Added a go gate test for a half-read transcript (fails on the old code). Changed existing test test_hk_git_load.py: both() also strips verify.recorded, a timestamp added in this sprint. Failures that also occur at base 998ba6d were left unchanged and go to the backlog.
 </pre></main></body></html>

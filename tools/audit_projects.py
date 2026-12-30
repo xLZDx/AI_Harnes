@@ -1256,7 +1256,11 @@ def _registration(client: str, built: Path, installed: Path) -> dict:
         return out
     repeated = ["{} [{}] {}".format(*c) for c in sorted(calls(source)) if calls(have)[c] > calls(source)[c]]
     if client == "antigravity":
-        repeated += twice + _other_antigravity(source, have, installed.parent)
+        # one extra registration is named once, by its full entry when there is one
+        named = tuple(r.split("] ", 1)[0] + "] antigravity_adapter.py is registered"
+                      for r in repeated if "antigravity_adapter.py" in r)
+        extra = _other_antigravity(source, have, installed.parent)
+        repeated += twice + [r for r in extra if not r.startswith(named)]
     return {"source": sum(source.values()), "same": sum((source & have).values()), "error": error,
             "missing": [text(e) for e in sorted((source - have).elements())], "repeated": repeated}
 

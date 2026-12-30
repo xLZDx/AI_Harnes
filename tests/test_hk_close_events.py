@@ -4,6 +4,7 @@ Every hook under test runs as a real process with its state, homes and config in
 Run: python -I tests/test_hk_close_events.py"""
 import hashlib
 import importlib.util
+import inspect
 import io
 import json
 import os
@@ -516,6 +517,43 @@ def test_review_program_mode_uses_only_what_was_read_before_a_cut():
     assert _cut_after(1, lambda: _report_common.program_mode_declared(a)) is False
     assert _cut_after(2, lambda: _report_common.program_mode_declared(b)) is True, "declared before the cut"
     assert _cut_after(99, lambda: _report_common.program_mode_declared(c)) is True
+
+
+def test_review_go_gate_denies_a_shell_change_when_the_transcript_read_fails_part_way():
+    """The real hook process; only the transcript reads are made to fail after `good` lines."""
+    d = hv2.fresh("cl-cut-go")
+    (d / "src").mkdir()
+    (d / "src" / "app.py").write_text("x", encoding="utf-8")  # a delete that needs a GO; never executed
+    launcher = d / "cut_go_gate.py"
+    launcher.write_text("\n".join([
+        "import os, runpy, sys",
+        f"sys.path.insert(0, {str(HOOKS)!r})",
+        "import _agentio",
+        inspect.getsource(_FailingReads),
+        "real = _agentio.iter_tail_rows",
+        "good = int(os.environ['CUT_AFTER'])",
+        "_agentio.iter_tail_rows = lambda fh, *a, **k: real(_FailingReads(fh, good), *a, **k)",
+        f"runpy.run_path({str(HOOKS / 'go_gate.py')!r}, run_name='__main__')",
+    ]), encoding="utf-8")
+
+    def decide(good, said_by_operator):
+        tp = jsonl(d / "t.jsonl", [_claude_row("user", said_by_operator), _claude_row("assistant", "Reading."),
+                                   _claude_row("assistant", "Still reading.")])
+        env = clean_env(d, CUT_AFTER=str(good), PM_BRIDGE_STATE_DIR=str(d / "pm"),
+                        CLAUDE_GPT_REVIEW_STATE=str(d / "gpt"), CLAUDE_HOOK_STATE_DIR=str(d / "chs"),
+                        CLAUDE_ROSETTA_MODE_FILE=str(d / "no-rosetta.json"))
+        p = run(launcher, {"hook_event_name": "PreToolUse", "session_id": "sess", "transcript_path": tp,
+                           "tool_name": "Bash", "tool_input": {"command": "rm -rf src"}, "cwd": str(d)},
+                env, "--harness-client=claude")
+        assert p.returncode == 0 and "Traceback" not in p.stderr, (p.returncode, p.stderr)
+        return json.loads(p.stdout)["hookSpecificOutput"] if p.stdout.strip() else {"permissionDecision": "allow"}
+
+    assert decide(99, "GO")["permissionDecision"] == "allow", "control: a whole read with a GO passes"
+    assert decide(99, "look at the logs")["permissionDecision"] == "deny", "control: the command needs a GO"
+    got = decide(2, "look at the logs and tell me what you see")
+    assert got["permissionDecision"] == "deny", "a cut read switched the gate off"
+    assert "Rosetta" in got["permissionDecisionReason"], "the receipt and plan checks did not run"
+    assert decide(1, "GO")["permissionDecision"] == "deny", "control: the cut happens; a half-read log grants nothing"
 
 
 def _session_log(d, session):

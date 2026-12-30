@@ -1397,3 +1397,9 @@ Facts: one failed icacls restore stopped the whole undo and a rerun failed at th
 
 ## 2026-12-30 SHORTCOMING: a deadline checked only in the body loop
 Facts: slow headers held the call 14.7 s with a 2 s limit. Root cause: the deadline was added where data is read, not around the exchange. Caught by: independent test. Rule: a time limit wraps the whole operation, tested with a server slow at each phase.
+
+## 2026-12-30 FAILURE: a review fix opened a fail-open in the GO gate
+Facts: raising on a half-read transcript reached go_gate's catch-all, which allows for Claude. Root cause: the callers' exception handling was checked only for 'does it catch', not for what the catch decides. Caught by: silent-failure reviewer. Rule: a new exception is traced to the decision every caller takes on it.
+
+## 2026-12-30 SHORTCOMING: older red tests in the go gate and git load files
+Facts: 3 cases of test_hk_git_load and 10 cases in go gate files fail at base too. Root cause: not investigated. Caught by: test run. Rule: record them in the backlog, never read them as caused or cleared by this change.

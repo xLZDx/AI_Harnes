@@ -165,7 +165,7 @@ def both(box, *args):
 
     def state(r):
         data = json.loads(box.ledger_file.read_text(encoding="utf-8"),
-                          object_hook=lambda d: {k: v for k, v in d.items() if k != "at"})  # the time of the record
+                          object_hook=lambda d: {k: v for k, v in d.items() if k not in ("at", "recorded")})  # record times
         return r.rc, r.out, r.err, json.dumps(data, sort_keys=True)
     want = state(box.run(*args, env={"HARNESS_LEDGER_BULK": "off"}))
     box.ledger_file.write_bytes(saved)
