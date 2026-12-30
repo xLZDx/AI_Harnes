@@ -2084,3 +2084,39 @@ Decision: GPT-PM approved 85c7368 with four majors (index-only git reset denied,
 ## 2026-12-30 HK-EVIDENCE: writing through a link made in the same command is an accepted gap
 
 Decision: recorded in the design instead of being chased, like the other forms a command parser cannot follow (variables, scripts). Rejected: resolving links that do not exist yet inside one command, which adds parsing to a guard that is stated not to be a boundary.
+
+## 2026-12-30 HK-EVIDENCE delivered and installed
+
+PR 45 merged at 6cf66a9, approved head 3095c5b (GPT-PM request 058d0fe9; request 39375792 approved the same head but carried a 'BLOCKER: none ...' line the ledger reads as a refusal, so the verdict was asked again, nothing was bypassed). Installed with snapshots D:/Backup/harness-snap-20261230-evidence-{claude,codex,cline,antigravity}; two Antigravity rule copies refreshed by hand with the old ones in the antigravity snapshot; drift check exits 0. Project tools are unchanged by this sprint. Proposal 3 is done as option 1 only; B182 stays open.
+
+## 2026-12-30 HK-RUNNER: design of the test runner command
+
+Decision: ledger.py run-tests runs named files itself and records the result; verify requires such a record where the repository carries harness-runner.json. All architect findings adopted, among them: no free --cmd (it could record a pass without running anything), a failing file is accepted only with a matching summary, records cannot be narrowed to hide a failure.
+
+## 2026-12-30 HK-R1, HK-R2: runner command implemented
+
+Decision: ledger.py run-tests and the verify requirement are in tools/ledger.py, the rules gate treats run-tests as a named-test run, harness-runner.json of this repository lists the one known old failing case, and the verify command and skill texts name the command. Choices where the design was silent: records of all tasks of a sprint count toward the latest result of a file; a renamed or deleted failing file keeps blocking until the product code changes; a failing run recorded after a verify pass does not revoke it.
+
+## 2026-12-30 HK-RUNNER: tester and reviewer findings fixed
+
+Decision: all findings of the test round and of code-reviewer, silent-failure-hunter, python-reviewer and reliability-reviewer are fixed in one batch; -I is replaced by -E -s (the design change is recorded there).
+
+## 2026-12-30 HK-RUNNER: message and design text for removed test files
+
+Decision: verify asks for a passing run of the test files that exist when the failing one was removed; the design sentence now says removal counts only through documentation- or tests-only commits.
+
+## 2026-12-30 HK-RUNNER: seven findings of the external review fixed
+
+Decision: GPT-PM answered CHANGES_REQUESTED on 28fbd09 (request 9a9f7d4a). All seven are fixed in tools/ledger.py, the most serious: configured runners and expected failures now come from the merged baseline, so an implementation cannot authorize its own command or its own failing case. Consequence: a sparse checkout cannot use run-tests.
+
+## 2026-12-30 HK-RUNNER: tests for the seven external findings
+
+Decision: tests/test_hk_runner.py gets one negative case per new rule; the case test_working_tree_config_cannot_add_an_expected_failure changes its expectation from a recorded failure to a refusal, because skip-worktree is now refused.
+
+## 2026-12-30 HK-RUNNER: configurable runner commands removed
+
+Decision: GPT-PM answered CHANGES_REQUESTED on dd3b868 (request a0d12085). harness-runner.json can no longer define commands (a configured command could start a prohibited suite); only Python and Dart test files run, by built-in commands. An unreadable baseline refuses; verify binds the runner record to its own accepted runs.
+
+## 2026-12-30 HK-RUNNER: tests for the three remaining findings
+
+Decision: tests/test_hk_runner.py drops the cases that configured runners or relied on the tests folder rule and adds negative cases for the three findings, because the behaviour they described was removed.

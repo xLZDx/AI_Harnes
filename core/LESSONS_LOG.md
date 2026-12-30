@@ -1319,3 +1319,30 @@ Facts: the external review found four majors after three internal reviewers. Roo
 
 ## 2026-12-30 HK-EVIDENCE: SHORTCOMING allowing symbolic links opened a write-through form
 Facts: allowing symbolic links, asked by the external review, lets one command create a link and write through it. Root cause: removing a false denial trades against coverage. Layer: reviewer. Rule: when loosening a guard, state in the same change what the loosening lets through.
+
+## 2026-12-30 HK-EVIDENCE: SHORTCOMING a commit made while a tester ran voided its run
+Facts: a docs commit during a verification run made the ledger refuse that run. Root cause: author committed while waiting on an agent. Layer: gate (ledger). Rule: make no commit in a worktree while a verification agent runs there.
+
+## 2026-12-30 HK-RUNNER: SUCCESS design review before code
+Facts: the architect found four ways to record a failing run as passing in the first design. Why it worked: the question asked was how a pass could be faked. Layer: reviewer. Rule: review evidence designs by asking how a false pass is recorded.
+
+## 2026-12-30 HK-R1: SHORTCOMING limits left in the runner
+Facts: a deleted failing test file keeps blocking; a later failing run does not revoke a pass. Root cause: the design did not state either case. Layer: author. Rule: for every evidence record, state what removes or revokes it.
+
+## 2026-12-30 HK-RUNNER: FAILURE an interrupted run left no record
+Facts: a killed runner lost its failures and verify accepted an older pass; a versioned interpreter name passed the gate. Root cause: the record was written only after all files, and interpreter names were an exact list. Layer: reviewers and tester. Rule: an evidence record is written as failed before the work starts and replaced afterwards.
+
+## 2026-12-30 HK-RUNNER: SHORTCOMING a message told to rerun a deleted file
+Facts: the advice could not be followed. Root cause: one message for two situations. Layer: tester. Rule: every refusal names a step that can be taken.
+
+## 2026-12-30 HK-RUNNER: FAILURE the implementation could authorize its own failures
+Facts: the allow lists were read from the commit under test, and five internal reviewers accepted it. Root cause: 'committed' was taken to mean 'reviewed'. Layer: external reviewer. Rule: an exception list is read from the last merged version, never from the change it judges.
+
+## 2026-12-30 HK-RUNNER: SUCCESS a negative case per rule
+Facts: 43 of 43 pass with a case for every new refusal. Why it worked: each external finding was turned into a test. Layer: tester. Rule: turn every accepted finding into a case that fails without the fix.
+
+## 2026-12-30 HK-RUNNER: FAILURE a configurable command reopened a forbidden action
+Facts: two external rounds were needed: restricting where the command came from did not restrict what it did. Root cause: a flexibility nobody asked for was added to the design. Layer: author (design). Rule: do not add a configurable command to a tool that enforces a restriction.
+
+## 2026-12-30 HK-RUNNER: SUCCESS removing the option made the tests simpler
+Facts: 45 of 45 pass with fewer configuration cases. Layer: tester. Rule: prefer removing an option to validating it.
