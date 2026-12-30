@@ -33,12 +33,13 @@ HERE = Path(__file__).resolve().parent
 HARNESS = HERE.parent
 sys.path.insert(0, str(HERE))
 
+import build as installer  # noqa: E402
 import workflow_guard  # noqa: E402
 
 HOME = Path.home()
 SKIP = {"virtual_marketing_company"}
 COLS = ["hooks_path", "tools_current", "prepush_current", "ci_local", "ci_github", "ledger_whole", "gates_live", "client_cfg", "kill_switch"]
-TOOL_FILES = ["ledger.py", "report.py", "workflow_guard.py", "plan_ledger.py"]
+TOOL_FILES = installer.TOOL_FILES
 BAD = set(workflow_guard.BAD)
 AUDIT_TMP = Path(r"D:\tmp\harness_audit")
 DENY_CMDS = ["npm test", "npx vitest", "npm run lint", "tsc --noEmit", "npm run verify", "pytest", "gh workflow run ci.yml", "git push"]
@@ -134,11 +135,17 @@ def chk_hooks_path(d: Path):
 def chk_tools_current(d: Path):
     t = d / ".harness-tools"
     missing, stale = [], []
-    for n in TOOL_FILES:
+    # (name under .harness-tools, source), from the installer's own lists
+    installed = [(n, installer.ROOT / "tools" / n) for n in TOOL_FILES]
+    installed += [(n, installer.SRC / "hooks" / n) for n in installer.LESSON_MODULES]
+    installed += [(f"report/{n}", installer.SRC / "report" / n) for n in installer.REPORT_ASSETS]
+    installed += [(f"harness/{n}", installer.SRC / n) for n in ("routing.json", "manifest.json")]
+    installed += [(f"githooks/{n}", installer.ROOT / "tools" / "githooks" / n) for n in installer.HOOKS]
+    for n, src in installed:
         f = t / n
         if not f.is_file():
             missing.append(n)
-        elif f.read_bytes() != (HERE / n).read_bytes():
+        elif f.read_bytes() != src.read_bytes():
             stale.append(n)
     if missing or stale:
         return FAIL, "; ".join(x for x in (("missing " + ", ".join(missing)) if missing else "", ("stale " + ", ".join(stale)) if stale else "") if x)
@@ -961,6 +968,14 @@ CLIENT_HEADER = ("Installed clients vs build: sha256 of file bytes; skills are c
                  "extra = installed but not in the build (never a failure).")
 
 
+READ_ERRORS: list[str] = []  # installed files or folders that exist but could not be read (--drift exits 2)
+
+
+def _note_unreadable(error: OSError):
+    if not isinstance(error, FileNotFoundError):
+        READ_ERRORS.append(str(error))
+
+
 def _raise_listing(error: OSError):
     raise error
 
@@ -971,7 +986,7 @@ def _files(root: Path, pattern: str = "**/*", strict: bool = False) -> dict[str,
     if not root.is_dir():
         return {}
     found: dict[str, Path] = {}
-    for folder, dirs, names in os.walk(root, onerror=_raise_listing if strict else None):
+    for folder, dirs, names in os.walk(root, onerror=_raise_listing if strict else _note_unreadable):
         for p in (Path(folder) / n for n in names):
             if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc":
                 found[p.relative_to(root).as_posix()] = p
@@ -987,7 +1002,8 @@ def _digest(data: bytes) -> str:
 def _read(path: Path) -> bytes | None:
     try:
         return path.read_bytes()
-    except OSError:
+    except OSError as e:
+        _note_unreadable(e)
         return None
 
 
@@ -1044,8 +1060,28 @@ def _antigravity(build: Path, config: Path) -> dict:
     plugin = config / "plugins" / "harness-v2" / "rules" / "AGENTS.md"
     if plugin.is_file():
         copies.append(_copy_state(plugin, (framed, core)))
-    return {"groups": groups, "rules_copies": copies,
+    return {"groups": groups, "rules_copies": copies, "skills_config": _antigravity_skills(config, found),
             "active": [str(config / r) for r in found] or ["none named by hooks.json"]}
+
+
+def _antigravity_skills(config: Path, active: list[str]) -> str | None:
+    """A versioned install also registers its skills folder in skills.json: it must name the version hooks.json runs.
+    Raises OSError or ValueError when skills.json is there but cannot be read."""
+    norm = lambda p: os.path.normcase(os.path.normpath(p))
+    want = {norm(config / r / "skills") for r in active if "-versions/" in r}
+    if not want:
+        return None
+    path = config / "skills.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return f"{path} is missing: the skills of the active version are not registered"
+    entries = data.get("entries") if isinstance(data, dict) else None
+    have = {norm(e["path"]) for e in entries if isinstance(e, dict) and isinstance(e.get("path"), str)
+            and "harness-v2-antigravity" in e["path"]} if isinstance(entries, list) else set()
+    if have == want:
+        return None
+    return f"{path} registers {', '.join(sorted(have)) or 'no harness skills'}, hooks.json runs {', '.join(sorted(want))}"
 
 
 # The Claude and Codex installers merge the built entries unchanged (no path is rewritten), so they are compared as they
@@ -1128,6 +1164,8 @@ def _registration(client: str, built: Path, installed: Path) -> dict:
         elif client == "antigravity" and (error := _antigravity_targets(cfg, installed.parent)):
             have = Counter()
     except (OSError, ValueError) as e:
+        if isinstance(e, OSError):
+            _note_unreadable(e)
         have, error = Counter(), f"{installed} is missing, unreadable or not JSON ({type(e).__name__})"
     text = lambda entry: "{} [{}] {} ({})".format(*entry)
 
@@ -1191,7 +1229,7 @@ def audit_installed(build: Path, home: Path) -> dict:
         if "status" not in r:
             stale = any(g["differs"] or g["missing"] for g in r["groups"].values()) \
                 or any(c["state"] != "equal" for c in r["rules_copies"]) \
-                or any(r.get("registration", {}).get(k) for k in ("missing", "repeated")) or bool(r.get("dropped"))
+                or any(r.get("registration", {}).get(k) for k in ("missing", "repeated")) or bool(r.get("dropped")) or bool(r.get("skills_config"))
             r["status"] = "stale" if stale else "current"
     return out
 
@@ -1212,12 +1250,45 @@ def render_installed(result: dict) -> str:
             if g["error"]:
                 lines.append(f"    {g['error']}")
             lines += [f"    {k}: {m}" for k in ("missing", "repeated") for m in g[k]]
+        if r.get("skills_config"):
+            lines.append("  " + r["skills_config"])
         if r.get("dropped"):
             lines.append("  dropped from the harness but still installed: " + ", ".join(r["dropped"]))
         for c in r.get("rules_copies", []):
             size = "unreadable" if c["size"] is None else f"{c['size']} bytes"
             lines.append(f"  rules copy {c['state']} ({size}): {c['path']}")
     return "\n".join(lines)
+
+
+def drift(root: Path, build: Path, home: Path) -> int:
+    """Print only what differs: project tools against the sources, installed clients against the build."""
+    lines = []
+    READ_ERRORS.clear()
+    try:
+        for d in discover(root):
+            status, why = chk_tools_current(d)
+            if status == FAIL:
+                lines.append(f"{d.name}: {why}")
+        for client, r in audit_installed(build, home).items():
+            if r["status"] != "stale":
+                continue
+            found = [f"{k} {name}/{f}" for name, g in r["groups"].items() for k in ("differs", "missing") for f in g[k]]
+            reg = r.get("registration", {})
+            found += [reg["error"]] if reg.get("error") else []
+            found += [f"registration {k} {e}" for k in ("missing", "repeated") for e in reg.get(k, ())]
+            found += [r["skills_config"]] if r.get("skills_config") else []
+            found += [f"dropped but installed {i}" for i in r.get("dropped", ())]
+            found += [f"rules copy {c['state']} {c['path']}" for c in r["rules_copies"] if c["state"] != "equal"]
+            lines.append(f"{client}: " + "; ".join(found))
+    except (ValueError, OSError) as e:
+        print(f"audit_projects: {e}", file=sys.stderr)
+        return 2
+    if READ_ERRORS:
+        print("audit_projects: cannot read: " + "; ".join(READ_ERRORS), file=sys.stderr)
+        return 2
+    if lines:
+        print("\n".join(lines))
+    return 1 if lines else 0
 
 
 def main(argv=None) -> int:
@@ -1227,13 +1298,16 @@ def main(argv=None) -> int:
     ap.add_argument("--no-github", action="store_true")
     ap.add_argument("--project", help="audit one row by name (project dir name, claude-home or codex-home)")
     ap.add_argument("--clients", action="store_true", help="compare the installed clients with a build (only this)")
-    ap.add_argument("--build", type=Path, default=HARNESS / "out", help="with --clients: tools/build.py output")
-    ap.add_argument("--home", type=Path, default=HOME, help="with --clients: user home holding the installs")
+    ap.add_argument("--drift", action="store_true", help="print only drifted project tools and installed clients")
+    ap.add_argument("--build", type=Path, default=HARNESS / "out", help="with --clients/--drift: tools/build.py output")
+    ap.add_argument("--home", type=Path, default=HOME, help="with --clients/--drift: user home holding the installs")
     a = ap.parse_args(argv)
-    if a.clients:
+    if a.clients or a.drift:
         if not a.home.is_dir():
             print(f"audit_projects: --home {a.home} does not exist or is not a folder", file=sys.stderr)
             return 2
+        if a.drift:
+            return drift(Path(a.root), a.build.resolve(), a.home.resolve())
         try:
             result = audit_installed(a.build.resolve(), a.home.resolve())
         except (ValueError, OSError) as e:

@@ -1348,4 +1348,19 @@ Facts: two external rounds were needed: restricting where the command came from 
 
 ## 2026-12-30 HK-RUNNER: SUCCESS removing the option made the tests simpler
 Facts: 45 of 45 pass with fewer configuration cases. Layer: tester. Rule: prefer removing an option to validating it.
+
+## 2026-12-30 HK-RUNNER: SUCCESS two refusals by the external reviewer improved the gate
+Facts: three external rounds; the accepted version removed a configurable command and reads allow lists from the merged baseline. Why it worked: the reviewer was asked how a false pass could be recorded. Layer: external reviewer. Rule: ask that question for every evidence gate.
+
+## 2026-12-30 HK-MEASURE: SHORTCOMING the seeded set is too easy to rank reviewers
+Facts: all four roles found all ten defects. Root cause: single-file textbook cases. Layer: author of the set. Rule: a benchmark that every candidate passes fully does not support removing a candidate.
+
+## 2026-12-30 HK-V1: FAILURE the drift check compared four of the installed files
+Facts: the audit reported projects as current while eight installed tools, the lesson modules and report assets were never compared. Root cause: a second hand-kept list. Layer: author, earlier sprints. Rule: a check of installed files takes its list from the installer.
+
+## 2026-12-30 HK-V1: FAILURE the first drift command could report nothing while files differed
+Facts: routing, git hooks and Antigravity settings were not compared. Root cause: author followed the build lists and missed files copied outside them. Layer: reviewer. Rule: compare against what the installer writes, checked by listing an installed folder.
+
+## 2026-12-30 HK-V1: SHORTCOMING a test depended on the operating system
+Facts: a codex audit test with a fake process without a pid failed on Windows. Root cause: the platform-specific process-tree cleanup was not patched out. Layer: tester. Rule: a test with a fake process also replaces the OS call that acts on it.
 </pre></main></body></html>
