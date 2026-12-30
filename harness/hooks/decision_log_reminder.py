@@ -16,6 +16,9 @@ at the reported cwd. Session-scoped, so parallel sessions on sibling repos stay 
 One file for Claude Code and Codex: both send the same UserPromptSubmit stdin and accept the same
 hookSpecificOutput.additionalContext output. The marker folder is _agentio.state_dir("decision_log_gate").
 
+The text is given once per session, again after a context compaction (decision_log_precompact.py clears the record)
+and when it changes.
+
 Kill switch: CLAUDE_DECISION_LOG_REMINDER=off
 """
 import json
@@ -106,6 +109,8 @@ def main():
                 " [Lessons log reminder] This project has no core/LESSONS_LOG.md yet: "
                 "create it with the first dated entry (lessons log rule, every project)."
             )
+    if not _agentio.first_showing("decision_log", payload.get("session_id"), context):
+        sys.exit(0)
     print(json.dumps({
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",

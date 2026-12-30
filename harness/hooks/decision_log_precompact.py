@@ -25,7 +25,9 @@ restoration of its original intent -- that intent is not achievable via PreCompa
 Codex: the same reminder is written to stderr instead of a systemMessage JSON field, because Codex fails a
 hook run on output fields it does not support (and it may not fire PreCompact at all; then this is a no-op).
 
-Kill switch: CLAUDE_DECISION_LOG_PRECOMPACT=off
+It also clears this session's record of the once-per-session prompt reminders, so they are given again.
+
+Kill switch: CLAUDE_DECISION_LOG_PRECOMPACT=off (the message only; the record is still cleared)
 """
 import json
 import os
@@ -38,14 +40,17 @@ import _agentio  # noqa: E402  shared Claude Code / Codex adapter
 
 
 def main():
-    if os.environ.get("CLAUDE_DECISION_LOG_PRECOMPACT", "").lower() == "off":
-        sys.exit(0)
-
     try:
         payload = json.loads(sys.stdin.read())
         if not isinstance(payload, dict):
             sys.exit(0)
     except Exception:
+        sys.exit(0)
+
+    # first of all, also with the message switched off or outside a repository: the summary drops the earlier reminders
+    _agentio.forget_shown(payload.get("session_id"))
+
+    if os.environ.get("CLAUDE_DECISION_LOG_PRECOMPACT", "").lower() == "off":
         sys.exit(0)
 
     cwd = payload.get("cwd") or os.getcwd()

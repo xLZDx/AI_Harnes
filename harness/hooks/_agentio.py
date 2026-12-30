@@ -1478,6 +1478,43 @@ def state_dir(name: str) -> Path:
     return d
 
 
+def _shown_file(session_id, kind: str) -> Path:
+    """One file per session and reminder kind, so parallel sessions never write the same file."""
+    sid = hashlib.sha256(str(session_id).encode("utf-8", "replace")).hexdigest()[:32]
+    return state_dir("shown_reminders") / f"{sid}.{kind}"
+
+
+def first_showing(kind: str, session_id, text: str) -> bool:
+    """False only when this session is known to have been given exactly this text since its last compaction.
+    No session id and a missing, damaged or unwritable state file all mean "show it"."""
+    if not session_id:
+        return True
+    path = _shown_file(session_id, kind)
+    digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+    try:
+        if path.read_bytes() == digest.encode("ascii"):
+            return False
+    except OSError:
+        pass
+    try:
+        atomic_write_text(path, digest)
+    except OSError:
+        pass
+    return True
+
+
+def forget_shown(session_id) -> None:
+    """Show this session's reminders again (called before a context compaction)."""
+    if not session_id:
+        return
+    prefix = _shown_file(session_id, "").name
+    for path in state_dir("shown_reminders").glob(prefix + "*"):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
 def atomic_write_text(path, text: str, retries: int = 5) -> None:
     """Write text to path atomically: temp file in the same folder, then os.replace.
 

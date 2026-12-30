@@ -1234,3 +1234,5 @@ HK-SYNC.1 | FAILURE | `ledger.py approve` accepted a review request that the pus
 HK-SYNC.3 | SHORTCOMING | `worktree_gc.py` treats the scratch `_quarantine` folder like any worktree and removed two quarantined copies after a merge. Layer: none; seen in the merge output. Rule: every cleaner states which folders it never touches, and a test holds it (HK-CONTEXT.4).
 
 HK-CONTEXT.4 | SUCCESS | The two faults seen during the HK-SYNC delivery became a task of the next sprint the same hour, with the gate's own condition copied instead of a second rule being written. Rule: two readers of one approval share their conditions.
+
+HK-CONTEXT.1 | SHORTCOMING | Two reminders were injected on every prompt, about 120 times each in one session, since they were written. Layer: design; no measurement of repeated hook output. Rule: a reminder states how often it is shown, once per session unless a test needs more.
