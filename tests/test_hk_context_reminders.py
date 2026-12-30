@@ -1,8 +1,9 @@
-"""HK-CONTEXT.1: the decision-log and worktree-policy reminders are given once per session.
+"""HK-CONTEXT.1: the decision-log and worktree-policy reminders: once per session in Claude Code, every prompt in Codex.
 
 Every hook runs as a real process with the JSON a client sends on stdin; state lives in temporary folders."""
 import importlib.util
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -76,13 +77,68 @@ def both():
 
 
 def test_first_prompt_shows_each_reminder_and_later_prompts_do_not():
-    for client in ("claude", "codex"):
-        w = W(client)
-        w.old_scratch("one")
-        assert "Decision log reminder" in w.decision(), client
-        assert "Worktree policy" in w.worktree(), client
-        for _ in range(3):
-            assert w.decision() == "" and w.worktree() == "", client
+    w = both()
+    assert "Decision log reminder" in w.decision()
+    assert "Worktree policy" in w.worktree()
+    for _ in range(3):
+        assert w.decision() == "" and w.worktree() == ""
+
+
+def test_codex_gets_both_reminders_on_every_prompt():
+    w = W("codex")  # nobody has verified that Codex runs PreCompact, so nothing may be held back there
+    w.old_scratch("one")
+    first = w.decision(), w.worktree()
+    assert "Decision log reminder" in first[0] and "Worktree policy" in first[1], first
+    for _ in range(3):
+        assert (w.decision(), w.worktree()) == first
+    w.client = "claude"  # a record left by Claude Code under the same session id does not silence Codex
+    w.decision(), w.worktree()
+    assert w.decision() == "" and w.worktree() == ""
+    w.client = "codex"
+    assert (w.decision(), w.worktree()) == first
+
+
+def test_another_repository_in_the_same_session_gets_its_own_reminder():
+    w = both()
+    first_repo, text = w.repo, w.decision()
+    assert text and w.decision() == ""
+    other = h.mk_repo("ctx_rem_other")
+    (other / "core").mkdir()
+    (other / "core" / "DECISION_LOG.md").write_text("# log\n", encoding="utf-8")
+    w.repo = other
+    assert w.decision() == text  # the same words, another repository
+    assert w.decision() == ""
+    w.repo = other / "core"  # a subfolder is the same repository
+    assert w.decision() == ""
+    assert first_repo != other
+
+
+def test_a_warning_that_clears_and_returns_is_shown_again():
+    w = both()
+    first = w.worktree()
+    assert first and w.worktree() == ""
+    folder = w.scratch / "one"
+    folder.rmdir()
+    assert w.worktree() == ""  # nothing to report
+    folder.mkdir()
+    assert w.worktree() == first
+    assert w.worktree() == ""
+
+
+def test_a_record_that_cannot_be_deleted_is_emptied():
+    if os.name != "nt":
+        return
+    w = both()
+    assert w.decision() and w.worktree()
+    handles = [f.open("rb") for f in w.shown_files()]  # Windows refuses to delete an open file, not to rewrite it
+    try:
+        assert len(handles) == 2
+        w.compact()
+        assert [f.read_bytes() for f in w.shown_files()] == [b"", b""]
+    finally:
+        for f in handles:
+            f.close()
+    assert w.decision() and w.worktree()
 
 
 def test_a_second_session_gets_its_own_first_copy():

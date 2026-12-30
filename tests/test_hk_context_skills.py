@@ -42,6 +42,33 @@ def test_the_flag_survives_the_build_for_all_four_clients():
         check_hidden(built() / "out" / rel)
 
 
+def check_codex_policy(folder):
+    skills = sorted(folder.glob("ds-*"))
+    assert len(skills) == 29, (folder, len(skills))
+    for skill in skills:
+        path = skill / "agents" / "openai.yaml"
+        assert path.is_file(), path
+        lines = [l.rstrip() for l in path.read_text(encoding="utf-8-sig").splitlines() if l.strip()]
+        assert lines == ["policy:", "  allow_implicit_invocation: false"], (path, lines)
+
+
+def test_all_29_ds_skills_forbid_implicit_codex_invocation_in_source_and_build():
+    check_codex_policy(h.SRC / "harness" / "skills")
+    check_codex_policy(built() / "out" / "codex" / "skills")
+
+
+def test_the_codex_policy_reaches_the_installed_home():
+    root = h.fresh("ctx_inst_policy")
+    home = root / "home" / ".codex"
+    home.mkdir(parents=True)
+    (home / "config.toml").write_text("[features]\nhooks = true\n", encoding="utf-8")
+    build = built()
+    r = h.run([h.PY, "-I", str(build / "tools" / "install_codex.py"), "--home", str(home),
+               "--snapshot", str(root / "snap"), "--source", str(build / "out" / "codex")], build)
+    assert r.rc == 0, r.all
+    check_codex_policy(home / "skills")
+
+
 def test_pm_gpt_review_is_dropped_and_not_shipped():
     manifest = json.loads((h.SRC / "harness" / "manifest.json").read_text(encoding="utf-8"))
     assert "pm-gpt-review" in manifest["dropped_skills"]

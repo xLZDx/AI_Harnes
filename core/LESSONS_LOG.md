@@ -1248,3 +1248,5 @@ HK-CONTEXT.4 | SHORTCOMING | The stricter approve condition broke the request fi
 HK-CONTEXT.1 | FAILURE | Suppressing a repeated reminder relied on PreCompact clearing the record in a client where nobody had seen that event fire. Layer: internal review. Rule: an output is suppressed only where the event that restores it has been seen to work.
 
 HK-CONTEXT.3 | SHORTCOMING | Skills were hidden with a key only Claude Code is known to read. Layer: author. Rule: a setting is written per client, with each client's own documented mechanism.
+
+HK-CONTEXT.1 | SUCCESS | The tester removed each new behaviour on a throwaway copy and saw its test go red. Rule: a fix is accepted with a test that fails without it.

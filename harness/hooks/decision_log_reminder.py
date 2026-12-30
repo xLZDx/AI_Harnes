@@ -16,8 +16,9 @@ at the reported cwd. Session-scoped, so parallel sessions on sibling repos stay 
 One file for Claude Code and Codex: both send the same UserPromptSubmit stdin and accept the same
 hookSpecificOutput.additionalContext output. The marker folder is _agentio.state_dir("decision_log_gate").
 
-In Claude Code the text is given once per session and repository, again after a context compaction
-(decision_log_precompact.py clears the record) and when it changes. In Codex it is given on every prompt.
+In Claude Code the text is given once per session, again after a context compaction
+(decision_log_precompact.py clears the record) and when it changes. One record is kept per session, so
+switching to another repository and back counts as a change. In Codex it is given on every prompt.
 
 Kill switch: CLAUDE_DECISION_LOG_REMINDER=off
 """
