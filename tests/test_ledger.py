@@ -81,7 +81,7 @@ def _pm_env(r, sha, marker=""):
     """Synthetic PM Bridge log: an unscoped review request and its APPROVE reply for sha."""
     path = r.parent / (r.name + "-pm.jsonl")
     rows = [{"direction": "outbound", "reviewRequestId": REQUEST_ID, "project": r.name,
-             "text": f"Review this HEAD for delivery.\n{marker}\n"},
+             "text": f"Review this HEAD for delivery.\nHEAD: {sha}\n{marker}\n"},
             {"direction": "inbound", "reviewRequestId": REQUEST_ID, "project": r.name, "correlated": True,
              "replyId": "reply-1", "text": f"VERDICT: APPROVE\nHEAD: {sha}\n"}]
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n")

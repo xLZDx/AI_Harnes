@@ -166,7 +166,8 @@ def _say(d, scope, body, marker="", sha=None, rid=None):
     rid = rid or str(uuid.uuid4())
     rows = []
     if new:
-        rows.append({"direction": "outbound", "text": f"HARNESS_REVIEW_SCOPE: {scope}\n" + marker})
+        rows.append({"direction": "outbound",
+                     "text": f"HARNESS_REVIEW_SCOPE: {scope}\n" + marker + f"HEAD: {sha or h.head(d.repo)}\n"})
     rows.append({"direction": "inbound", "correlated": True, "replyId": "r-" + str(uuid.uuid4()),
                  "text": f"{body}\nHEAD: {sha or h.head(d.repo)}\n"})
     with open(d.pm, "a", encoding="utf-8") as f:

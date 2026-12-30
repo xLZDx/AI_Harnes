@@ -1242,3 +1242,5 @@ HK-CONTEXT.2 | SHORTCOMING | Reference material sat in the permanent rules file 
 HK-CONTEXT.3 | SHORTCOMING | 29 skills meant only for the operator stayed in the model's list and cost about 2,900 characters in every session. Layer: design. Rule: a skill the operator alone invokes is hidden from the model.
 
 HK-CONTEXT.2 | FAILURE | A whole section was moved on demand with three prohibitions inside it; the tester's sentence check found one. Layer: author. Rule: before moving text out of the permanent rules, every sentence with never, do not or every is listed and stays.
+
+HK-CONTEXT.4 | SHORTCOMING | The stricter approve condition broke the request fixtures of eight old test files. Layer: author. Rule: a new condition on a shared input is searched for in the tests before the commit.

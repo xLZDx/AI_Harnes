@@ -2002,3 +2002,5 @@ HK-CONTEXT.2 commit (2026-12-30): test-stand, hung-agents, coder-report and repo
 HK-CONTEXT.3 commit (2026-12-30): disable-model-invocation on the 29 ds-* skills; pm-gpt-review added to dropped_skills. Rejected: deleting the ds-* skills, because the operator can still call them.
 
 HK-CONTEXT.2, after the first test run (2026-12-30): the tester found that a prohibition (test files are not run one after another) had left the permanent file. It returned there with the GPU lock and time-limit rule and the paused ERP_MCP stack rule. CORE.md is 21,041 bytes against 23,682.
+
+HK-CONTEXT tests (2026-12-30): four new files; existing approve fixtures got the one HEAD line that approve now demands, and test_s54_hook_speed uses a new session id per call because a session now gets a reminder once. No assertion was removed or weakened. The files changed are test_hk_sync, test_hk_sync_verdicts, test_hkd02_delivery_refusals, test_ledger, test_s14_incident, test_s54_hook_speed, test_s54_ledger_speed and test_sprint_commit_reviews.

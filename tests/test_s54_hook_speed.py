@@ -558,7 +558,7 @@ class World:
     def merge(self, ref):
         self.g(self.repo, "merge", "-q", "--no-ff", "-m", f"merge {ref}", ref)
 
-    def call(self, event, extra=None, **spec):
+    def call(self, event, extra=None, session="s", **spec):
         """(output, git command lines the hook started)."""
         self.n += 1
         log = self.state / f"git-{self.n}.log"
@@ -566,7 +566,7 @@ class World:
              "FAKEGIT_REAL": shutil.which("git"),
              "CLAUDE_WORKTREE_POLICY_STATE": str(self.state / "worktree_policy")}
         e.update(extra or {})
-        payload = {"hook_event_name": event, "session_id": "s", "cwd": str(self.repo), "prompt": "hi",
+        payload = {"hook_event_name": event, "session_id": session, "cwd": str(self.repo), "prompt": "hi",
                    "last_assistant_message": f"message {self.n}"}
         out = hook("worktree_policy", payload, self.state, extra=e, **spec)[0]
         return out, log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
@@ -575,7 +575,8 @@ class World:
         return self.call("Stop", **kw)
 
     def reminder(self, **kw):
-        out, gits = self.call("UserPromptSubmit", **kw)
+        # a session that has not been reminded yet: one session gets the same reminder only once
+        out, gits = self.call("UserPromptSubmit", session=f"fresh-{self.n}", **kw)
         return out.get("hookSpecificOutput", {}).get("additionalContext", ""), gits
 
 
