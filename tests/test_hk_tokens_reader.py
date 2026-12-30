@@ -147,5 +147,15 @@ def test_ds_help_names_every_ds_command_in_both_client_forms():
         assert (h.SRC / "harness" / "skills" / name / "SKILL.md").is_file(), name
 
 
+def test_infinite_token_count_line_is_skipped_and_the_result_is_incomplete():
+    cfg = f.Cfg()
+    bad = json.dumps(f.row("n", "10:00:02", 1)).replace('"input_tokens": 1', '"input_tokens": 1e999')
+    assert "1e999" in bad
+    cfg.main("s1", [f.row("a", "10:00:01", 1), bad, f.row("b", "10:00:03", 2)])
+    got = _read(cfg, "s1")
+    assert _sums(got) == {("main", "m-main"): f.tok(3, 0, 0, 0)}
+    assert got["found"] and not got["complete"]
+
+
 if __name__ == "__main__":
     sys.exit(h.run_all(globals()))

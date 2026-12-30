@@ -250,5 +250,36 @@ def test_tool_files_installed_in_a_project_are_enough_to_collect():
     assert _task_total(r, "S1-T2") == {"main": {"m-main": f.tok(1000, 0, 0, 0)}}
 
 
+def test_deleted_subagent_log_keeps_its_figures_and_marks_the_task_incomplete():
+    cfg = f.Cfg()
+    r = f.mk_ledger("hk_subgone", [f.start("S1-T1", "10:00:00", "s1")])
+    cfg.main("s1", [f.row("a", "10:30:00", 5)])
+    sub = cfg.sub("s1", "x", [f.row("x1", "10:40:00", 7)], role="e2e-runner")
+    _usage(r, cfg)
+    expected = {"main": {"m-main": f.tok(5, 0, 0, 0)}, "e2e-runner": {"m-main": f.tok(7, 0, 0, 0)}}
+    assert _task_total(r, "S1-T1") == expected
+    assert h.task(r, "S1-T1")["tokens"]["complete"] is True
+    sub.unlink()
+    sub.with_suffix(".meta.json").unlink()
+    for _ in range(2):  # the kept figures survive later collections too
+        _usage(r, cfg)
+        assert _task_total(r, "S1-T1") == expected
+        assert h.task(r, "S1-T1")["tokens"]["complete"] is False
+
+
+def test_resumed_session_is_not_counted_again_after_the_first_log_is_gone():
+    cfg = f.Cfg()
+    r = f.mk_ledger("hk_resume_gone", [f.start("S1-T1", "10:00:00", "s1"), f.start("S1-T2", "11:00:00", "s2")])
+    first = cfg.main("s1", [f.row("a", "10:30:00", 5)])
+    cfg.main("s2", [f.row("a", "10:30:00", 5), f.row("b", "11:30:00", 7)])
+    _usage(r, cfg)
+    first.unlink()
+    _usage(r, cfg)
+    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(5, 0, 0, 0)}}
+    assert _task_total(r, "S1-T2") == {"main": {"m-main": f.tok(7, 0, 0, 0)}}
+    assert "tokens_unassigned" not in h.load_ledger(r)  # the repeated request is not filed a second time
+    assert h.task(r, "S1-T1")["tokens"]["complete"] is False
+
+
 if __name__ == "__main__":
     sys.exit(h.run_all(globals()))

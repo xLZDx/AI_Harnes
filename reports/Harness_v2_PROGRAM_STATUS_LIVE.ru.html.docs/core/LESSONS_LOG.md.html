@@ -1270,4 +1270,6 @@ HK-TOKENS.4 | SUCCESS | A wording note of the internal review was recorded and c
 HK-TOKENS.2 | FAILURE | The keep-what-was-stored rule worked per session, not per log file, so a deleted subagent log lost its figures silently. Layer: author; found by the tester. Rule: a recompute that replaces stored figures compares them at the grain of the source file.
 
 HK-TOKENS.2 | SUCCESS | Probing beyond the criteria with deleted and resumed logs found two silent miscounts before delivery. Rule: a recompute is tested with its inputs removed and duplicated.
+
+HK-TOKENS.2 | FAILURE | The completeness flag described the logs, not the attribution, so partial and misassigned figures were stored as complete. Layer: author; found by internal review. Rule: a figure is marked complete only when both its source and its assignment are certain.
 </pre></main></body></html>
