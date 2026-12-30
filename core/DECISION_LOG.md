@@ -2056,3 +2056,7 @@ HK-FIX.2 (2026-12-30): a reminder record that cannot be reset is shown again (B1
 HK-FIX tests (2026-12-30, at ba06e76): six files, 133 cases, 0 failed; new cases red on cdb92e3. Changed on purpose: the older-read case no longer uses a year-2099 time, which is now invalid (B197). The report sentence was too broad (tester) and now names the open window.
 
 HK-FIX delivered and installed (2026-12-30). PR 44 merged at 3392354, approved head 081a187 (GPT-PM request aa93925b, no blocker or major). Snapshots D:/Backup/harness-snap-20261230-fix-{claude,codex,cline,antigravity} and -project-tools; drift check exits 0; 23 of 24 projects current (ERP_MCP: B186).
+
+## 2026-12-30 HK-EVIDENCE: design of the evidence guard
+
+Decision: the operator ordered harness review proposals 3 to 7 ("do all of 3-7"). Sprint HK-EVIDENCE takes proposal 3, option 1: a PreToolUse guard against edits and shell writes of the evidence files, plus adversarial tests. All architect findings are adopted (project-level client settings, redirect targets, movable locations, core.hooksPath, temporary repositories). Rejected for now: option 2 (signatures without a separate account give no boundary) and option 3 (creating a Windows account is the operator's action). Known consequence: the update-config skill can no longer edit settings while the guard is on.

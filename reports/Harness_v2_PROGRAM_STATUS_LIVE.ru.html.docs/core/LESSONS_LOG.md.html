@@ -1300,4 +1300,7 @@ HK-FIX.2 | SUCCESS | A failure path named by the external reviewer got its own h
 HK-FIX.1 | SHORTCOMING | A report sentence claimed more than the code does. Layer: author; found by the tester. Rule: a sentence about a rule carries the rule&#x27;s whole condition.
 
 HK-FIX.1 | SUCCESS | A small sprint of backlog rows passed all reviews and the external review on the first round. Rule: keep fix sprints small.
+
+## 2026-12-30 HK-EVIDENCE: SUCCESS design review before code
+Facts: the architect found before any code that reusing rules_gate.analyze() would drop redirect targets and that project-level hook settings were unprotected. Why it worked: the design was reviewed against the real parser code. Layer: reviewer. Rule: have a design that reuses a command parser checked against what that parser throws away.
 </pre></main></body></html>
