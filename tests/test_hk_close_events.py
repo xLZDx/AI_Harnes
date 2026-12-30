@@ -1,0 +1,454 @@
+"""Functional tests for HK-CLOSE-3 (backlog B206, B208, B209 and stage 4 of docs/DESIGN_EVENT_FORMAT.md).
+
+Every hook under test runs as a real process with its state, homes and config inside a temporary folder.
+Run: python -I tests/test_hk_close_events.py"""
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import tracemalloc
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import hv2  # noqa: E402
+
+HOOKS = HERE.parent / "harness" / "hooks"
+sys.path.insert(0, str(HOOKS))
+import _agentio  # noqa: E402
+import _report_common  # noqa: E402
+
+PY = sys.executable
+PATCH = "*** Begin Patch\n*** Update File: src/app.py\n@@\n-a\n+b\n*** End Patch"
+PLAN = "1. Edit the parser module in src/app.py\n2. Run the unit tests for the parser"
+ASKED = "2026-12-30T10:00:00Z"
+ASKED_TS = datetime(2026, 12, 30, 10, 0, tzinfo=timezone.utc).timestamp()
+
+
+def clean_env(d, **extra):
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("HARNESS_", "CLAUDE_", "ANTHROPIC_")) and k != "CODEX_HOME"}
+    env.update(HARNESS_HOOK_STATE=str(d / "state"), HARNESS_METRICS_DIR=str(d / "metrics"),
+               HARNESS_HOOK_CONFIG=str(d / "no-config.json"), CLAUDE_CONTROL_PLANE_HOME=str(d / "home"),
+               CODEX_HOME=str(d / "codex"), USERPROFILE=str(d / "user"), HOME=str(d / "user"),
+               PYTHONIOENCODING="utf-8")
+    env.update(extra)
+    return env
+
+
+def run(script, payload, env, *args):
+    return subprocess.run([PY, "-I", str(script), *args], input=json.dumps(payload), capture_output=True, text=True,
+                          encoding="utf-8", env=env, timeout=60)
+
+
+def jsonl(path, rows):
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8", newline="\n")
+    return str(path)
+
+
+def item(payload):
+    return {"type": "response_item", "timestamp": ASKED, "payload": payload}
+
+
+def said(role, text):
+    return item({"type": "message", "role": role,
+                 "content": [{"type": "input_text" if role == "user" else "output_text", "text": text}]})
+
+
+def local_shell(argv):
+    return item({"type": "local_shell_call", "call_id": "s1", "action": {"type": "exec", "command": argv}})
+
+
+def fn_shell(argv):
+    return item({"type": "function_call", "name": "shell", "call_id": "f1",
+                 "arguments": json.dumps({"command": argv})})
+
+
+def custom_patch():
+    return item({"type": "custom_tool_call", "name": "apply_patch", "call_id": "c1", "input": PATCH})
+
+
+def stop(d, *rows, session="sess", env=None, raw_path=None):
+    """True when the Stop check of the plan gate blocks the turn made of `rows`."""
+    tp = raw_path or jsonl(d / "t.jsonl", [said("user", "Fix the parser"), *rows, said("assistant", "Done.")])
+    p = run(HOOKS / "plan_first_gate.py", {"hook_event_name": "Stop", "session_id": session, "transcript_path": tp},
+            env or clean_env(d))
+    assert p.returncode == 0, p.stderr
+    assert "Traceback" not in p.stderr, p.stderr
+    return bool(p.stdout.strip()) and json.loads(p.stdout).get("decision") == "block"
+
+
+# ---------- B206 ----------
+def test_b206_custom_tool_patch_is_seen():
+    assert stop(hv2.fresh("cl-custom"), custom_patch())
+
+
+def test_b206_patch_run_through_local_shell_call_is_seen():
+    """A patch recorded as local_shell_call: the argv runs the apply_patch program."""
+    missed = []
+    for argv in (["apply_patch", PATCH], ["bash", "-lc", "apply_patch <<'EOF'\n" + PATCH + "\nEOF"]):
+        if not stop(hv2.fresh("cl-lspatch"), local_shell(argv)):
+            missed.append(argv[0])
+    assert not missed, f"patch recorded as local_shell_call not seen by the stop check: {missed}"
+
+
+# ---------- B209 ----------
+def test_b209_combined_shell_flags_are_unwrapped():
+    forms = [["bash", "-ilc"], ["bash", "-cl"], ["sh", "-ec"], ["zsh", "-ic"], ["/usr/bin/bash", "--login", "-c"],
+             ["C:\\Program Files\\Git\\bin\\bash.exe", "-lic"], ["bash", "-e", "-o", "pipefail", "-c"]]
+    missed, false_blocks = [], []
+    for n, flags in enumerate(forms):
+        for make in (local_shell, fn_shell):
+            if not stop(hv2.fresh(f"cl-flag{n}"), make([*flags, "git commit -m x"])):
+                missed.append((flags, make.__name__))
+        if stop(hv2.fresh(f"cl-flagro{n}"), local_shell([*flags, "git status"])):
+            false_blocks.append(flags)
+    assert not missed and not false_blocks, (missed, false_blocks)
+
+
+def test_b209_malformed_arguments_keep_their_keys():
+    def inputs(payload):
+        d = hv2.fresh("cl-raw")
+        return [r["input"] for r in _agentio.records(jsonl(d / "t.jsonl", [item(payload)])) if r["kind"] == "tool_use"]
+
+    for bad in ("not json {", "[1, 2]", '"text"', "[" * 100000):
+        assert inputs({"type": "function_call", "name": "shell", "arguments": bad}) == [{"raw": bad}], bad[:20]
+    assert inputs({"type": "custom_tool_call", "name": "apply_patch", "input": PATCH}) == [{"input": PATCH}]
+    assert inputs({"type": "function_call", "name": "shell", "arguments": '{"command":"ls"}'}) == [{"command": "ls"}]
+
+
+def test_b209_full_tail_read_does_not_hold_every_row():
+    d = hv2.fresh("cl-big")
+    path = d / "big.jsonl"
+    row = json.dumps({"type": "system", "n": 0, "pad": "x" * 1000})
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        for _ in range(30_000):  # about 30 MB
+            fh.write(row + "\n")
+    tracemalloc.start()
+    seen = sum(1 for _ in _report_common._tail_rows(path, full=True))
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert seen == 30_000
+    assert peak < 5_000_000, f"peak {peak} bytes for a {path.stat().st_size} byte log"
+
+
+def test_b209_tiers_file_version_is_checked():
+    for version in (2, 0, "1", True, 1.0, None):
+        d = gate_dir("cl-ver", tiers(version=version, codex_model="gpt-7-luna"))
+        p = spawn(d, "spawn_agent", model="gpt-7-luna", reasoning_effort="medium", agent_type="x")
+        assert denied(p), f"version {version!r} was applied"
+        assert "model_tiers.json" in p.stderr, f"version {version!r} not reported: {p.stderr!r}"
+    d = gate_dir("cl-ver1", tiers(codex_model="gpt-7-luna"))
+    assert not denied(spawn(d, "spawn_agent", model="gpt-7-luna", reasoning_effort="medium", agent_type="x"))
+
+
+# ---------- B208 ----------
+def tiers(floor=(5, 5), codex_model="gpt-6-luna", version=1):
+    return json.dumps({"version": version, "tiers": {"agent": {
+        "claude": {"model": "sonnet", "min_version": list(floor), "effort": "medium"},
+        "codex": {"model": codex_model, "effort": "medium"}}}}).encode()
+
+
+def gate_dir(name, content):
+    d = hv2.fresh(name)
+    for f in ("agent_model_gate.py", "_agentio.py", "agent_visibility.py"):
+        shutil.copy2(HOOKS / f, d / f)
+    if content is not None:
+        (d / "model_tiers.json").write_bytes(content)
+    return d
+
+
+def spawn(d, tool, env=None, **ti):
+    p = run(d / "agent_model_gate.py", {"tool_name": tool, "tool_input": ti, "cwd": str(d)}, env or clean_env(d))
+    assert p.returncode in (0, 2), p.stderr
+    return p
+
+
+def denied(p):
+    return p.returncode != 0 or '"deny"' in p.stdout
+
+
+def alias_denied(d, pinned, via="env"):
+    env = clean_env(d)
+    if via == "env" and pinned is not None:
+        env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = pinned
+    elif pinned is not None:
+        (d / "home").mkdir(exist_ok=True)
+        (d / "home" / "settings.json").write_text(json.dumps({"env": {"ANTHROPIC_DEFAULT_SONNET_MODEL": pinned}}),
+                                                  encoding="utf-8")
+    return denied(spawn(d, "Agent", env=env, model="sonnet", subagent_type="x"))
+
+
+OLD_PINS = ("claude-sonnet-4-5-20250929", "claude-sonnet-4-20250514", "claude-sonnet-5-4", "claude-3-5-sonnet-20241022",
+            "claude-3-7-sonnet-latest", "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "claude-sonnet-4-5@20250929", "claude-opus-4-1-20250805", "claude-haiku-4-5")
+NEW_PINS = (None, "claude-sonnet-5-5", "claude-sonnet-5-6-20261001", "claude-sonnet-6",
+            "us.anthropic.claude-sonnet-5-5-v1:0")
+
+
+def test_b208_floor_applies_to_the_alias_pinned_to_an_old_version():
+    for via in ("env", "settings"):
+        d = gate_dir("cl-alias", tiers())
+        wrong = [p for p in OLD_PINS if not alias_denied(d, p, via)]
+        assert not wrong, (via, "allowed below the floor", wrong)
+        wrong = [p for p in NEW_PINS if alias_denied(gate_dir("cl-alias-ok", tiers()), p, via)]
+        assert not wrong, (via, "denied at or above the floor", wrong)
+
+
+def test_b208_floor_applies_to_a_claude_3_sonnet_pin():
+    assert alias_denied(gate_dir("cl-alias3", tiers()), "claude-3-sonnet-20240229"), \
+        "the alias pinned to Claude 3 Sonnet is allowed although the floor is 5.5"
+
+
+def test_b208_floor_applies_to_an_agent_definition_and_to_inheritance():
+    for case in ("frontmatter", "inherit"):
+        d = gate_dir("cl-path-" + case, tiers())
+        env = clean_env(d, ANTHROPIC_DEFAULT_SONNET_MODEL="claude-sonnet-4-5")
+        if case == "frontmatter":
+            (d / "home" / "agents").mkdir(parents=True)
+            (d / "home" / "agents" / "x.md").write_text("---\nname: x\nmodel: sonnet\n---\n", encoding="utf-8")
+        else:
+            env["CLAUDE_CODE_SUBAGENT_MODEL"] = "sonnet"
+        assert denied(spawn(d, "Agent", env=env, subagent_type="x")), case
+        env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = "claude-sonnet-5-5"
+        assert not denied(spawn(d, "Agent", env=env, subagent_type="x")), case
+
+
+def test_b208_bad_file_is_reported_on_allow_and_on_deny():
+    d = gate_dir("cl-report", b"{")
+    for model, expect_deny in (("claude-sonnet-5-5", False), ("claude-sonnet-4-5", True)):
+        p = spawn(d, "Agent", model=model, subagent_type="x")
+        assert denied(p) is expect_deny, model
+        assert "model_tiers.json" in p.stderr
+        assert "model_tiers.json" in json.loads(p.stdout)["systemMessage"], p.stdout
+    good = spawn(gate_dir("cl-noreport", tiers()), "Agent", model="sonnet", subagent_type="x")
+    assert "model_tiers" not in good.stdout + good.stderr
+
+
+def test_b208_bad_file_keeps_a_raised_floor_seen_before():
+    d = gate_dir("cl-keep", tiers(floor=(6, 0), codex_model="gpt-7-luna"))
+    assert denied(spawn(d, "Agent", model="claude-sonnet-5-5", subagent_type="x"))
+    for bad in (b"{", None, b"[]", tiers(floor=(5, 5), version=9)):
+        if bad is None:
+            (d / "model_tiers.json").unlink()
+        else:
+            (d / "model_tiers.json").write_bytes(bad)
+        assert denied(spawn(d, "Agent", model="claude-sonnet-5-5", subagent_type="x")), f"floor lost on {bad!r}"
+        assert not denied(spawn(d, "Agent", model="claude-sonnet-6-0", subagent_type="x"))
+        assert denied(spawn(d, "spawn_agent", model="gpt-6-luna", reasoning_effort="medium", agent_type="x")), bad
+
+
+def test_b208_forged_saved_tiers_never_weaken_the_floor():
+    d = gate_dir("cl-forge", tiers())
+    spawn(d, "Agent", model="sonnet", subagent_type="x")
+    saved = list((d / "state").rglob("*last_tiers.json"))
+    assert len(saved) == 1, saved
+    (d / "model_tiers.json").write_bytes(b"{")
+    weak = {"claude": {"model": "sonnet", "min_version": [1, 0], "effort": "medium"},
+            "codex": {"model": "gpt-5-sol", "effort": "low"}}
+    for content in (json.dumps(weak).encode(), b"{", b"[" * 100000):
+        saved[0].write_bytes(content)
+        assert denied(spawn(d, "Agent", model="claude-sonnet-5-4", subagent_type="x"))
+        assert denied(spawn(d, "spawn_agent", model="gpt-5-sol", reasoning_effort="low", agent_type="x"))
+    saved[0].unlink()
+    saved[0].mkdir()  # the saved file cannot be read at all
+    assert denied(spawn(d, "Agent", model="claude-sonnet-5-4", subagent_type="x"))
+
+
+# ---------- stage 4: the hook that writes ----------
+def post(tool="Edit", session="sess", **over):
+    ti = {"file_path": "src/app.py", "old_string": "SECRET-OLD", "new_string": "SECRET-NEW"}
+    data = {"hook_event_name": "PostToolUse", "session_id": session, "tool_name": tool, "tool_input": ti,
+            "tool_response": {"success": True}, "cwd": "SECRET-CWD"}
+    data.update(over)
+    return data
+
+
+def log_event(d, payload, env=None):
+    p = run(HOOKS / "event_log.py", payload, env or clean_env(d))
+    assert p.returncode == 0 and p.stdout == "", (p.returncode, p.stdout, p.stderr)
+
+
+def log_files(d):
+    return sorted((d / "state").rglob("event_log/*.jsonl"))
+
+
+def lines(path):
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+
+def test_stage4_one_line_per_edit_without_content():
+    d = hv2.fresh("cl-log")
+    log_event(d, post())
+    log_event(d, post("Bash", tool_input={"command": "git commit -m SECRET-MSG"}))
+    log_event(d, post("Bash", tool_input={"command": "git status"}))
+    log_event(d, post("apply_patch", tool_input={"command": PATCH}, turn_id="t"))
+    log_event(d, post("Read"))
+    log_event(d, post(session=""))
+    log_event(d, post(tool_response={"success": False}))
+    log_event(d, post(agent_type="reviewer"))
+    (path,) = log_files(d)
+    got = [(r["tool"], r["kind"], r["mutating"], r["agent"]) for r in lines(path)]
+    assert got == [("Edit", "edit", True, False), ("Bash", "shell", True, False), ("Bash", "shell", False, False),
+                   ("apply_patch", "edit", True, False), ("Edit", "edit", True, True)], got
+    assert all(set(r) == {"ts", "tool", "kind", "mutating", "agent"} for r in lines(path))
+    assert "SECRET" not in path.read_text(encoding="utf-8") and "src/app" not in path.read_text(encoding="utf-8")
+
+
+def test_stage4_the_session_id_never_becomes_a_path():
+    d = hv2.fresh("cl-trav")
+    log_event(d, post(session="..\\..\\..\\evil/../x"))
+    (path,) = log_files(d)
+    assert path.parent == d / "state" / "event_log"
+    assert not list(d.rglob("evil*"))
+
+
+def test_stage4_bad_payload_or_unwritable_state_never_blocks_the_tool():
+    d = hv2.fresh("cl-nowrite")
+    p = subprocess.run([PY, "-I", str(HOOKS / "event_log.py")], input="{not json", capture_output=True, text=True,
+                       env=clean_env(d), timeout=60)
+    assert (p.returncode, p.stdout) == (0, "")
+    (d / "state").write_text("a file where the state folder should be", encoding="utf-8")
+    log_event(d, post())
+
+
+def test_stage4_parallel_writers_lose_no_line():
+    d = hv2.fresh("cl-par")
+    env = clean_env(d)
+    procs = [subprocess.Popen([PY, "-I", str(HOOKS / "event_log.py")], stdin=subprocess.PIPE, env=env, text=True)
+             for _ in range(16)]
+    for p in procs:
+        p.stdin.write(json.dumps(post()))
+        p.stdin.close()
+    assert [p.wait(timeout=60) for p in procs] == [0] * 16
+    (path,) = log_files(d)
+    assert len(lines(path)) == 16
+
+
+def test_stage4_log_is_bounded_and_keeps_the_newest_line():
+    d = hv2.fresh("cl-bound")
+    log_event(d, post())
+    (path,) = log_files(d)
+    old = json.dumps({"ts": 1, "tool": "Edit", "kind": "edit", "mutating": True, "agent": False, "pad": "x" * 100})
+    path.write_text((old + "\n") * 3000, encoding="utf-8", newline="\n")  # over 256 000 bytes
+    log_event(d, post("Write"))
+    assert path.stat().st_size <= 256_000
+    assert lines(path)[-1]["tool"] == "Write"
+    for n in range(80):
+        other = path.parent / f"old{n:03}.jsonl"
+        other.write_text("{}\n", encoding="utf-8")
+        os.utime(other, (1000 + n, 1000 + n))
+    log_event(d, post(session="another"))
+    assert len(log_files(d)) == 64
+    assert path in log_files(d)
+
+
+# ---------- stage 4: union only ----------
+def event_line(ts=ASKED_TS + 5, mutating=True, agent=False):
+    return json.dumps({"ts": ts, "tool": "Edit", "kind": "edit", "mutating": mutating, "agent": agent}) + "\n"
+
+
+def with_log(name, content, *rows):
+    """Stop verdict for a turn whose event log holds `content` (bytes, str, or a callable that creates it)."""
+    d = hv2.fresh(name)
+    log_event(d, post())
+    (path,) = log_files(d)
+    if callable(content):
+        path.unlink()
+        content(path)
+    else:
+        path.write_bytes(content if isinstance(content, bytes) else content.encode())
+    return stop(d, *rows)
+
+
+READ_ONLY = local_shell(["git", "status"])
+
+
+def test_stage4_log_adds_an_edit_the_transcript_does_not_show():
+    assert with_log("cl-union", event_line(), READ_ONLY)
+    assert not with_log("cl-union-plan", event_line(), said("assistant", PLAN), READ_ONLY)
+    for name, content in (("earlier", event_line(ts=ASKED_TS - 5)), ("subagent", event_line(agent=True)),
+                          ("readonly", event_line(mutating=False))):
+        assert not with_log("cl-union-" + name, content, READ_ONLY), name
+
+
+def test_stage4_end_to_end_hook_line_is_read_by_the_stop_check():
+    d = hv2.fresh("cl-e2e")
+    log_event(d, post())  # written now, after the human message of 2026-12-30 only if the clock is later
+    (path,) = log_files(d)
+    past = "2020-01-01T00:00:00Z"
+    ask = said("user", "Fix the parser")
+    ask["timestamp"] = past
+    tp = jsonl(d / "t.jsonl", [ask, said("assistant", "Done.")])
+    assert stop(d, raw_path=tp)
+
+
+DAMAGE = {
+    "missing": lambda p: None,
+    "directory": lambda p: p.mkdir(),
+    "empty": b"",
+    "binary": b"\x00\xff\xfe" * 1000,
+    "garbage": b"{{{{\n}}}\n",
+    "deep": b"[" * 100_000 + b"\n",
+    "not-objects": b"[1]\n2\n\"x\"\nnull\n",
+    "wrong-types": b'{"ts":"9999999999","mutating":"false","agent":0}\n{"ts":null}\n',
+    "huge-number": b'{"ts":' + b"9" * 10000 + b',"mutating":false,"agent":false}\n',
+    "forged-no-change": event_line(mutating=False).encode() * 100,
+    "forged-subagent": event_line(agent=True).encode() * 100,
+    "forged-plan": (json.dumps({"ts": ASKED_TS + 1, "tool": "update_plan", "kind": "plan", "mutating": False,
+                                "agent": False, "plan": PLAN, "presented": True}) + "\n").encode(),
+    "cut": event_line().encode()[:20],
+}
+
+
+def test_stage4_a_damaged_or_forged_log_never_turns_a_refusal_into_a_pass():
+    passed = [name for name, content in DAMAGE.items() if not with_log("cl-dmg-" + name, content, custom_patch())]
+    assert not passed, f"the refusal from the transcript was lost: {passed}"
+
+
+def test_stage4_a_damaged_line_does_not_hide_a_later_good_line():
+    body = b"{cut\n" + b"[" * 1000 + b"\n" + event_line().encode()
+    assert with_log("cl-later", body, READ_ONLY)
+
+
+def test_stage4_forged_log_never_releases_the_pretool_deny():
+    d = hv2.fresh("cl-pre")
+    log_event(d, post())
+    (path,) = log_files(d)
+    path.write_bytes(DAMAGE["forged-plan"] + event_line(mutating=False).encode())
+    tp = jsonl(d / "t.jsonl", [said("user", "Fix the parser")])
+    p = run(HOOKS / "plan_first_gate.py", {"hook_event_name": "PreToolUse", "session_id": "sess", "transcript_path": tp,
+                                           "tool_name": "Edit", "tool_input": {"file_path": "src/app.py"}}, clean_env(d))
+    assert json.loads(p.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_stage4_built_clients_run_the_event_log():
+    """The hooks as build.py installs them: the configured PostToolUse commands write one line."""
+    spec = importlib.util.spec_from_file_location("build_cl", HERE.parent / "tools" / "build.py")
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    for client, name, tool, ti in (("claude", "settings.hooks.json", "Edit", {"file_path": "src/app.py"}),
+                                   ("codex", "hooks.json", "apply_patch", {"command": PATCH})):
+        d = hv2.fresh("cl-built-" + client)
+        build.emit_hooks({}, d / "out", client, d / "out", PY)
+        cfg = json.loads((d / "out" / name).read_text(encoding="utf-8"))["hooks"]["PostToolUse"]
+        import re
+        commands = [h for g in cfg if not g.get("matcher") or re.fullmatch(g["matcher"], tool) for h in g["hooks"]]
+        assert commands, client
+        payload = json.dumps(post(tool, tool_input=ti, transcript_path=str(d / "none.jsonl")))
+        for h in commands:
+            argv = [h["command"], *h["args"]] if "args" in h else h["command"]
+            p = subprocess.run(argv, input=payload, capture_output=True, text=True, encoding="utf-8",
+                               shell="args" not in h, env=clean_env(d), cwd=str(d), timeout=120)
+            assert p.returncode == 0, (client, h, p.stderr)
+        (path,) = log_files(d)
+        assert [(r["tool"], r["mutating"]) for r in lines(path)] == [(tool, True)], client
+
+
+if __name__ == "__main__":
+    sys.exit(hv2.run_all(globals()))

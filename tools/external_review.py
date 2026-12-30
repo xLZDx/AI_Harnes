@@ -118,7 +118,7 @@ def main(argv=None) -> int:
     except urllib.error.HTTPError as e:
         print(f"external_review: no verdict: HTTP {e.code}", file=sys.stderr)
         return FAILED
-    except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError, http.client.HTTPException) as e:
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError, OverflowError, http.client.HTTPException) as e:
         print(f"external_review: no verdict: {type(e).__name__}: {e}", file=sys.stderr)
         return FAILED
     print(json.dumps(result, indent=1))

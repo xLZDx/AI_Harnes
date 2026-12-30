@@ -1388,3 +1388,6 @@ Facts: B208. Root cause: fallback to built-in defaults without a report. Caught 
 
 ## 2026-12-30 SHORTCOMING: a check reported success when it could not read
 Facts: B205. Root cause: every read error was treated as absence. Caught by: external review. Rule: only a confirmed absence is absence; any other read error fails the check.
+
+## 2026-12-30 SUCCESS: independent tests found four defects in four tasks
+Facts: written from the acceptance criteria, not the diff. Why it worked: each criterion was tried with a real shell form, a real old model id and a real locked file.

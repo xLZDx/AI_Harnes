@@ -154,7 +154,8 @@ def _lost_markers(d: Path) -> bool:
     if not _is_dir(d / ".git"):
         return False
     r = git(d, "config", "--get", "core.hooksPath")
-    if r is None or r.returncode not in (0, 1):  # 1: not set
+    # 1 means "not set" only when git says nothing: an unreadable config also returns 1, with a warning
+    if r is None or r.returncode not in (0, 1) or (r.returncode == 1 and (r.stderr or "").strip()):
         READ_ERRORS.append(f"{d}: git cannot read core.hooksPath")
         return False
     val = r.stdout.strip()
