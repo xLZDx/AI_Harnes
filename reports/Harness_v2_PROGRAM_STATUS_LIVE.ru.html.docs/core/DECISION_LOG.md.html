@@ -2020,4 +2020,6 @@ Correction (2026-12-30): the entry above says the two Claude Code settings were 
 HK-TOKENS.1 (2026-12-30): new tools/usage.py reads only usage, model, id and time fields of the Claude Code logs; one request counted once, last line wins. The existing export-session summing was not reused because it counts every line.
 
 HK-TOKENS.2 (2026-12-30): events carry session and client; usage is attributed by task windows within a session and stored by recompute on verify, review, sprint-close and &#x27;ledger.py usage&#x27;; what falls outside a window is unassigned, not spread. Rejected: collecting in the commit hook (slow inside git). Codex usage is not read yet.
+
+HK-TOKENS.3 (2026-12-30): the report gets a token section with per task, sprint and unassigned totals; no money, because pricing.py was last checked in July.
 </pre></main></body></html>

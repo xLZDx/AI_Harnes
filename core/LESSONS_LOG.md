@@ -1260,3 +1260,5 @@ HK-CONTEXT.1 | FAILURE | An automatically accepted recommendation was recorded a
 HK-TOKENS.1 | SHORTCOMING | The existing session exporter adds usage once per log line and so counts a request written on two lines twice. Layer: none. Rule: usage is keyed by message id and request id before it is summed.
 
 HK-TOKENS.2 | SHORTCOMING | 126 tasks have no tokens because the figure was typed by hand. Layer: design. Rule: a figure the client logs already hold is collected by the harness, never asked from the agent.
+
+HK-TOKENS.3 | SUCCESS | Missing data is shown as not recorded instead of zero. Rule: a report never prints zero for something it did not measure.
