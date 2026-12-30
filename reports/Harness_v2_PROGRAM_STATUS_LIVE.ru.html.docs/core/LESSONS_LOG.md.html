@@ -1321,4 +1321,7 @@ Facts: the external review found four majors after three internal reviewers. Roo
 
 ## 2026-12-30 HK-EVIDENCE: SHORTCOMING allowing symbolic links opened a write-through form
 Facts: allowing symbolic links, asked by the external review, lets one command create a link and write through it. Root cause: removing a false denial trades against coverage. Layer: reviewer. Rule: when loosening a guard, state in the same change what the loosening lets through.
+
+## 2026-12-30 HK-EVIDENCE: SHORTCOMING a commit made while a tester ran voided its run
+Facts: a docs commit during a verification run made the ledger refuse that run. Root cause: author committed while waiting on an agent. Layer: gate (ledger). Rule: make no commit in a worktree while a verification agent runs there.
 </pre></main></body></html>
