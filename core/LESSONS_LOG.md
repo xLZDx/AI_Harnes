@@ -1412,3 +1412,9 @@ Facts: the alias floor from B208 still passed an unpinned alias. Root cause: onl
 
 ## 2026-12-30 - a safety check that failed open on a listing error (SHORTCOMING)
 Facts: SilentlyContinue made a failed group listing mean 'not an administrator'. Root cause: error suppressed for convenience. Caught by: test author reading the code. Rule: a check whose answer cannot be read gives the strict answer.
+
+## 2026-12-30 - keeping partial data for one reader opened another (FAILURE)
+Facts: rows kept for the plan gate also reached the secret guard, which reads them as the current turn. Root cause: the reader has several consumers and only one was considered. Caught by: Python and reliability reviewers. Rule: partial data from a failed read is not passed on unmarked to any consumer that grants something.
+
+## 2026-12-30 - a strict reader silently removed a second safeguard's input (SHORTCOMING)
+Facts: with no rows the stop check lost the turn start and ignored the event log. Root cause: the log reader depended on transcript data. Caught by: independent test. Rule: a fallback source must not need the input whose loss it covers.

@@ -149,6 +149,15 @@ def model_ok(model: str) -> bool:
     return bool(hit) and (int(hit.group(1)), int(hit.group(2))) >= floor
 
 
+def floor_hint() -> str:
+    """Empty at the built-in floor; above it the bare alias is refused, so say what makes it pass."""
+    floor = tiers()["claude"]["min_version"]
+    if tuple(floor) <= tuple(DEFAULT_TIERS["claude"]["min_version"]):
+        return ""
+    return (f" The required version is {floor[0]}.{floor[1]}: pin ANTHROPIC_DEFAULT_SONNET_MODEL to a versioned "
+            "model id at or above it.")
+
+
 def deny(reason: str) -> None:
     out = {"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}
@@ -276,7 +285,7 @@ def decide(data: dict) -> None:
     if explicit and not model_ok(explicit):
         deny(f"Control Plane v3: explicit model '{explicit}' is blocked for agent {label}. Automatic agents "
              "use the 'sonnet' alias (Sonnet 5.5+). Opus runs only after explicit operator consent for that "
-             "run, only at effort=high, and never automatically; Haiku/Fable are not permitted.")
+             "run, only at effort=high, and never automatically; Haiku/Fable are not permitted." + floor_hint())
 
     cwd = Path(str(data.get("cwd") or os.getcwd()))
     resolved = next((p for p in candidate_paths(name, cwd) if name and p.is_file()), None)
@@ -298,7 +307,7 @@ def decide(data: dict) -> None:
     declared = fm.get("model", "")
     if declared and not model_ok(declared):
         deny(f"Control Plane v3: {name} resolves to model '{declared}' in {resolved}. Automatic agents must "
-             "use 'sonnet' (Sonnet 5.5+). Opus needs explicit per-run operator consent and effort=high.")
+             "use 'sonnet' (Sonnet 5.5+). Opus needs explicit per-run operator consent and effort=high." + floor_hint())
     effort = fm.get("effort", "")
     if effort and effort not in EFFORTS:
         deny(f"Control Plane v3: {name} declares invalid effort '{effort}' in {resolved}.")

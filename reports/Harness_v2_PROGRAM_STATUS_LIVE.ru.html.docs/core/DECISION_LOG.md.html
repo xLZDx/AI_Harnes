@@ -2200,4 +2200,10 @@ GPT-PM approved bc53748 with four majors and called them non-blocking; they are 
 
 ## 2026-12-30 HK-CLOSE: unknown administrator state counts as administrator
 If the Administrators group cannot be listed, the account script treats the agent as an administrator.
+
+## 2026-12-30 HK-CLOSE: the plan and secret gates use no rows of a half-read transcript
+The third review round found that keeping the older rows could let secret_guard accept an earlier operator message. The reader is all or nothing again, as before the sprint; the event log still records edits for the stop check. The raised-floor denial names the pin that fixes it; the account document states the direct-membership limit.
+
+## 2026-12-30 HK-CLOSE: the stop check uses the event log when the turn start is unknown
+A cut transcript read gives no turn marker; the log is then read for the last hour, which can only add one reminder. Changed existing tests of this sprint: two cases in test_hk_close_events.py that expected rows to survive a short read now expect none, because the secret guard must not take an older message for the current one.
 </pre></main></body></html>

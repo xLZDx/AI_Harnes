@@ -73,14 +73,21 @@ def note_failure(error: Exception) -> None:
         pass
 
 
+UNKNOWN_TURN_SECONDS = 3600
+
+
 def turn_mutated(session_id, marker: str) -> bool:
     """True when the log holds a changing call of the main session at or after `marker` (the timestamp of the turn's
-    human message). False means "the log adds nothing", never "nothing changed". Never raises."""
+    human message). An empty marker (the transcript could not be read) looks at the last UNKNOWN_TURN_SECONDS. False
+    means "the log adds nothing", never "nothing changed". Never raises."""
     try:
-        start = datetime.fromisoformat(str(marker).replace("Z", "+00:00"))
-        if start.tzinfo is None:
-            start = start.replace(tzinfo=timezone.utc)
-        since = start.timestamp()
+        if marker == "":
+            since = time.time() - UNKNOWN_TURN_SECONDS
+        else:
+            start = datetime.fromisoformat(str(marker).replace("Z", "+00:00"))
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=timezone.utc)
+            since = start.timestamp()
         path = log_path(str(session_id or ""))
         if not session_id or not path.is_file():
             return False

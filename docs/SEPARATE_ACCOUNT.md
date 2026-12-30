@@ -50,7 +50,8 @@ protected file (PM Bridge and settings targets) can still be deleted and recreat
 
 This script does not close the finding it comes from (B182, evidence written by the agent that is judged by it).
 The agent can still replace the PM Bridge files through their writable parent folders. An agent account that belongs
-to Administrators keeps write access from an elevated process, so `-Apply` refuses it without `-AllowAdminAgent`.
+to Administrators keeps write access from an elevated process, so `-Apply` refuses a direct member without
+`-AllowAdminAgent`. Membership through a nested group is not detected.
 
 - **Renaming the folder away.** The agent account usually has full control of the folder above (the repository root,
   the hook state folder, the PM Bridge root, `~/.claude`). That lets it rename or move the protected folder or file

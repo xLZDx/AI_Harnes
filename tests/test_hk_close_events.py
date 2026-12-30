@@ -698,20 +698,13 @@ def test_major_a_log_truncated_while_it_is_read_raises():
     _raises(_report_common.TranscriptCut, lambda: list(rows))
 
 
-def test_major_the_plan_gate_reader_keeps_the_rows_read_before_a_short_end():
-    import _turn
-    d = hv2.fresh("cl-short-turn")
-    tp = jsonl(d / "t.jsonl", [said("user", "Fix the parser"), custom_patch(), said("assistant", "Done.")])
-    got = _short_after(2, lambda: _turn.read_turn(tp))
-    assert [c["name"] for c in got["calls"]] == ["apply_patch"] and got["assistant_texts"] == [], got
-    whole = _turn.read_turn(tp)
-    assert whole["assistant_texts"] == ["Done."], ("the cut read was remembered as the file", whole)
+def _claude_stamped(role, text, ts="2020-01-01T00:00:00Z"):
+    return {**_claude_row(role, text), "timestamp": ts}
 
 
-def test_major_the_stop_check_blocks_on_an_edit_read_before_a_short_end():
-    """The real hook process; only the transcript reads end early."""
-    d = hv2.fresh("cl-short-stop")
-    launcher = d / "short_plan_gate.py"
+def _short_launcher(d, hook):
+    """The real hook process; only the transcript reads end after CUT_AFTER lines. The event log is read whole."""
+    launcher = d / ("short_" + hook)
     launcher.write_text("\n".join([
         "import os, runpy, sys",
         f"sys.path.insert(0, {str(HOOKS)!r})",
@@ -720,23 +713,84 @@ def test_major_the_stop_check_blocks_on_an_edit_read_before_a_short_end():
         inspect.getsource(_ShortReads),
         "real = _agentio.iter_tail_rows",
         "good = int(os.environ['CUT_AFTER'])",
-        "_agentio.iter_tail_rows = lambda fh, *a, **k: real(_ShortReads(fh, good), *a, **k)",
-        f"runpy.run_path({str(HOOKS / 'plan_first_gate.py')!r}, run_name='__main__')",
+        "def short(fh, *a, **k):",
+        "    if 'event_log' not in str(getattr(fh, 'name', '')):",
+        "        fh = _ShortReads(fh, good)",
+        "    return real(fh, *a, **k)",
+        "_agentio.iter_tail_rows = short",
+        f"runpy.run_path({str(HOOKS / hook)!r}, run_name='__main__')",
     ]), encoding="utf-8")
+    return launcher
+
+
+def test_major_the_turn_reader_returns_nothing_on_a_short_read():
+    import _turn
+    d = hv2.fresh("cl-short-turn")
+    empty = {"human_text": "", "marker": "", "calls": [], "assistant_texts": []}
     edit = {"type": "assistant", "message": {"role": "assistant", "content": [
         {"type": "tool_use", "id": "e1", "name": "Edit", "input": {"file_path": "src/app.py"}}]}}
     for client, rows in (("codex", [said("user", "Fix the parser"), custom_patch(), said("assistant", "Done.")]),
                          ("claude", [_claude_row("user", "Fix the parser"), edit, _claude_row("assistant", "Done.")])):
         tp = jsonl(d / f"{client}.jsonl", rows)
+        for good in (0, 1, 2):  # the cut reads come first: a whole read would be remembered for this file
+            assert _short_after(good, lambda: _turn._rows(tp)) == [], (client, good)
+            assert _short_after(good, lambda: _turn.read_turn(tp)) == empty, (client, good)
+        whole = _turn.read_turn(tp)
+        assert whole["human_text"] == "Fix the parser" and len(whole["calls"]) == 1 \
+            and whole["assistant_texts"] == ["Done."], ("the cut read was remembered as the file", client, whole)
 
-        def blocked(good):
-            p = run(launcher, {"hook_event_name": "Stop", "session_id": f"{client}{good}", "transcript_path": tp},
+
+def test_major_secret_guard_does_not_take_an_older_order_for_the_current_one_when_the_read_is_cut():
+    d = hv2.fresh("cl-short-secret")
+    launcher = _short_launcher(d, "secret_guard.py")
+    order, later = "Run terraform destroy on the sandbox stack.", "Now only show me the logs."
+    for client, make in (("claude", _claude_row), ("codex", said)):
+        older = jsonl(d / f"{client}-older.jsonl", [make("user", order), make("assistant", "Ok."),
+                                                    make("user", later), make("assistant", "Reading.")])
+        current = jsonl(d / f"{client}-current.jsonl", [make("user", order), make("assistant", "Ok.")])
+
+        def denied_for(tp, good):
+            p = run(launcher, {"hook_event_name": "PreToolUse", "session_id": "sess", "transcript_path": tp,
+                               "tool_name": "Bash", "tool_input": {"command": "terraform destroy"}},
                     clean_env(d, CUT_AFTER=str(good)))
             assert p.returncode == 0 and "Traceback" not in p.stderr, (p.returncode, p.stderr)
-            return bool(p.stdout.strip()) and json.loads(p.stdout).get("decision") == "block"
+            return bool(p.stdout.strip()) and json.loads(p.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
-        assert blocked(2), (client, "the edit read before the cut was dropped")
-        assert not blocked(1), (client, "control: the edit lies after the cut")
+        assert not denied_for(current, 99), (client, "control: an order in the current message passes")
+        assert denied_for(older, 99), (client, "control: the order belongs to an older turn")
+        for good in (1, 2):  # the read ends before the newer operator message
+            assert denied_for(older, good), (client, good, "the older order was taken for the current one")
+        assert denied_for(current, 1), (client, "a half-read log grants nothing")
+
+
+def _stop_with_logged_edit(name, client, good, logged=True):
+    """Stop verdict when the transcript shows no edit and only the event log hook recorded one."""
+    d = hv2.fresh(name)
+    if logged:
+        log_event(d, post())
+    if client == "codex":
+        ask = said("user", "Fix the parser")
+        ask["timestamp"] = "2020-01-01T00:00:00Z"
+        rows = [ask, said("assistant", "Done.")]
+    else:
+        rows = [_claude_stamped("user", "Fix the parser"), _claude_stamped("assistant", "Done.")]
+    p = run(_short_launcher(d, "plan_first_gate.py"),
+            {"hook_event_name": "Stop", "session_id": "sess", "transcript_path": jsonl(d / "t.jsonl", rows)},
+            clean_env(d, CUT_AFTER=str(good)))
+    assert p.returncode == 0 and "Traceback" not in p.stderr, (p.returncode, p.stderr)
+    return bool(p.stdout.strip()) and json.loads(p.stdout).get("decision") == "block"
+
+
+def test_major_the_stop_check_sees_a_logged_edit_on_a_whole_read():
+    for client in ("claude", "codex"):
+        assert _stop_with_logged_edit("cl-log-whole", client, 99), (client, "the logged edit was not seen")
+        assert not _stop_with_logged_edit("cl-log-none", client, 99, logged=False), (client, "control: no edit")
+
+
+def test_major_the_stop_check_still_sees_a_logged_edit_when_the_read_is_cut():
+    missed = [(client, good) for client in ("claude", "codex") for good in (0, 1)
+              if not _stop_with_logged_edit("cl-log-cut", client, good)]
+    assert not missed, f"the edit recorded by the event log hook was not seen on a cut read (client, lines read): {missed}"
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@
 
 .EXAMPLE
     pwsh -File tools\windows_account_setup.ps1 -RepoPath D:\Repo\project
-    pwsh -File tools\windows_account_setup.ps1 -RepoPath D:\Repo\project -Protect ledger -Apply
+    pwsh -File tools\windows_account_setup.ps1 -RepoPath D:\Repo\project -Protect ledger -AgentAccount <non-admin> -Apply
     pwsh -File tools\windows_account_setup.ps1 -Undo -Apply
     Several -Protect values need the script called from inside PowerShell (`& .\tools\windows_account_setup.ps1
     -Protect ledger,history`): `pwsh -File` passes the list as one string.
