@@ -143,6 +143,7 @@ def _windows(data: dict) -> tuple[dict, set]:
     doubtful: set[str] = set()
     unfinished: dict[str, set] = {}  # session -> started tasks not yet ended
     worked: list = []  # (session, task, time) of commit, verify and review events
+    verified: set = set()  # tasks whose window a passing verify closed and no block or sprint close followed
     sprints = {s.get("id"): {t.get("id") for t in s.get("tasks", [])} for s in data.get("sprints", [])}
     for e in data.get("events", []):
         kind, task, at, sid = e.get("kind"), e.get("task"), _epoch(e.get("at")), e.get("session")
@@ -170,13 +171,17 @@ def _windows(data: dict) -> tuple[dict, set]:
             ended = {task}
         else:
             continue
+        if kind == "verify":
+            verified |= {w[0] for mine in windows.values() for w in mine if w[0] in ended and w[2] is None}
+        elif kind != "review":
+            verified -= ended
         for mine in windows.values():
             for w in mine:
                 if w[0] in ended and w[2] is None:
                     w[2] = at
         # A review accepted after the verify that closed the window is still work on the task: until the next
         # start of that session its window reaches the review.
-        if kind == "review" and e.get("result") == "accepted":
+        if kind == "review" and e.get("result") == "accepted" and task in verified:
             mine = windows.get(sid) or []
             if mine and mine[-1][0] == task and mine[-1][2] is not None and mine[-1][2] < at:
                 mine[-1][2] = at

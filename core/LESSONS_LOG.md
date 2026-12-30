@@ -1276,3 +1276,5 @@ HK-TOKENS.2 | SHORTCOMING | In the previous sprints of this day the main session
 HK-TOKENS.2 | SUCCESS | The tester ran the new cases against the code before the fix and ten went red. Rule: a new case is shown to fail without the change it covers.
 
 HK-TOKENS.2 | FAILURE | Internal reviewers accepted the sprint while three ways to show wrong figures as complete remained; the external review found them. Layer: internal review. Rule: a completeness flag is reviewed by listing every input that can be malformed, late or smaller.
+
+HK-TOKENS.2 | FAILURE | The window extension added for the verify-then-review flow also applied to windows closed by a block. Layer: author; found by the tester. Rule: an exception to a rule names the exact state it applies to.

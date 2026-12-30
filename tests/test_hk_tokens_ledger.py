@@ -396,5 +396,69 @@ def test_unknown_task_id_goes_to_unassigned():
     assert all(not t.get("tokens") for t in h.load_ledger(r)["sprints"][0]["tasks"])
 
 
+def _event(kind, when, result=None, task="S1-T1"):
+    return {"at": f.at(when), "kind": kind, "task": task, "session": "s1", **({"result": result} if result else {})}
+
+
+def test_bad_record_makes_the_task_incomplete():
+    cfg = f.Cfg()
+    r = f.mk_ledger("hk_badrec", [f.start("S1-T1", "10:00:00", "s1"), _block("S1-T1", "11:00:00", "s1")])
+    cfg.main("s1", [f.row("a", "10:30:00", 5), f.row("n", "10:40:00", -3)])
+    assert "complete=false" in _usage(r, cfg).out
+    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(5, 0, 0, 0)}}
+    assert _complete(r, "S1-T1") is False
+
+
+def test_work_recorded_outside_the_window_of_its_session_makes_the_task_incomplete():
+    start, block = f.start("S1-T1", "10:00:00", "s1"), _block("S1-T1", "11:00:00", "s1")
+    passed, other = _event("verify", "11:00:00", "pass"), f.start("S1-T2", "11:10:00", "s1")
+    cases = {
+        "commit before start": [_event("commit", "09:00:00"), start, block],
+        "commit after block": [start, block, _event("commit", "11:30:00")],
+        "commit after passing verify": [start, passed, _event("commit", "11:30:00")],
+        "verify after block": [start, block, _event("verify", "11:30:00", "fail")],
+        "review before start": [_event("review", "09:00:00", "accepted"), start, block],
+        "rejected review after block": [start, block, _event("review", "11:30:00", "rejected")],
+        "accepted review after another start": [start, passed, other, _event("review", "11:30:00", "accepted"),
+                                                _block("S1-T2", "12:00:00", "s1")],
+    }
+    for name, events in cases.items():
+        cfg = f.Cfg()
+        r = f.mk_ledger("hk_outside", events)
+        cfg.main("s1", [f.row("a", "10:30:00", 5)])
+        _usage(r, cfg)
+        assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(5, 0, 0, 0)}}, name
+        assert _complete(r, "S1-T1") is False, name
+
+
+def test_accepted_review_after_passing_verify_takes_the_work_between_them():
+    cfg = f.Cfg()
+    r = f.mk_ledger("hk_reviewed", [f.start("S1-T1", "10:00:00", "s1"), _event("verify", "11:00:00", "pass"),
+                                    _event("review", "12:00:00", "accepted")])
+    cfg.main("s1", [f.row("a", "10:30:00", 5), f.row("b", "11:30:00", 7), f.row("c", "12:30:00", 100)])
+    _usage(r, cfg)
+    assert _task_total(r, "S1-T1") == {"main": {"m-main": f.tok(12, 0, 0, 0)}}
+    assert _rest(r) == {"main": {"m-main": f.tok(100, 0, 0, 0)}}
+    assert _complete(r, "S1-T1") is True
+
+
+def test_log_with_smaller_values_keeps_the_stored_figures_and_marks_incomplete():
+    stored = {"main": {"m-main": f.tok(50, 60, 70, 80)}}
+    for position in range(4):
+        cfg = f.Cfg()
+        r = f.mk_ledger("hk_shrunk", [f.start("S1-T1", "10:00:00", "s1"), _block("S1-T1", "11:00:00", "s1")])
+        cfg.main("s1", [f.row("a", "10:30:00", 50, 60, 70, 80)])
+        _usage(r, cfg)
+        assert _task_total(r, "S1-T1") == stored and _complete(r, "S1-T1") is True
+        smaller = [500, 600, 700, 800]  # the other three fields grow: that must not hide the one that shrank
+        smaller[position] = 1
+        cfg.main("s1", [f.row("a", "10:30:00", *smaller)])
+        for _ in range(2):
+            assert "complete=false" in _usage(r, cfg).out, position
+            assert _task_total(r, "S1-T1") == stored, position
+            assert _complete(r, "S1-T1") is False, position
+            assert "tokens_unassigned" not in h.load_ledger(r), position
+
+
 if __name__ == "__main__":
     sys.exit(h.run_all(globals()))

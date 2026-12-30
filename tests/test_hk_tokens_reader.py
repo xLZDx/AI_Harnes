@@ -157,5 +157,74 @@ def test_infinite_token_count_line_is_skipped_and_the_result_is_incomplete():
     assert got["found"] and not got["complete"]
 
 
+def _read_one(bad):
+    """A session of one good line (1), the given line and another good line (2)."""
+    cfg = f.Cfg()
+    cfg.main("s1", [f.row("a", "10:00:01", 1), bad, f.row("b", "10:00:03", 2)])
+    return _read(cfg, "s1")
+
+
+def _input(read):
+    return sum(r["usage"]["input"] for r in read["records"].values())
+
+
+def test_line_without_usage_marks_the_result_incomplete():
+    for value in (None, "none"):
+        bad = f.row("n", "10:00:02", 9)
+        if value is None:
+            del bad["message"]["usage"]
+        else:
+            bad["message"]["usage"] = value
+        got = _read_one(bad)
+        assert _input(got) == 3 and not got["complete"], value
+
+
+def test_usage_without_one_of_its_fields_marks_the_result_incomplete():
+    for field in ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
+        for how in ("absent", "null"):
+            bad = f.row("n", "10:00:02", 9, 9, 9, 9)
+            if how == "absent":
+                del bad["message"]["usage"][field]
+            else:
+                bad["message"]["usage"][field] = None
+            assert not _read_one(bad)["complete"], (field, how)
+
+
+def test_negative_count_is_never_counted_and_marks_the_result_incomplete():
+    for position in range(4):
+        counts = [100, 100, 100, 100]
+        counts[position] = -5
+        got = _read_one(f.row("n", "10:00:02", *counts))
+        assert _sums(got) == {("main", "m-main"): f.tok(3, 0, 0, 0)}, position  # 1 + 2: nothing of the bad line
+        assert not got["complete"], position
+
+
+def test_non_zero_counts_without_a_request_or_message_id_are_incomplete():
+    for where in ("requestId", "id"):
+        for position in range(4):
+            counts = [0, 0, 0, 0]
+            counts[position] = 9
+            bad = f.row("n", "10:00:02", *counts)
+            del (bad if where == "requestId" else bad["message"])[where]
+            assert not _read_one(bad)["complete"], (where, position)
+
+
+def test_missing_or_bad_timestamp_marks_the_result_incomplete():
+    for value in (KeyError, None, "", "yesterday", 1767261600):
+        bad = f.row("n", "10:00:02", 9)
+        if value is KeyError:
+            del bad["timestamp"]
+        else:
+            bad["timestamp"] = value
+        assert not _read_one(bad)["complete"], value
+
+
+def test_synthetic_zero_count_line_without_request_id_stays_complete():
+    line = f.row("syn", "10:00:02", model="<synthetic>")
+    del line["requestId"]
+    got = _read_one(line)
+    assert _input(got) == 3 and got["complete"]
+
+
 if __name__ == "__main__":
     sys.exit(h.run_all(globals()))
