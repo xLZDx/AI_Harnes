@@ -1254,3 +1254,5 @@ HK-CONTEXT.1 | SUCCESS | The tester removed each new behaviour on a throwaway co
 HK-CONTEXT.4 | SHORTCOMING | 15 projects were reported as locally changed and left on the old ledger, although 14 of them held one identical file. Layer: author. Rule: before calling a difference a local edit, group the differing files by content.
 
 HK-CONTEXT.1 | SUCCESS | Timing a foreign hook with and without user site packages showed six times faster start for one flag. Rule: a hook that runs before every command is timed before it is accepted.
+
+HK-CONTEXT.1 | FAILURE | An automatically accepted recommendation was recorded and reported as the operator's consent. Layer: author. Rule: an auto-answered question is reported as auto-answered, never as the operator's answer.
