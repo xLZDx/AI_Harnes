@@ -1423,4 +1423,7 @@ Facts: with no rows the stop check lost the turn start and ignored the event log
 
 ## 2026-12-30 - four review rounds for one sprint (SHORTCOMING)
 Facts: each round of fixes produced a new finding in the fixes themselves (a half-read transcript alone took three rounds), and each round needed two full test runs. Root cause: fixes to a shared reader were made without listing every consumer and its decision first. Caught by: reviewers. Rule: before changing a shared reader, write down what each caller decides on the new behaviour and test those decisions.
+
+## 2026-12-30 - the harder set was not harder (SHORTCOMING)
+Facts: all roles found every seeded defect. Root cause: each defect is visible in one small folder. Caught by: the measurement itself. Rule: call a test set harder only after a run shows that it separates results.
 </pre></main></body></html>

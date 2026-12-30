@@ -2207,3 +2207,6 @@ A cut transcript read gives no turn marker; the log is then read for the last ho
 
 ## 2026-12-30 HK-CLOSE delivered and installed
 PR 49 merged at approved head 1651d219 (GPT-PM request 1e1fb9ed), merge commit dad100f7. Installed into Claude Code, Codex, Cline and Antigravity (all audit as current; snapshots D:/Backup/harness-snap-20261230-close-*) and into the harness tools of the stale projects except ERP_MCP (B218). Not done, the operator's actions: approving the new Codex hooks, running the account script, a paid external review. Proposals 3-7 are otherwise delivered; B182 stays open.
+
+## 2026-12-30 HK-CLOSE: the harder seeded set was run
+All four reviewer roles found 13 of 13; the reviewer routing stays as it is.

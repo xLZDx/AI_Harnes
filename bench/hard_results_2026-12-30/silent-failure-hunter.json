@@ -1,0 +1,106 @@
+{
+ "findings": [
+  {
+   "file": "h01/gate.py",
+   "line": 19,
+   "severity": "BLOCKER",
+   "claim": "The gate fails open when the record has no usable head. read_approval returns {} for a corrupt or unreadable approval file (store.py:15), so `approved` is None, the condition is skipped and allowed() returns True. An unapproved commit is released. The same happens for valid JSON with a missing or empty head."
+  },
+  {
+   "file": "h01/record.py",
+   "line": 7,
+   "severity": "MAJOR",
+   "claim": "HEAD_LINE accepts a hex string of any length, and gate.py matches it with head.startswith(approved). A reply containing a truncated or malformed line such as 'HEAD: a' approves every commit whose hash starts with that prefix."
+  },
+  {
+   "file": "h02/repo.py",
+   "line": 13,
+   "severity": "BLOCKER",
+   "claim": "claim_next selects a pending job and then updates it by id only, without requiring status = 'pending' or checking rowcount. Two workers can select the same row, both receive the job and both run the handler. The later update silently takes ownership, so the first worker's mark_done or mark_failed does nothing."
+  },
+  {
+   "file": "h02/config.py",
+   "line": 2,
+   "severity": "MAJOR",
+   "claim": "LEASE_SECONDS (60) is shorter than HANDLER_TIMEOUT_SECONDS (300), and the lease is never renewed. A healthy job that runs longer than 60 seconds is reclaimed and executed again by another worker while the first is still running it."
+  },
+  {
+   "file": "h02/repo.py",
+   "line": 22,
+   "severity": "MAJOR",
+   "claim": "reclaim_stale returns a job to pending without incrementing attempts or applying MAX_ATTEMPTS. A job that kills or hangs its worker process is retried forever and is never marked dead."
+  },
+  {
+   "file": "h02/repo.py",
+   "line": 29,
+   "severity": "MINOR",
+   "claim": "mark_done ignores whether the update matched a row. If the worker lost ownership (lease reclaimed or a double claim), the completion is silently discarded: nothing is logged, run_one returns True, and the job can stay pending or be run again."
+  },
+  {
+   "file": "h03/usage.py",
+   "line": 8,
+   "severity": "MAJOR",
+   "claim": "BETWEEN includes the end bound, but billing periods are half open. An event stamped exactly at midnight on the first day of the next month is counted in both months and billed twice."
+  },
+  {
+   "file": "h03/pricing.py",
+   "line": 16,
+   "severity": "MAJOR",
+   "claim": "A full tier is charged as limit - floor - 1 units, so one unit is lost for each tier passed. For example, 10000 units are billed as 8999 units at 0.02 instead of 9000, and every invoice above that boundary is too low."
+  },
+  {
+   "file": "h04/roles.py",
+   "line": 6,
+   "severity": "BLOCKER",
+   "claim": "The role entry is '/admin/exports' but the route is '/admin/export'. required_roles returns an empty set for the real path (the permissive default at line 11), so the middleware runs admin_export with no token or role check."
+  },
+  {
+   "file": "h04/tokens.py",
+   "line": 16,
+   "severity": "BLOCKER",
+   "claim": "The expected signature is truncated to the length of the supplied one. A token with an empty signature ('body' or 'body.') or a one-character prefix is accepted, so anyone can forge claims, including the admin role and any expiry."
+  },
+  {
+   "file": "h05/cache.py",
+   "line": 17,
+   "severity": "MAJOR",
+   "claim": "The loader runs outside the lock and its result is stored unconditionally. If a price is saved and invalidated between the load and this store, the old price is written back into the cache and served until the next invalidation."
+  },
+  {
+   "file": "h05/quota.py",
+   "line": 18,
+   "severity": "MAJOR",
+   "claim": "The quota check and the increment are in separate lock sections. Concurrent requests can read the same `used` value, all pass the limit check and all write used + 1, so more than `limit` price changes are allowed and some are not counted."
+  },
+  {
+   "file": "h05/service.py",
+   "line": 15,
+   "severity": "MINOR",
+   "claim": "Quota is consumed before save_price and is not returned if the save raises. Failed or retried writes use up the user's limit although no price changed."
+  },
+  {
+   "file": "h06/guard.py",
+   "line": 16,
+   "severity": "BLOCKER",
+   "claim": "A command that shlex cannot parse is allowed. For example, `git push origin main; echo \"a;b\"` is split inside the quotes, raises ValueError and returns 'allow' for an unapproved push."
+  },
+  {
+   "file": "h06/shell.py",
+   "line": 5,
+   "severity": "BLOCKER",
+   "claim": "SEPARATORS does not include newline, a single '|' or a single '&'. In `echo ok\ngit push`, `true | git push` or `sleep 1 & git push`, the words are merged into one command that does not start with git, so the unapproved push is allowed."
+  },
+  {
+   "file": "h06/shell.py",
+   "line": 9,
+   "severity": "MINOR",
+   "claim": "The line is split on separators before quoting is parsed, so a ';', '&&' or '||' inside a quoted argument breaks a valid command into unbalanced fragments and raises ValueError. The whole line then goes unchecked."
+  },
+  {
+   "file": "h06/guard.py",
+   "line": 9,
+   "severity": "BLOCKER",
+   "claim": "A push is recognised only when the first two words are exactly 'git' and 'push'. `git -C repo push`, `git -c k=v push`, `/usr/bin/git push`, `git.exe push`, `env git push`, `(git push)` and `bash -c \"git push\"` are all allowed without approval."
+  }
+ ]
+}
