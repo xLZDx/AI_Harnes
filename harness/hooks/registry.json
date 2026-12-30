@@ -324,6 +324,14 @@
    "codex": "Bash"
   },
   {
+   "event": "PostToolUse",
+   "script": "event_log.py",
+   "timeout": 30,
+   "status": "event log",
+   "claude": "Edit|Write|NotebookEdit|MultiEdit|Bash|PowerShell",
+   "codex": "Bash|apply_patch"
+  },
+  {
    "event": "PermissionRequest",
    "script": "question_policy.py",
    "timeout": 720,

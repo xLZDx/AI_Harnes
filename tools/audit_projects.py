@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Recovery plan R8: one table over every harness project and both clients (read-only).
 
-Rows: every top-level dir under --root with a .harness-tools folder or .harness/ledger.json (Virtual_marketing_company is
-skipped) plus 'claude-home' and 'codex-home'. Cells: OK / FAIL / n.a., reasons in a details list under the table.
+Rows: every top-level dir under --root with a .harness-tools folder or .harness/ledger.json, or one that lost both and
+still has .harness/profile.json or core.hooksPath into its own .harness-tools (Virtual_marketing_company is skipped), plus 'claude-home' and 'codex-home'. Cells: OK / FAIL / n.a., reasons in a details list under the table.
 Nothing is written to projects, ~/.claude, ~/.codex or GitHub; hooks run with a temp metrics and state dir under
-D:\\tmp\\harness_audit. Exit code 0 only when every cell is OK or n.a.
+D:\\tmp\\harness_audit. Exit code 0 only when every cell is OK or n.a.; 2 when a path could not be read (every mode), and
+for --clients/--drift when the build lacks something the sources put into it. --drift refuses --json and --project,
+--clients refuses --project.
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ import platform
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -79,6 +82,36 @@ def git(d: Path, *args, timeout=20):
     return run(["git", "-C", str(d), *args], timeout=timeout)
 
 
+READ_ERRORS: list[str] = []  # paths that are or may be there but could not be read: the audit then exits 2
+
+
+def _note_unreadable(error: OSError):
+    if not isinstance(error, FileNotFoundError):
+        READ_ERRORS.append(str(error))
+
+
+def _stat(path) -> os.stat_result | None:
+    """None only for a confirmed absence; a failed look (Path.is_file() would answer False) or a link to nothing is noted."""
+    try:
+        return os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        if os.path.lexists(path):
+            READ_ERRORS.append(f"{path}: a link to nothing")
+    except OSError as e:
+        READ_ERRORS.append(str(e))
+    return None
+
+
+def _is_file(path) -> bool:
+    st = _stat(path)
+    return st is not None and stat.S_ISREG(st.st_mode)
+
+
+def _is_dir(path) -> bool:
+    st = _stat(path)
+    return st is not None and stat.S_ISDIR(st.st_mode)
+
+
 def norm_path(p) -> str:
     return os.path.normcase(os.path.normpath(str(p))).replace("\\", "/")
 
@@ -106,11 +139,27 @@ def listed_hook_identity(hook: dict) -> tuple:
 def discover(root: Path) -> list[Path]:
     out = []
     for p in sorted(root.iterdir(), key=lambda x: x.name.lower()):
-        if not p.is_dir() or p.name.lower() in SKIP:
+        if p.name.lower() in SKIP or not _is_dir(p):
             continue
-        if (p / ".harness-tools").is_dir() or (p / ".harness" / "ledger.json").is_file():
+        if _is_dir(p / ".harness-tools") or _is_file(p / ".harness" / "ledger.json") or _lost_markers(p):
             out.append(p)
     return out
+
+
+def _lost_markers(d: Path) -> bool:
+    """A project with neither marker that still shows an installation: its profile, or core.hooksPath into its own
+    .harness-tools (a worktree points into its main checkout, which is a row of its own)."""
+    if _is_file(d / ".harness" / "profile.json"):
+        return True
+    if not _is_dir(d / ".git"):
+        return False
+    r = git(d, "config", "--get", "core.hooksPath")
+    # 1 means "not set" only when git says nothing: an unreadable config also returns 1, with a warning
+    if r is None or r.returncode not in (0, 1) or (r.returncode == 1 and (r.stderr or "").strip()):
+        READ_ERRORS.append(f"{d}: git cannot read core.hooksPath")
+        return False
+    val = r.stdout.strip()
+    return bool(val) and norm_path(d / val) == norm_path(d / ".harness-tools" / "githooks")
 
 
 # ---- per-project checks (each returns (status, reason)) ------------------------------------------------------------------
@@ -143,7 +192,7 @@ def chk_tools_current(d: Path):
     installed += [(f"githooks/{n}", installer.ROOT / "tools" / "githooks" / n) for n in installer.HOOKS]
     for n, src in installed:
         f = t / n
-        if not f.is_file():
+        if not _is_file(f):
             missing.append(n)
         elif f.read_bytes() != src.read_bytes():
             stale.append(n)
@@ -968,14 +1017,6 @@ CLIENT_HEADER = ("Installed clients vs build: sha256 of file bytes; skills are c
                  "extra = installed but not in the build (never a failure).")
 
 
-READ_ERRORS: list[str] = []  # installed files or folders that exist but could not be read (--drift exits 2)
-
-
-def _note_unreadable(error: OSError):
-    if not isinstance(error, FileNotFoundError):
-        READ_ERRORS.append(str(error))
-
-
 def _raise_listing(error: OSError):
     raise error
 
@@ -983,12 +1024,12 @@ def _raise_listing(error: OSError):
 def _files(root: Path, pattern: str = "**/*", strict: bool = False) -> dict[str, Path]:
     """Files under root ("*": the top level only). strict (the build side): a folder that cannot be listed raises, so
     the source set is never silently smaller."""
-    if not root.is_dir():
+    if not _is_dir(root):
         return {}
     found: dict[str, Path] = {}
     for folder, dirs, names in os.walk(root, onerror=_raise_listing if strict else _note_unreadable):
         for p in (Path(folder) / n for n in names):
-            if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc":
+            if _is_file(p) and "__pycache__" not in p.parts and p.suffix != ".pyc":
                 found[p.relative_to(root).as_posix()] = p
         if pattern == "*":
             break
@@ -1013,7 +1054,7 @@ def _group(source: dict[str, bytes], installed: dict[str, Path], extra: dict[str
                  "extra": sorted(set(installed if extra is None else extra) - set(source))}
     for name, data in sorted(source.items()):
         path = installed.get(name)
-        if path is None or not path.is_file():
+        if path is None or not _is_file(path):
             out["missing"].append(name)
             continue
         have = _read(path)  # an unreadable file is not proven current: it counts as differs
@@ -1027,7 +1068,7 @@ def _tree(src: Path, dst: Path, pattern: str = "**/*") -> dict:
 
 
 def _rules(data: bytes, dst: Path) -> dict:
-    return _group({dst.name: data}, {dst.name: dst} if dst.is_file() else {}, {})
+    return _group({dst.name: data}, {dst.name: dst} if _is_file(dst) else {}, {})
 
 
 def _copy_state(path: Path, accepted: tuple[bytes, ...]) -> dict:
@@ -1055,10 +1096,10 @@ def _antigravity(build: Path, config: Path) -> dict:
         groups["rules" + tag] = _group({"CORE.md": core}, {"CORE.md": top["CORE.md"]} if "CORE.md" in top else {}, {})
     copies = []
     legacy = config / "harness-v2-antigravity" / "CORE.md"
-    if legacy.is_file() and "harness-v2-antigravity" not in found:
+    if _is_file(legacy) and "harness-v2-antigravity" not in found:
         copies.append(_copy_state(legacy, (core,)))
     plugin = config / "plugins" / "harness-v2" / "rules" / "AGENTS.md"
-    if plugin.is_file():
+    if _is_file(plugin):
         copies.append(_copy_state(plugin, (framed, core)))
     return {"groups": groups, "rules_copies": copies, "skills_config": _antigravity_skills(config, found),
             "active": [str(config / r) for r in found] or ["none named by hooks.json"]}
@@ -1077,10 +1118,11 @@ def _antigravity_skills(config: Path, active: list[str]) -> str | None:
     except FileNotFoundError:
         return f"{path} is missing: the skills of the active version are not registered"
     entries = data.get("entries") if isinstance(data, dict) else None
-    have = {norm(e["path"]) for e in entries if isinstance(e, dict) and isinstance(e.get("path"), str)
-            and "harness-v2-antigravity" in e["path"]} if isinstance(entries, list) else set()
+    listed = [norm(e["path"]) for e in entries if isinstance(e, dict) and isinstance(e.get("path"), str)
+              and "harness-v2-antigravity" in e["path"]] if isinstance(entries, list) else []
+    have = set(listed)
     if have == want:
-        return None
+        return None if len(listed) == len(have) else f"{path} registers a harness skills folder more than once"
     return f"{path} registers {', '.join(sorted(have)) or 'no harness skills'}, hooks.json runs {', '.join(sorted(want))}"
 
 
@@ -1150,13 +1192,51 @@ def _registrations(cfg: object, client: str) -> Counter:
     return found
 
 
+def _repeated_keys(path: Path) -> list[str]:
+    """Names written twice in one JSON object: json keeps the last one only, so a second registration would be unseen."""
+    found: list[str] = []
+
+    def pairs(items):
+        found.extend(k for k, n in Counter(k for k, _ in items).items() if n > 1)
+        return dict(items)
+    json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=pairs)
+    return found
+
+
+def _other_antigravity(source: Counter, have: Counter, config: Path) -> list[str]:
+    """Adapter registrations beyond the built ones, in hooks.json and in the plugins' own hooks.json files."""
+    def adapters(entries: Counter) -> Counter:
+        out = Counter()
+        for entry, n in entries.items():
+            if "antigravity_adapter.py" in entry[2]:
+                out[entry[:2]] += n
+        return out
+    allowed = adapters(source)
+    allowed[("SessionStart", "")] |= 1  # the installer adds it; the project-local build has none
+    out = [f"{event} [{matcher}] antigravity_adapter.py is registered more often than built"
+           for event, matcher in sorted(adapters(have) - allowed)]
+    plugins = config / "plugins"
+    if _is_dir(plugins):
+        try:
+            folders = sorted(plugins.iterdir())
+        except OSError as e:
+            _note_unreadable(e)
+            folders = []
+        for f in (d / "hooks.json" for d in folders):
+            if _is_file(f) and b"antigravity_adapter.py" in (_read(f) or b""):
+                out.append(f"{f} registers antigravity_adapter.py a second time")
+    return out
+
+
 def _registration(client: str, built: Path, installed: Path) -> dict:
     """Every built hook entry must be in the installed file; the operator's own extra entries are fine."""
     source = _registrations(json.loads(built.read_text(encoding="utf-8-sig")), client)
     if not source:
         raise ValueError(f"build output incomplete (run tools/build.py): no hook entries in {built}")
-    error = None
+    error, twice = None, []
     try:
+        if client == "antigravity" and _is_file(installed):
+            twice = [f"{installed} names {k!r} twice" for k in _repeated_keys(installed)]
         cfg = json.loads(installed.read_text(encoding="utf-8-sig"))
         have = _registrations(cfg, client)
         if isinstance(cfg, dict) and cfg.get("disableAllHooks") is True:
@@ -1174,9 +1254,15 @@ def _registration(client: str, built: Path, installed: Path) -> dict:
         for entry, n in entries.items():
             out[entry[:3]] += n
         return out
+    repeated = ["{} [{}] {}".format(*c) for c in sorted(calls(source)) if calls(have)[c] > calls(source)[c]]
+    if client == "antigravity":
+        # one extra registration is named once, by its full entry when there is one
+        named = tuple(r.split("] ", 1)[0] + "] antigravity_adapter.py is registered"
+                      for r in repeated if "antigravity_adapter.py" in r)
+        extra = _other_antigravity(source, have, installed.parent)
+        repeated += twice + [r for r in extra if not r.startswith(named)]
     return {"source": sum(source.values()), "same": sum((source & have).values()), "error": error,
-            "missing": [text(e) for e in sorted((source - have).elements())],
-            "repeated": ["{} [{}] {}".format(*c) for c in sorted(calls(source)) if calls(have)[c] > calls(source)[c]]}
+            "missing": [text(e) for e in sorted((source - have).elements())], "repeated": repeated}
 
 
 def _still_installed(client: str, dst: Path, src: Path) -> list[str]:
@@ -1186,7 +1272,51 @@ def _still_installed(client: str, dst: Path, src: Path) -> list[str]:
     ext = ".md" if client == "claude" else ".toml"
     items = [f"agents/{n}{ext}" for n in manifest.get("dropped_agents", [])]
     items += [f"skills/{n}" for n in manifest.get("dropped_skills", [])]
-    return [i for i in items if os.path.lexists(dst / i) and not (src / i).exists()]
+    def there(path: Path) -> bool:  # lstat: a link counts as installed, whatever it points to
+        try:
+            os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError as e:
+            _note_unreadable(e)
+            return False
+        return True
+    return [i for i in items if there(dst / i) and not (src / i).exists()]
+
+
+def _build_gaps(build: Path) -> list[str]:
+    """What the sources of this checkout put into a build and `build` lacks: file names and hook entries, not contents."""
+    def names(folder: Path, pattern: str = "**/*") -> set[str]:
+        return set(_files(folder, pattern, strict=True))
+    src = installer.SRC
+    skills, commands = names(src / "skills"), names(src / "commands", "*")
+    hooks = {n for n in names(src / "hooks", "*") if n.endswith(".py")} - {"antigravity_adapter.py"}
+    hooks |= {"model_tiers.json", "evidence_skip.json"}
+    manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8-sig"))
+    ag = "antigravity/.agents/"
+    expected = {
+        "claude/hooks": hooks, "claude/agents": names(src / "agents", "*"), "claude/commands": commands,
+        "claude/skills": skills, "codex/hooks": hooks - {"run_hook_group.py"},
+        "codex/agents": {f"{a['name']}.toml" for a in manifest["agents"]}, "codex/prompts": commands,
+        "codex/skills": skills, "cline/skills": skills, ag + "skills": skills,
+        ag + "harness-hooks": set(installer.ANTIGRAVITY_MODULES),
+    }
+    gaps = [f"{folder}/{n}" for folder, want in expected.items() for n in sorted(want - names(build / folder))]
+
+    def entries(cfg: object, client: str) -> Counter:  # (event, matcher, scripts): paths and interpreter left out
+        return Counter((e[0], e[1], tuple(re.findall(r"[\w-]+\.py", e[2])))
+                       for e in _registrations(cfg, client).elements())
+    where = Path("h")
+    wanted = {
+        "claude/settings.hooks.json": ("claude", {"hooks": installer.hook_config("claude", where, sys.executable)}),
+        "codex/hooks.json": ("codex", {"hooks": installer.hook_config("codex", where, sys.executable)}),
+        ag + "hooks.json": ("antigravity", {"harness-v2": installer.antigravity_hook_group(where, sys.executable)}),
+    }
+    for rel, (client, cfg) in wanted.items():
+        built = json.loads((build / rel).read_text(encoding="utf-8-sig"))
+        gaps += [f"{rel}: {e[0]} [{e[1]}] {' '.join(e[2])}"
+                 for e in sorted((entries(cfg, client) - entries(built, client)).elements())]
+    return gaps
 
 
 def audit_installed(build: Path, home: Path) -> dict:
@@ -1198,15 +1328,18 @@ def audit_installed(build: Path, home: Path) -> dict:
     paths = [build / c / n for c, names in required.items() for n in names]
     paths += [ag / "harness-hooks", ag / "skills", ag / "rules" / "harness.md"]
     paths += [build / "claude" / "settings.hooks.json", build / "codex" / "hooks.json", ag / "hooks.json"]
-    bad = [str(p) for p in paths if not (p.is_file() if p.suffix in (".md", ".json") else bool(_files(p, strict=True)))]
-    if bad:  # an empty source group would compare as clean
+    bad = [str(p) for p in paths if not (_is_file(p) if p.suffix in (".md", ".json") else bool(_files(p, strict=True)))]
+    bad = bad or _build_gaps(build)
+    if bad:  # an empty or short source group would compare as clean
         raise ValueError("build output incomplete (run tools/build.py): " + ", ".join(bad))
     out: dict[str, dict] = {}
     layouts = {"claude": (home / ".claude", ("agents", "commands"), "CLAUDE.md"),
                "codex": (home / ".codex", ("agents", "prompts"), "AGENTS.md"),
                "cline": (home / ".cline", (), "rules/harness-v2.md")}
     for client, (dst, flat, rules) in layouts.items():
-        if not dst.is_dir():
+        if not _is_dir(dst):
+            if _stat(dst) is not None:
+                READ_ERRORS.append(f"{dst} is not a folder")
             out[client] = {"status": "absent"}
             continue
         src = build / client
@@ -1222,7 +1355,7 @@ def audit_installed(build: Path, home: Path) -> dict:
         if client != "cline":
             out[client]["dropped"] = _still_installed(client, dst, src)
     config = home / ".gemini" / "config"
-    out["antigravity"] = _antigravity(build, config) if config.is_dir() else {"status": "absent"}
+    out["antigravity"] = _antigravity(build, config) if _is_dir(config) else {"status": "absent"}
     if "status" not in out["antigravity"]:
         out["antigravity"]["registration"] = _registration("antigravity", ag / "hooks.json", config / "hooks.json")
     for r in out.values():
@@ -1260,10 +1393,15 @@ def render_installed(result: dict) -> str:
     return "\n".join(lines)
 
 
+def _cannot_read() -> bool:
+    if READ_ERRORS:
+        print("audit_projects: cannot read: " + "; ".join(dict.fromkeys(READ_ERRORS)), file=sys.stderr)
+    return bool(READ_ERRORS)
+
+
 def drift(root: Path, build: Path, home: Path) -> int:
     """Print only what differs: project tools against the sources, installed clients against the build."""
     lines = []
-    READ_ERRORS.clear()
     try:
         for d in discover(root):
             status, why = chk_tools_current(d)
@@ -1283,8 +1421,7 @@ def drift(root: Path, build: Path, home: Path) -> int:
     except (ValueError, OSError) as e:
         print(f"audit_projects: {e}", file=sys.stderr)
         return 2
-    if READ_ERRORS:
-        print("audit_projects: cannot read: " + "; ".join(READ_ERRORS), file=sys.stderr)
+    if _cannot_read():
         return 2
     if lines:
         print("\n".join(lines))
@@ -1302,6 +1439,13 @@ def main(argv=None) -> int:
     ap.add_argument("--build", type=Path, default=HARNESS / "out", help="with --clients/--drift: tools/build.py output")
     ap.add_argument("--home", type=Path, default=HOME, help="with --clients/--drift: user home holding the installs")
     a = ap.parse_args(argv)
+    refused = [o for o, given in (("--json", a.drift and a.json),
+                                  ("--project", (a.drift or a.clients) and a.project is not None)) if given]
+    if refused:
+        print(f"audit_projects: {' and '.join(refused)} cannot be used with {'--drift' if a.drift else '--clients'}",
+              file=sys.stderr)
+        return 2
+    READ_ERRORS.clear()
     if a.clients or a.drift:
         if not a.home.is_dir():
             print(f"audit_projects: --home {a.home} does not exist or is not a folder", file=sys.stderr)
@@ -1313,11 +1457,17 @@ def main(argv=None) -> int:
         except (ValueError, OSError) as e:
             print(f"audit_projects: {e}", file=sys.stderr)
             return 2
+        if _cannot_read():
+            return 2
         print(json.dumps(result, indent=2) if a.json else render_installed(result))
         return 1 if any(r["status"] == "stale" for r in result.values()) else 0
     names = {a.project.lower()} if a.project else None
     rows = []
-    projects = [d for d in discover(Path(a.root)) if names is None or d.name.lower() in names]
+    try:
+        projects = [d for d in discover(Path(a.root)) if names is None or d.name.lower() in names]
+    except OSError as e:
+        print(f"audit_projects: {e}", file=sys.stderr)
+        return 2
     codex_cwds = [d for d in projects]
     if names is None or "codex-home" in names:
         codex_cwds.append(HARNESS)
@@ -1342,6 +1492,8 @@ def main(argv=None) -> int:
                           for r in rows], indent=2))
     else:
         print(render(rows))
+    if _cannot_read():
+        return 2
     return 0 if all(s in (OK, NA) for r in rows for s, _ in r["cells"].values()) else 1
 
 

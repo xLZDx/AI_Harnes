@@ -283,7 +283,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _agentio as agentio  # noqa: E402
-from _report_common import _non_human_origin, _operator_text, _tail_rows, pm_mode_active  # noqa: E402
+from _report_common import TranscriptCut, _non_human_origin, _operator_text, _tail_rows, pm_mode_active  # noqa: E402
 from _rosetta_common import (  # noqa: E402
     active_plan,
     classify_call,
@@ -1922,6 +1922,12 @@ def main():
             # heavy tool output pushing the last real message past the tail window); fall back to
             # a full scan rather than silently treat "not found in the tail" as "never said".
             last_text = latest_genuine_operator_text(transcript_path, full=True)
+    except TranscriptCut as exc:
+        if agentio.client(data) == "codex":
+            context_unavailable(data, f"transcript could not be read: {type(exc).__name__}")
+            return
+        # a half-read log grants nothing, but must not switch the gate off: the receipt and plan checks still run
+        last_text = ""
     except Exception as exc:
         context_unavailable(data, f"transcript could not be read: {type(exc).__name__}")
         return

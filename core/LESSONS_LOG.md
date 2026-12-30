@@ -1373,3 +1373,48 @@ Facts: the log said the question was answered; the answer was automatic. This al
 
 ## 2026-12-30 HK-EVENTS: FAILURE a wrapped shell command was not seen as a change
 Facts: a Codex command in bash -lc form passed the plan gate's stop check. Root cause: the argv was joined with its wrapper before a pattern match. Layer: tester. Rule: unwrap a shell wrapper before judging what a command does.
+
+## 2026-12-30 HK-EVENTS: SUCCESS the new drift command found what the old check missed
+Facts: after the client install it reported a stale shared module in 23 projects; the previous four-file check would have called them current. Why it worked: it takes the file list from the installer. Layer: tool. Rule: run audit_projects.py --drift after every install.
+
+## 2026-12-30 - runner failure after a pass did not revoke it (SHORTCOMING)
+Facts: GPT-PM review of HK-RUNNER found it (B203). Root cause: the pass check and the failure-clearing check were written separately. Caught by: external review. Rule: evidence that sets a state and evidence that clears it go through one shared check.
+
+## 2026-12-30 - a published figure had no stored inputs (SHORTCOMING)
+Facts: the 133-of-160 figure has no per-verdict labels. Root cause: classification was done inline and not saved. Caught by: external review. Rule: a figure in a report is produced by a script from stored rows.
+
+## 2026-12-30 - a bad tiers file silently lowered a raised floor (SHORTCOMING)
+Facts: B208. Root cause: fallback to built-in defaults without a report. Caught by: external review. Rule: a policy file that fails to load is reported and never weakens the last valid policy.
+
+## 2026-12-30 - a check reported success when it could not read (SHORTCOMING)
+Facts: B205. Root cause: every read error was treated as absence. Caught by: external review. Rule: only a confirmed absence is absence; any other read error fails the check.
+
+## 2026-12-30 - independent tests found four defects in four tasks (SUCCESS)
+Facts: written from the acceptance criteria, not the diff. Why it worked: each criterion was tried with a real shell form, a real old model id and a real locked file.
+
+## 2026-12-30 - an undo path was written without partial failure in mind (SHORTCOMING)
+Facts: one failed icacls restore stopped the whole undo and a rerun failed at the same place. Root cause: apply and undo shared a helper that throws. Caught by: reliability reviewer. Rule: a restore step continues past failures, reports them and keeps only the failed entries for a retry.
+
+## 2026-12-30 - a deadline checked only in the body loop (SHORTCOMING)
+Facts: slow headers held the call 14.7 s with a 2 s limit. Root cause: the deadline was added where data is read, not around the exchange. Caught by: independent test. Rule: a time limit wraps the whole operation, tested with a server slow at each phase.
+
+## 2026-12-30 - a review fix opened a fail-open in the GO gate (FAILURE)
+Facts: raising on a half-read transcript reached go_gate's catch-all, which allows for Claude. Root cause: the callers' exception handling was checked only for 'does it catch', not for what the catch decides. Caught by: silent-failure reviewer. Rule: a new exception is traced to the decision every caller takes on it.
+
+## 2026-12-30 - older red tests in the go gate and git load files (SHORTCOMING)
+Facts: 3 cases of test_hk_git_load and 10 cases in go gate files fail at base too. Root cause: not investigated. Caught by: test run. Rule: record them in the backlog, never read them as caused or cleared by this change.
+
+## 2026-12-30 - lesson headers were not machine readable (FAILURE)
+Facts: every commit reported unparsed entries and no new lesson reached the global store. Root cause: headers written as "DATE KIND: title" by a helper script; the warning was ignored for several sprints. Caught by: author, late. Rule: read a repeated hook warning at its first appearance; write lesson headers as "## DATE - title (KIND)".
+
+## 2026-12-30 - an earlier partial fix was counted as closed (SHORTCOMING)
+Facts: the alias floor from B208 still passed an unpinned alias. Root cause: only the pinned case was handled and tested. Caught by: external review. Rule: a fix for a bypass is tested with the input that has no information at all.
+
+## 2026-12-30 - a safety check that failed open on a listing error (SHORTCOMING)
+Facts: SilentlyContinue made a failed group listing mean 'not an administrator'. Root cause: error suppressed for convenience. Caught by: test author reading the code. Rule: a check whose answer cannot be read gives the strict answer.
+
+## 2026-12-30 - keeping partial data for one reader opened another (FAILURE)
+Facts: rows kept for the plan gate also reached the secret guard, which reads them as the current turn. Root cause: the reader has several consumers and only one was considered. Caught by: Python and reliability reviewers. Rule: partial data from a failed read is not passed on unmarked to any consumer that grants something.
+
+## 2026-12-30 - a strict reader silently removed a second safeguard's input (SHORTCOMING)
+Facts: with no rows the stop check lost the turn start and ignored the event log. Root cause: the log reader depended on transcript data. Caught by: independent test. Rule: a fallback source must not need the input whose loss it covers.

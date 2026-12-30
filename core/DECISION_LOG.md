@@ -2158,3 +2158,49 @@ Decision: the implementation of stages 1 to 3 is committed: one tail reader and 
 ## 2026-12-30 HK-EVENTS: review and test findings fixed, tests added
 
 Decision: one validation of model_tiers.json for the build and the gate (effort must stay medium); a Codex local_shell_call wrapped in bash, powershell or cmd is read as its script. New tests tests/test_hk_events.py. 17 older cases fail the same way on e47f806.
+
+## 2026-12-30 HK-EVENTS delivered and installed
+
+PR 48 merged at 998ba6d, approved head b4248bd (GPT-PM request 0948fafa; findings non-blocking, B208 and B209). Snapshots D:/Backup/harness-snap-20261230-events-{claude,codex,cline,antigravity} and -project-tools; the drift command showed a stale _agentio.py in every project before the project install, and afterwards only ERP_MCP (B186). The scope (stages 1 to 3) was accepted automatically while the operator was silent.
+
+## 2026-12-30 HK-CLOSE-1: stricter runner evidence, guard limits, account script
+The operator asked to finish all of proposals 3-7. Scan limits of the evidence guard are documented and logged, not closed (refusing every large folder removal would block clean-up). A failing runner record after a verify pass revokes it. The separate-account script is dry-run by default, is run only by the operator, and is not a boundary: no ledger service exists.
+
+## 2026-12-30 HK-CLOSE-2: measurement records, harder seeded set, external reviewer client
+160 negative verdicts reproduce; the old '133 about code' cannot be reproduced (labels and prompt were never stored), a new rule gives 126 by a different method. The external client sends nothing without --send and was never pointed at a real provider.
+
+## 2026-12-30 HK-CLOSE-3: transcript and tier defects, event log
+Stage 4 is done in a strictness-only form: the log is read only when the transcript shows no change, so a missing or forged log cannot turn a refusal into a pass. Rejected: replacing transcript reading with the log.
+
+## 2026-12-30 HK-CLOSE-4: the drift command says 'cannot tell' instead of 'intact'
+Unreadable paths, an incomplete build and duplicate registrations give exit 2 or a difference. --drift with --json or --project is refused rather than implemented.
+
+## 2026-12-30 HK-CLOSE: tests and the four defects they found
+Fixed: a patch through local_shell_call passed the plan gate (apply_patch added to the mutating list); a Claude 3 Sonnet pin passed the floor; an infinite timeout exited as CHANGES_REQUESTED; an unreadable .git/config made --drift report intact. Changed existing test test_s54_hook_group.py: allow the intended event_log.py PostToolUse registration and pin the event and tools of both post-base hooks. The evidence guard refused a sed script that only edited tools/audit_projects.py (false positive, to backlog).
+
+## 2026-12-30 HK-CLOSE: review findings fixed
+Four reviewers (code, silent-failure, Python, reliability): no blocker, one major (the account script's undo stopped at the first failure), minors fixed in one batch. Decision: a failing run of a task's own tests revokes its pass on any head that contains the task commit, recorded or not; a head without the code does not.
+
+## 2026-12-30 HK-CLOSE: bound the whole external call; regression tests for the review fixes
+The external client's deadline now covers response headers (found by a test against a trickling server). Changed existing test test_account_script_undo_without_apply_changes_nothing: for a saved account that does not exist the script now says there is nothing to disable instead of 'would disable'; the unchanged-files-and-rights checks stay.
+
+## 2026-12-30 HK-CLOSE: delta review and regression fixes
+go_gate treats a transcript cut part way as 'no GO' for Claude and runs the other checks (Codex still denies). The drift command names one extra Antigravity registration once. The account script refuses a disabled writer account. Kept on purpose: a failing run on a head that does not contain the recorded commit (rebase) does not revoke the old pass, because delivery refuses the unrecorded commit.
+
+## 2026-12-30 HK-CLOSE: tests for the delta fixes
+Added a go gate test for a half-read transcript (fails on the old code). Changed existing test test_hk_git_load.py: both() also strips verify.recorded, a timestamp added in this sprint. Failures that also occur at base 998ba6d were left unchanged and go to the backlog.
+
+## 2026-12-30 HK-CLOSE: backlog updated, lesson headers reformatted
+The harness review items B200 and B203-B209 are marked closed; B211-B214 record what stays open. This sprint session wrote lesson headers in a form the global store cannot read; they are rewritten as "title (KIND)".
+
+## 2026-12-30 HK-CLOSE: four majors from the sprint review
+GPT-PM approved bc53748 with four majors and called them non-blocking; they are fixed before merge anyway. An unjudged Sonnet alias passes only at the built-in floor; a transcript shorter than its own size is an error (the plan gate keeps the rows already read); the account script refuses an administrator agent account without -AllowAdminAgent and its document says it does not close B182.
+
+## 2026-12-30 HK-CLOSE: unknown administrator state counts as administrator
+If the Administrators group cannot be listed, the account script treats the agent as an administrator.
+
+## 2026-12-30 HK-CLOSE: the plan and secret gates use no rows of a half-read transcript
+The third review round found that keeping the older rows could let secret_guard accept an earlier operator message. The reader is all or nothing again, as before the sprint; the event log still records edits for the stop check. The raised-floor denial names the pin that fixes it; the account document states the direct-membership limit.
+
+## 2026-12-30 HK-CLOSE: the stop check uses the event log when the turn start is unknown
+A cut transcript read gives no turn marker; the log is then read for the last hour, which can only add one reminder. Changed existing tests of this sprint: two cases in test_hk_close_events.py that expected rows to survive a short read now expect none, because the secret guard must not take an older message for the current one.

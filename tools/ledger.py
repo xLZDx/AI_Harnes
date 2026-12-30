@@ -1319,6 +1319,37 @@ def _accepted_runs(entries: list, role: str, project: str):
         yield e
 
 
+def _bound_runs(entries: list, role: str, project: str, task_commit: str, cur: str, same_product: list[str],
+                since: int, min_start: float | None, sprint_commits: set[str] | None):
+    """The accepted runs of `role` whose snapshot binds them to the product code of `task_commit` (`cur`,
+    `same_product` and `since`, its commit time, come from _product_commit)."""
+    for e in _accepted_runs(entries, role, project):
+        try:
+            start = e["start"]
+            if min_start is not None and start <= min_start:
+                continue
+            head_at_stop = str(e.get("head_at_stop") or "")
+            prod_hash = str(e.get("product_diff_hash") or "")
+            if e.get("snapshot_ok") is not True or e.get("snapshot_version") != FINGERPRINT_VERSION or not head_at_stop or not prod_hash:
+                continue
+            if start >= since - 5:
+                # a run on a later docs-only or tests-only commit of the walk tested the product code of cur (B117)
+                if head_at_stop in same_product and prod_hash == _commit_product_diff_hash(cur, cur):
+                    yield e
+                    continue
+            if sprint_commits is not None and _saw_later_head(head_at_stop, prod_hash, start, task_commit, sprint_commits):
+                yield e
+                continue
+            # Pre-commit test run bound to the exact product-code diff committed in `cur`. An empty diff from an older
+            # commit binds nothing: any earlier clean run would match after a change and its revert (B114).
+            if is_ancestor(head_at_stop, cur):
+                expected = _commit_product_diff_hash(head_at_stop, cur)
+                if prod_hash == expected and (head_at_stop == cur or expected != _commit_product_diff_hash(cur, cur)):
+                    yield e
+        except (GitError, OverflowError, TypeError, ValueError):  # GitError: its head was pruned, it binds nothing
+            continue
+
+
 def require_agent_run(role: str, task_commit: str, what: str, min_start: float | None = None,
                       field: str = "start", sprint_commits: set[str] | None = None,
                       accepted: list | None = None) -> float:
@@ -1340,32 +1371,7 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
     except (OSError, ValueError) as exc:
         sys.exit(f"ledger: cannot read agent evidence: {exc}")
     _prefetch_run_diffs(cur, [role], agent_entries)
-    runs = []
-    for e in _accepted_runs(agent_entries, role, here):
-        try:
-            start = e["start"]
-            if min_start is not None and start <= min_start:
-                continue
-            head_at_stop = str(e.get("head_at_stop") or "")
-            prod_hash = str(e.get("product_diff_hash") or "")
-            if e.get("snapshot_ok") is not True or e.get("snapshot_version") != FINGERPRINT_VERSION or not head_at_stop or not prod_hash:
-                continue
-            if start >= since - 5:
-                # a run on a later docs-only or tests-only commit of the walk tested the product code of cur (B117)
-                if head_at_stop in same_product and prod_hash == _commit_product_diff_hash(cur, cur):
-                    runs.append(e)
-                    continue
-            if sprint_commits is not None and _saw_later_head(head_at_stop, prod_hash, start, task_commit, sprint_commits):
-                runs.append(e)
-                continue
-            # Pre-commit test run bound to the exact product-code diff committed in `cur`. An empty diff from an older
-            # commit binds nothing: any earlier clean run would match after a change and its revert (B114).
-            if is_ancestor(head_at_stop, cur):
-                expected = _commit_product_diff_hash(head_at_stop, cur)
-                if prod_hash == expected and (head_at_stop == cur or expected != _commit_product_diff_hash(cur, cur)):
-                    runs.append(e)
-        except (OverflowError, TypeError, ValueError):
-            continue
+    runs = list(_bound_runs(agent_entries, role, here, task_commit, cur, same_product, since, min_start, sprint_commits))
     if not runs:
         sys.exit(f"ledger: no confirmed finished {role} agent run bound to {task_commit[:12]} is recorded; {what} needs one "
                  + _unfinished_runs(agent_entries, role, here, since) +
@@ -1564,6 +1570,36 @@ def _is_test_file(rel: str) -> bool:
     return name.endswith(("_test.py", "_test.dart")) or (name.startswith("test_") and name.endswith(".py"))
 
 
+def _run_reaches(s: dict, t: dict, ran_at: str) -> bool:
+    """A runner record made on `ran_at` belongs to the product code of the task's verify. Git doubt counts as yes."""
+    try:
+        last = t["commits"][-1]
+        return ran_at in _product_commit(last)[1] or _covers(s, last, ran_at)
+    except GitError:
+        return True
+
+
+def _revoke_passes(d: dict, s: dict, record: dict) -> list[str]:
+    """A failing run turns the verify pass of every task of the sprint whose code it ran on (its own task included) into
+    a fail; the sprint regression and an approval based on it no longer count."""
+    revoked = []
+    for t in s["tasks"]:
+        v = t.get("verify") or {}
+        # the task's own tests failing on any head that contains its commit revoke it, recorded commits or not
+        own = any(r["id"] == record["id"] for r in t.get("test_runs") or [])
+        if v.get("result") == "pass" and t["commits"] and (
+                _run_reaches(s, t, record["head"]) or (own and is_ancestor(t["commits"][-1], record["head"]))):
+            t["verify"] = {**v, "result": "fail", "revoked_by": record["id"], "revoked_at": now()}
+            recompute(t)
+            revoked.append(t["id"])
+    if revoked:
+        s.pop("regression", None)
+        if (d.get("approval") or {}).get("sprint") == s["id"]:
+            d["approval"] = None
+        event(d, "verify-revoked", tasks=revoked, run=record["id"])
+    return revoked
+
+
 def c_run_tests(a, d):
     """Run each named test file once and record what happened. The files run without the ledger lock."""
     s = find_task(d, a.id)[0]
@@ -1604,13 +1640,18 @@ def c_run_tests(a, d):
     env = {k: v for k, v in os.environ.items()
            if not k.upper().startswith("PYTHON") and k.upper() not in ("HV2_CASE", "HV2_LIMIT", "HV2_CASE_LIMIT")}
     env["PYTHONDONTWRITEBYTECODE"] = "1"  # for the processes a test starts
-    started, rows = time.time(), []
-    record = {"id": os.urandom(8).hex(), "head": sha, "tree": tree, "role": role, "at": now(), "start": started,
-              "stop": started, "files": [{"path": rel, "command": argv, "ok": False, "why": "started, no result"}
-                                         for rel, argv in plan.items()]}
+    rows = []
+    record = {"id": os.urandom(8).hex(), "head": sha, "tree": tree, "role": role,
+              "files": [{"path": rel, "command": argv, "ok": False, "why": "started, no result"}
+                        for rel, argv in plan.items()]}
     with locked() as data:  # written first: an interrupted run stays on record as failed
         _under_lock()
-        find_task(data, a.id)[1].setdefault("test_runs", []).append(record)
+        sprint, task = find_task(data, a.id)
+        if sprint.get("state") == "closed":
+            sys.exit(f"ledger: {a.id} belongs to closed sprint {sprint['id']}; run-tests records only for an open sprint")
+        started = time.time()  # under the lock: a verify recorded while we waited for it is older than this run
+        record.update(at=now(), start=started, stop=started)
+        task.setdefault("test_runs", []).append(record)
     for rel, argv in plan.items():
         print(f"RUN {rel}", flush=True)
         begin = time.monotonic()
@@ -1632,20 +1673,27 @@ def c_run_tests(a, d):
     try:
         with locked(wait=600) as data:
             _under_lock()
-            runs = find_task(data, a.id)[1].setdefault("test_runs", [])
+            sprint, task = find_task(data, a.id)
+            runs = task.setdefault("test_runs", [])
             runs[:] = [r for r in runs if r.get("id") != record["id"]]
             runs.append({**record, "at": now(), "stop": stopped, "files": rows})
+            revoked = [] if ok else _revoke_passes(data, sprint, record)
             event(data, "run-tests", task=a.id, result="pass" if ok else "fail")
     except SystemExit as e:
         sys.exit(f"{e}; the results were NOT recorded (the run stays on record as started, which counts as failed); run again")
     for r in rows:
         print(f"{'PASS' if r['ok'] else 'FAIL'} {r['path']}" + (f": {r['why']}" if r["why"] else "")
               + (f" (expected: {', '.join(r['failed'])})" if r["ok"] and r["failed"] else ""))
+    if revoked:
+        print(f"verify pass revoked for {', '.join(revoked)}: fix, run the tests again and record verify again")
     return 0 if ok else 1
 
 
 def _command_allowed(row: dict) -> bool:
+    """The row names a test file and holds the built-in command for it: the rules run-tests itself applies."""
     path, cmd = row["path"], row["command"]
+    if not _is_test_file(path):
+        return False
     ext = Path(path).suffix.lower()
     if ext == ".py":
         return (cmd[1:] == [*PY_FLAGS, path]
@@ -1665,28 +1713,40 @@ def _runner_opted_in(s: dict, tip: str) -> bool:
     return True
 
 
+QUALIFYING_ROLES = ("functional-test-reviewer", "tdd-guide")  # whose runner record counts as evidence
+
+
+def _covers(s: dict, last: str, h: str) -> bool:
+    """`h` is `last` or a later head that only adds docs, tests or recorded commits of the sprint."""
+    if h == last:
+        return True
+    sprint_commits = {c for x in s["tasks"] for c in x.get("commits", [])}
+    return is_ancestor(last, h) and all(
+        c in sprint_commits or _docs_or_tests_only(c) for c in git("rev-list", f"{last}..{h}").splitlines())
+
+
 def _latest_results(s: dict, last: str, entries: list) -> tuple[dict, list]:
     """(path -> (passed, record head)) of the latest result of every file over all records for the product code of
     `last`, and the records made on `last` or on a later head that only adds docs, tests or recorded sprint commits.
-    A failure counts from any record; a pass clears it only from a record made inside an agent run."""
-    _, same_product = _product_commit(last)
+    A failure counts from any record. A pass clears it only from a record that could qualify as evidence: every file
+    passed with its built-in command and a test file name, by a qualifying role, inside an agent run that is bound to
+    this product code (the snapshot check of require_agent_run)."""
+    cur, same_product = _product_commit(last)
+    since = _commit_time(cur)
     sprint_commits = {c for x in s["tasks"] for c in x.get("commits", [])}
-
-    def covers(h: str) -> bool:
-        return h == last or (is_ancestor(last, h) and all(
-            c in sprint_commits or _docs_or_tests_only(c) for c in git("rev-list", f"{last}..{h}").splitlines()))
-
     latest, strict = {}, []
     here = os.path.normcase(str(main_root().resolve()))
+    bound = {role: list(_bound_runs(entries, role, here, last, cur, same_product, since, None, sprint_commits))
+             for role in QUALIFYING_ROLES}
     for r in sorted((r for x in s["tasks"] for r in x.get("test_runs") or []), key=lambda r: r["stop"]):
-        later = covers(r["head"])
+        later = _covers(s, last, r["head"])
         if not later and r["head"] not in same_product:
             continue
         _runner_config(_config_rev(s, r["head"]))  # a malformed or command-bearing file refuses verify too
-        inside = _in_a_run(r, _accepted_runs(entries, r["role"], here))
         results = {f["path"]: bool(f["ok"]) and _command_allowed(f) for f in r["files"]}
+        clears = all(results.values()) and _in_a_run(r, bound.get(r["role"], []))
         for path, ok in results.items():
-            if not ok or inside or path not in latest:
+            if not ok or clears or path not in latest:
                 latest[path] = (ok, r["head"])
         if later:
             strict.append((r, all(results.values())))
@@ -1718,7 +1778,7 @@ def require_test_run(s: dict, t: dict, roles: list[str], accepted: dict) -> None
         return
     entries = _agents_state()
     latest, strict = _latest_results(s, last, entries)
-    wanted = {r.lower() for r in roles} & {"functional-test-reviewer", "tdd-guide"}
+    wanted = {r.lower() for r in roles} & set(QUALIFYING_ROLES)
     own = t.get("test_runs") or []
     qualified = any(good and r in own and r["role"] in wanted and _in_a_run(r, accepted.get(r["role"], []))
                     for r, good in strict)
@@ -1761,7 +1821,7 @@ def c_verify(a, d):
     }
     t["verify"] = {"result": a.result, "evidence": a.evidence, "at": now(), "task_commit": t["commits"][-1],
                    "by": ", ".join(roles) if roles else None, "categories": categories,
-                   "run_start": max(run_starts) if run_starts else None,
+                   "recorded": time.time(), "run_start": max(run_starts) if run_starts else None,
                    "run_stop": max(run_stops) if run_stops else None}
     recompute(t)
     s.pop("regression", None)  # it was run before this verify, so it and an approval based on it no longer count
@@ -1790,7 +1850,7 @@ def c_sprint_regression(a, d):
     )
     not_verified = unverified_tasks(s)
     if not_verified:
-        sys.exit(f"ledger: sprint-regression requires all non-blocked tasks verified pass first (pending: {', '.join(not_verified)}){STALE_HINT}")
+        sys.exit(f"ledger: sprint-regression requires all non-blocked tasks verified pass first (pending: {', '.join(not_verified)}){STALE_HINT}{_unfinished_hint(s, not_verified)}")
     if last_task_run == math.inf:
         sys.exit("ledger: a task verify has no recorded end time (older record); record the verify again before the sprint regression")
     accepted = {r.lower(): [] for r in roles}
@@ -2188,13 +2248,47 @@ CLOSED_HINT = "outgoing code of closed sprint(s) was never delivered; run `ledge
 STALE_HINT = "; a pass recorded before the task's latest product code does not count, verify the task again"
 
 
+def _verified_at(v: dict) -> float | None:
+    """When the verify was recorded. Older records have no `recorded`: the test run's end, else the `at` text."""
+    for key in ("recorded", "run_stop"):
+        if v.get(key):
+            return float(v[key])
+    if not v.get("at"):
+        return None
+    try:
+        return dt.datetime.fromisoformat(v["at"]).timestamp()
+    except (TypeError, ValueError):
+        return 0.0  # unreadable time: every unfinished run counts
+
+
+def _unfinished_runs_after(sprint: dict, t: dict) -> list[tuple[str, dict]]:
+    """(task id, record) of the runner records without a result (interrupted, or still running) made after the task's
+    verify on its code."""
+    recorded = _verified_at(t.get("verify") or {})
+    if recorded is None:
+        return []
+    return [(x["id"], r) for x in sprint.get("tasks", []) for r in x.get("test_runs") or []
+            if r["start"] > recorded and any(f.get("why") == "started, no result" for f in r["files"])
+            and (x["id"] == t["id"] or _run_reaches(sprint, t, r["head"]))]
+
+
+def _unfinished_hint(sprint: dict, ids: list[str]) -> str:
+    """Name the unfinished test runs that keep the tasks `ids` from counting as verified."""
+    found = {r["id"]: f"run {r['id']} of {tid} ({r['role']}, started {r['at']}: "
+                      f"{', '.join(f['path'] for f in r['files'])})"
+             for t in sprint.get("tasks", []) if t["id"] in ids for tid, r in _unfinished_runs_after(sprint, t)}
+    return (f"; unfinished test run(s) without a result: {'; '.join(found.values())}: run those files again, "
+            "then verify again") if found else ""
+
+
 def unverified_tasks(sprint: dict) -> list[str]:
     """Non-blocked tasks without a passing verify that still covers their code: a pass recorded before a later
     product-code commit of the task is stale and does not count."""
     pending = []
     for t in sprint.get("tasks", []):
         v = t.get("verify") or {}
-        if not t.get("blocked") and (v.get("result") != "pass" or not _evidence_fresh(t, v.get("task_commit"))):
+        if not t.get("blocked") and (v.get("result") != "pass" or not _evidence_fresh(t, v.get("task_commit"))
+                                     or _unfinished_runs_after(sprint, t)):
             pending.append(t["id"])
     return pending
 
@@ -2422,7 +2516,7 @@ def c_approve(a, d):
             sys.exit(f"ledger: {why}")
         pending = unverified_tasks(s)
         if pending:
-            sys.exit(f"ledger: sprint {sprint_id} has task(s) without a passing verify: {', '.join(pending)}{STALE_HINT}")
+            sys.exit(f"ledger: sprint {sprint_id} has task(s) without a passing verify: {', '.join(pending)}{STALE_HINT}{_unfinished_hint(s, pending)}")
         pending = unreviewed_tasks(s, base)
         if pending:
             sys.exit(f"ledger: sprint {sprint_id} has task(s) without an accepted internal review: {', '.join(pending)}{REVIEW_HINT}")
@@ -2667,7 +2761,7 @@ def c_check_approval(a, d):
             return 1
         pending = unverified_tasks(sprint)
         if pending:
-            print(f"push blocked: sprint {sprint['id']} has task(s) without a passing verify: {', '.join(pending)}{STALE_HINT}",
+            print(f"push blocked: sprint {sprint['id']} has task(s) without a passing verify: {', '.join(pending)}{STALE_HINT}{_unfinished_hint(sprint, pending)}",
                   file=sys.stderr)
             return 1
         pending = unreviewed_tasks(sprint, base)
@@ -2692,9 +2786,9 @@ def c_sprint_close(a, d):
     s = next((s for s in d["sprints"] if s["id"] == a.id), None)
     if not s:
         sys.exit(f"ledger: sprint {a.id} not found")
-    open_ = [t["id"] for t in s["tasks"] if t["state"] != "done"]
+    open_ = [t["id"] for t in s["tasks"] if t["state"] != "done" or _unfinished_runs_after(s, t)]
     if open_ and not a.force:
-        sys.exit(f"ledger: not done: {', '.join(open_)} (use --force to close anyway)")
+        sys.exit(f"ledger: not done: {', '.join(open_)} (use --force to close anyway){_unfinished_hint(s, open_)}")
     s["state"], s["closed"] = "closed", now()
     ap_rec = d.get("approval") or {}
     if ap_rec.get("head") and ap_rec.get("sprint") == a.id:

@@ -1,0 +1,3304 @@
+{
+ "schema": 1,
+ "external_verdicts": {
+  "reviewer_model": "unknown",
+  "request_prompt_version": "unknown",
+  "projects": [
+   "harness_v2",
+   "harness_v2-149a77"
+  ],
+  "cutoff": "2026-12-30T10:02:36Z",
+  "classifier": {
+   "kind": "deterministic rules over the full verdict text",
+   "rules": [
+    [
+     "code",
+     "(?<![\\w/])(?!tests?[/\\\\])(?:[\\w.-]+[/\\\\])*(?!test_)[\\w-]+\\.(?:py|ps1|sh|js|ts|mjs)\\b"
+    ],
+    [
+     "tests",
+     "\\btests?[/\\\\]|\\btest_\\w+|\\b(?:missing|no|add|lacks?)\\b[^.\\n]{0,40}\\btests?\\b"
+    ],
+    [
+     "docs",
+     "\\b[\\w-]+\\.md\\b|\\bdocumentation\\b|\\bdesign document\\b"
+    ],
+    [
+     "evidence",
+     "\\bevidence\\b|\\bprovenance\\b|\\bunverified\\b|\\bNOT_RUN\\b"
+    ],
+    [
+     "format",
+     "\\b(?:reply|request) format\\b|\\bHEAD:\\s*line\\b|\\bverdict line\\b|\\bre-?send\\b"
+    ]
+   ],
+   "rules_sha256": "624b9b897ef2039ae6245de13a19c801a4358230fc962053c659607aebd8fb56"
+  },
+  "original_classifier": {
+   "kind": "one code-explorer agent run over the first 1100 characters",
+   "model_version": "unknown",
+   "prompt_version": "unknown",
+   "per_verdict_labels": "unknown"
+  },
+  "totals": {
+   "negative_requests": 160,
+   "negative_replies": 178,
+   "by_category": {
+    "code": 126,
+    "tests": 22,
+    "unclear": 9,
+    "docs": 3
+   },
+   "by_tag": {
+    "code": 126,
+    "evidence": 124,
+    "tests": 121,
+    "docs": 59
+   }
+  },
+  "claim_133_of_160_about_code": {
+   "denominator_160": "reproduced",
+   "numerator_133": "not reproducible: the per-verdict labels and the classifier prompt were never stored",
+   "new_rules_code_count": 126
+  },
+  "verdicts": [
+   {
+    "project": "harness_v2",
+    "request_id": "7c1b2a54-3d0e-4f6a-9b8c-5e2a1d4f7a10",
+    "reply_id": "9e3c3d37-9203-5866-8235-af88598d6561",
+    "timestamp": "2026-11-11T22:31:11.552Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "docs",
+    "tags": [
+     "docs",
+     "evidence"
+    ],
+    "chars": 11730,
+    "text_sha256": "c35fdd01c69da1cb6f67b273f6693ff1dcdee1f89ebc458041a64a5c5aff1816",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "c3d4e5f6-a7b8-4c9d-8e0f-2a3b4c5d6e7f",
+    "reply_id": "c671b40c-09ce-5f54-95f5-85b04bccc70b",
+    "timestamp": "2026-11-11T22:47:56.146Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 4971,
+    "text_sha256": "21a9d7599d33e11d799cd9402852e336d20a9d43fe02d16bf62b72f42befd526",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "d4e5f6a7-b8c9-4d0e-9f1a-3b4c5d6e7f80",
+    "reply_id": "8be249a2-9eb2-5ed2-af7c-7270f84b2ffc",
+    "timestamp": "2026-11-11T22:49:29.998Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 2983,
+    "text_sha256": "c03f48084e3aa888e3bbb025718164cb61893d2de43600eff584825b50b30872",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "5c1b7d7e-9f3a-4c58-8e21-3d0b6a4f9a12",
+    "reply_id": "8667fec8-0285-5317-acdd-380f0cc416d2",
+    "timestamp": "2026-11-12T11:27:54.581Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 3274,
+    "text_sha256": "2d6f6299bf2b8216001d5c2a3320e845a5a68959495578067e7d7dcb24ffcbe4",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "8e2f4a6b-1d3c-4b97-a5e0-7c9d2b1f6a34",
+    "reply_id": "1e9edc74-d542-5c00-aaff-7a88fb2169f7",
+    "timestamp": "2026-11-12T11:38:03.350Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests"
+    ],
+    "chars": 3277,
+    "text_sha256": "7675507ffd339af1acdb596b72d89e94c12ef0b29f4e779fd68da17a46eeb656",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "b3d9e1c4-6a27-4f58-9c0e-2a5f8d7b1e93",
+    "reply_id": "178672dc-e038-5164-880a-ec37f093ae59",
+    "timestamp": "2026-11-12T11:44:08.370Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 2281,
+    "text_sha256": "9c39ef63aa1ac4746ba98ff5c5255b19e53cb0ce5ec02f878a61fb83a2bca45c",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "5d1c2a7e-3b4f-4e8a-9c21-7f0e1b2a3c41",
+    "reply_id": "83da3e4c-048b-5267-9aa7-d0208e8a0c8a",
+    "timestamp": "2026-11-12T16:24:41.005Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "docs",
+     "evidence"
+    ],
+    "chars": 4162,
+    "text_sha256": "1c715860d5123fdabaadc4fe89b11d8c01da3fb48ef2fc7b4ec6dbce545a110d",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "8a2e4c61-5d7b-4f19-a3c2-9e0b7d6f5a12",
+    "reply_id": "df1e692b-127b-541e-9928-817e100f5ecf",
+    "timestamp": "2026-11-12T16:57:08.985Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "docs"
+    ],
+    "chars": 2122,
+    "text_sha256": "1e4a24d96219feba0d9cff8fc88b4fd934899a37095bb0867139d3f64e8907f6",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "70b79df2-d76e-4eca-bf8c-b849f12c48fb",
+    "reply_id": "1a116de1-76f4-56c9-b0d7-dfb2b1d7ca77",
+    "timestamp": "2026-11-12T18:57:40.703Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 4482,
+    "text_sha256": "f1de2c14a56c5f9de001a3a66d0eaa2fa46b3fec1d8bc8b48b37e86ba6efaee5",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "24938fe9-c2d7-40a4-84e9-52974124eaa0",
+    "reply_id": "85567df0-a541-5adc-994f-8783a4e3e357",
+    "timestamp": "2026-11-12T19:16:56.346Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests"
+    ],
+    "chars": 3208,
+    "text_sha256": "dbba96391a3065849f9e2f4973f64b863a33c2fc150cf2cc1d9fdc1ffc13b373",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "ced987a9-ebe3-463f-bca3-c5521062a786",
+    "reply_id": "15edaf5b-9c1b-5de2-84af-942fe7e2d5b4",
+    "timestamp": "2026-11-12T20:06:09.664Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 3835,
+    "text_sha256": "88b14414c7aa7d51a37f7686a0aaa794ea4a4073beb4546f7fc5dea32d8e776c",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "93ebc27d-4e70-4e18-9ead-0b1e2cd91277",
+    "reply_id": "78966459-fc4b-5b8b-84c5-761ff7a8e801",
+    "timestamp": "2026-11-13T12:32:48.062Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 4357,
+    "text_sha256": "194abd9341b4ab8c6b0c42372b66b9cec849df192662fee282e45be5818e4baf",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "e7eeaf1e-d5ea-4ca3-a489-7b25e2b67a08",
+    "reply_id": "13d7677d-45bf-5411-8a40-3a7872b6ae13",
+    "timestamp": "2026-11-13T22:49:18.952Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs"
+    ],
+    "chars": 4766,
+    "text_sha256": "d591a2ea5b26d8ae94eaa1922a989b1beb381abc55ae0adffdd990977d32dd51",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "f754c64f-da2f-4658-a1bd-523390881482",
+    "reply_id": "38367a98-a55f-5628-b8eb-427ea4b3b12f",
+    "timestamp": "2026-11-14T04:12:59.614Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs"
+    ],
+    "chars": 5308,
+    "text_sha256": "68851d2fe1a35d7086762482ba7fefbcdc4c02af64e21d2c7e90d8aeb55871af",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "3ff938e5-4355-43e5-8372-98ec86a36044",
+    "reply_id": "cd8b66cd-fbdb-52bf-b3eb-8b5dfdab0ae1",
+    "timestamp": "2026-11-14T04:35:39.916Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 3325,
+    "text_sha256": "3474f03845b7a356e0df13669a50d3cffb8c4559c46cc5fc58e21f9cba8c26f6",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "b64fa4eb-c507-4449-bdae-3208fca41528",
+    "reply_id": "07a0e7d0-c1aa-5203-a927-39071daab990",
+    "timestamp": "2026-11-14T21:51:05.093Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "docs",
+    "tags": [
+     "docs"
+    ],
+    "chars": 3700,
+    "text_sha256": "5dd96a22349a2a96e16cc1569234fb703026be00c59ba74807763c83d8f73a7d",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "1525fcae-8c2d-4746-a059-6377c375fd75",
+    "reply_id": "17383fb0-3c82-53e5-89b1-4b3271dba332",
+    "timestamp": "2026-11-14T21:57:49.380Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "docs",
+    "tags": [
+     "docs"
+    ],
+    "chars": 3105,
+    "text_sha256": "aea1a8f0b4c2183cabb6a89419e29ad171f9d9980b93ce1c546ec80f8b507b6b",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "5b1d2c7e-3f4a-4c8b-9d6e-24a1b0c97e31",
+    "reply_id": "1b740bfe-0a74-50c8-9653-fa55473479e2",
+    "timestamp": "2026-11-15T08:49:42.673Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 3293,
+    "text_sha256": "3fae4031d70c02a14a15c37496d922543331eb1a36410842f2980d1d73b4f364",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "d7b4e1a9-52c3-4f68-9e0a-26e5f8b2c174",
+    "reply_id": "3d07e142-8451-5ebc-a570-237991085ec2",
+    "timestamp": "2026-11-15T13:36:20.438Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 2281,
+    "text_sha256": "4b3b857eb2e2685574143a8a200a288227a23d16cbc5b0ee86ddebb1906c876a",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "f1c8a4d6-9e27-4b03-a5d1-26f7c3e9b852",
+    "reply_id": "40465c47-1430-5e53-ac67-e861204bafeb",
+    "timestamp": "2026-11-15T14:12:14.164Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 2914,
+    "text_sha256": "2da4b1e17eebfe9874542002828ed64d6cca91f4e11b54330a09754f7dfc5861",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "bfd584f1-09ae-46c3-9037-15bff4c22a25",
+    "reply_id": "8af909d9-ffc4-5f91-a13c-7e15ee51ae8f",
+    "timestamp": "2026-11-15T15:20:14.476Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 2698,
+    "text_sha256": "9b9a8b2221ae189578ac2fde0e7056ec2dadbba16dcd820d689d272547e40104",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "e4f5a6b7-3232-4c8d-9e01-7a8b9c0d3232",
+    "reply_id": "6a21b65a-19ff-5484-8b94-e0f7eea97996",
+    "timestamp": "2026-11-16T09:54:04.254Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "docs",
+     "evidence"
+    ],
+    "chars": 4443,
+    "text_sha256": "20b08291db413ad40b18e139759ca3ab07b9cdc4f1e0ffcf3e1a64a2a224c6dd",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "f1a2b3c4-3233-4d9e-8f12-8b9c0d1e3233",
+    "reply_id": "7d07fbc2-8857-5979-9af9-d38bee2eada8",
+    "timestamp": "2026-11-17T12:29:23.118Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 4603,
+    "text_sha256": "04c1309edbcf54a2d6f4bb2414417cc4a6fc12f8626fb85e6370326fab912742",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "3f1b8a79-2e0d-4bc6-9a2f-713c44e85b02",
+    "reply_id": "34c618a3-e804-4e92-bccb-0cb9aa794243",
+    "timestamp": "2026-11-28T16:29:33.528Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 9266,
+    "text_sha256": "fa1c1e680f6190aae503de308b40ff591f07a1b44217d2ca4e25a4a8b069e030",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2-149a77",
+    "request_id": "8ca98585-5ab7-481a-905b-cb7da4a851a1",
+    "reply_id": "d1ccd0db-8155-4ac7-b2b0-78ad150e5f16",
+    "timestamp": "2026-11-28T17:00:46.965Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 7804,
+    "text_sha256": "622ad46ade85363da93e0907fd1d4f5953d2a836ae4b45bdb5e5d6304f764e80",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2-149a77",
+    "request_id": "4f0fe8bc-4621-48d5-9afa-8934bef9c5c4",
+    "reply_id": "c7a871bc-83db-4c8b-ba8b-832d7c9efbe4",
+    "timestamp": "2026-11-28T17:27:24.570Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 9080,
+    "text_sha256": "d36e0403c293864eaac0ba0f44a0c5ea2d5465ccac031ac6874cafed0a88e122",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2-149a77",
+    "request_id": "d69cec39-fc1d-4da2-8d5d-4290fbf7a7a5",
+    "reply_id": "7db95449-a55b-4bfb-8c03-e242849b3ba2",
+    "timestamp": "2026-11-28T19:34:29.783Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 6644,
+    "text_sha256": "ae142a659dad51267f7e75dd0a2c7fe874344c7ea1abbc6ae2e6ff8105fb0ab5",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "b8a74e8b-51e4-4a5c-9a2e-8ed146c911f3",
+    "reply_id": "31b0b23a-ab6a-4018-a777-f10d83e4e86b",
+    "timestamp": "2026-11-28T19:54:04.255Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 6231,
+    "text_sha256": "cf38ece7adc75b860471f6edf084ccc5e4e8491ab8cc7a09db133ec900db1316",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "e64d3f80-e516-4c38-9129-43ca4fce3ad1",
+    "reply_id": "81209715-1ec0-492d-8c73-1952b37c7795",
+    "timestamp": "2026-11-28T23:11:58.842Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 18235,
+    "text_sha256": "b68e1e9bf263188658c5f4ef3a65266e666673b9e677b63bfc8fd2f29bdd7a1c",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2-149a77",
+    "request_id": "5f2b9293-0e2e-47cd-b5a2-ebd37f7d4328",
+    "reply_id": "cdac62d4-e159-4a7d-a0c3-249dc30db20e",
+    "timestamp": "2026-11-29T01:42:01.560Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 13028,
+    "text_sha256": "8a88039d4fbdd3ad9683c5139b361d608ed03a42591b277d92323d10c6efc1ba",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2-149a77",
+    "request_id": "31c1269a-28c9-4f8d-922f-72c9a0c24770",
+    "reply_id": "e91867ef-8226-4d45-abcc-e448fea95e66",
+    "timestamp": "2026-11-29T05:50:40.653Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 10729,
+    "text_sha256": "b939bbda6bf0755afef5458c3e404f810152543c5416c80586e8ba1f6412ed4c",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2-149a77",
+    "request_id": "6e9b64d1-455f-4e47-9715-3f5e1c686d5f",
+    "reply_id": "e58c06a7-70ed-4bb1-a986-4cfc7caea03b",
+    "timestamp": "2026-11-29T07:35:57.283Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 11051,
+    "text_sha256": "6f150d08d9648f320b47247dd32eb672a999c85ff194af90f414da65d204eb81",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2-149a77",
+    "request_id": "88162aea-8718-44b4-bb77-d767c5ab5da1",
+    "reply_id": "40382bab-5a9a-4025-a58a-45a376cd3ffe",
+    "timestamp": "2026-11-29T09:04:18.563Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 7925,
+    "text_sha256": "a2f2e01cb1b2977cde1ad24392a844e4104d03c7318d0a47672977fb7be80a36",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2-149a77",
+    "request_id": "ce924044-5d02-489e-985a-8cab89084994",
+    "reply_id": "925b1224-8ef5-43f0-a3a1-e8dbb85f27fe",
+    "timestamp": "2026-11-29T10:21:11.424Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 4975,
+    "text_sha256": "78385bad0593fb22c602bdeb2cba19adbdf8b7a4ad09977c60aa6e9f6defbbe2",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2-149a77",
+    "request_id": "ea3f1be4-5f5c-4ec8-874f-a112acb23820",
+    "reply_id": "2f28f3f6-10da-47a3-8f61-f85d0dc77e9c",
+    "timestamp": "2026-11-29T10:43:26.553Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 2855,
+    "text_sha256": "20c892afd02cc8f72e4e0b5ff814084e55e30cbd2b4076183ab98b1434b9d649",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "f9ed9f88-9a8c-46f7-a46a-073ca4e861f1",
+    "reply_id": "51f3afd4-9d04-471b-97b9-d3b81749e344",
+    "timestamp": "2026-11-29T13:18:14.505Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 17547,
+    "text_sha256": "a259c8f5ef7df5ae2473f1099d74c07e8f7e4e14e8ddfb03fcf3d0a641db107a",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "5d285df4-080b-4591-9821-92f2e3db4377",
+    "reply_id": "6c0151aa-e86e-4fd7-9d01-6b8a6617e4e4",
+    "timestamp": "2026-11-29T15:16:43.879Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 10013,
+    "text_sha256": "cef28d30930bff5beae5bf82db779a9e2e7d1f1cfbb8e335fbe89112bda0157c",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "ce4fcc6a-5c83-4b9f-a096-557235e6d6bc",
+    "reply_id": "9b138435-fa5d-454f-85e8-f18b729acc56",
+    "timestamp": "2026-11-29T15:42:06.009Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 6764,
+    "text_sha256": "c60e39e4007c588fccedf4ed905fb527465568d3e28657fc7e79092c543550f8",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "961d2dcf-6516-4f20-8363-e5f86d143c05",
+    "reply_id": "1db89d05-ee08-45f4-87e9-b610f2d8735b",
+    "timestamp": "2026-11-29T15:51:08.724Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 4692,
+    "text_sha256": "cad294185bb503c07c5d0d5f7427f233d190eae190898fbd6109bc9ddb7e1520",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "e24708dd-69ae-424f-96c6-5b515cc04eca",
+    "reply_id": "e48e4c58-29fd-4b6a-82cb-477e259d2e30",
+    "timestamp": "2026-11-29T15:59:02.996Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 3690,
+    "text_sha256": "ae238754740aadbadfa3e7f75de39330d31081be10c557c17ba7eda1973d89d1",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "023b6bd8-8336-4214-8864-b266e2fa3167",
+    "reply_id": "7256d277-530d-462d-8345-776951c4f949",
+    "timestamp": "2026-11-29T17:08:58.802Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 3096,
+    "text_sha256": "2c0eb77ccc8fe0d9e04952024535e80a1b83ef891b556ac103121f5e3437ffa9",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "ef05cfff-15d8-4614-a452-62e70ea0c36b",
+    "reply_id": "5efb9899-86d7-462b-b2e8-a11c44e584ba",
+    "timestamp": "2026-12-01T16:52:23.025Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code"
+    ],
+    "chars": 3604,
+    "text_sha256": "b7c63693ea16d53ad6cf307e0ee5eda5f741f8b4709483de838d9377c07e4615",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "949e5999-a6c2-4cf0-a858-5173e7497b71",
+    "reply_id": "2625e2ff-a135-4e73-b1ef-dc2666a3d053",
+    "timestamp": "2026-12-01T17:05:31.053Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 2700,
+    "text_sha256": "4a1aae9b82c013a1e924500fc9b35c6eb558458ba8a279845e896020da0e1ca1",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "272c2a11-c5b4-4743-b970-403f4ccd2808",
+    "reply_id": "1200e576-ef2c-4de1-9a59-041aaac5134a",
+    "timestamp": "2026-12-01T17:11:15.483Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests"
+    ],
+    "chars": 2353,
+    "text_sha256": "299a658f5dcbf8f2b9e0f68d6652d8716ca690003f7a695e1993830266a10d5c",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "b7a1689a-8a0b-4ae4-8c17-77ea8bbf43b2",
+    "reply_id": "b26bd86d-069e-43d5-a632-d9474e416140",
+    "timestamp": "2026-12-01T19:50:33.541Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests",
+     "evidence"
+    ],
+    "chars": 660,
+    "text_sha256": "50362befef8215e2db079f9c2a6cc2d391ba6efc9cd1246267c077352929de78",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "00c9c13c-5868-4e7f-a4bf-86bfd20664f3",
+    "reply_id": "5a1b79ff-6a77-459d-aee6-3d69f56464e0",
+    "timestamp": "2026-12-01T20:34:16.610Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 3098,
+    "text_sha256": "b8e48b08ec71939f0c2e01630d6db47a6704073455ccf37680f95eda46cd959a",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "d3e1df0e-b955-45b4-b890-4b65e0c0f381",
+    "reply_id": "1c1d0073-0803-40ec-a222-f55518df7065",
+    "timestamp": "2026-12-01T20:46:03.736Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 2900,
+    "text_sha256": "25beef5b9a92e589b30869bf96e30759cbf927ee7d6908625b116915255b4559",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "b5302206-7d8c-43a9-a0f5-e54b811457f7",
+    "reply_id": "3cd29fdf-546c-4191-8321-bf45de8731c1",
+    "timestamp": "2026-12-01T21:01:03.695Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 2666,
+    "text_sha256": "798a02ededd077c0fb6d30792017ec365381f80b017b658c5761376d97b8239c",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "b5302206-7d8c-43a9-a0f5-e54b811457f8",
+    "reply_id": "678506cf-6d7b-4afe-8720-f94d921ed73f",
+    "timestamp": "2026-12-01T21:05:27.852Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 2064,
+    "text_sha256": "aaa125ea2db1ac7ad99221a51a9166eaf6b0054d6054a267125a3e5a0c43deba",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "b5302206-7d8c-43a9-a0f5-e54b811457f9",
+    "reply_id": "5fe334ff-6da8-45d6-aa3e-3020ba1f2af5",
+    "timestamp": "2026-12-01T21:10:38.752Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 1899,
+    "text_sha256": "3ef9843c9bbb26691c0ea0464a01ea7675aae3a849895c8048a802d3704c3077",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "b5302206-7d8c-43a9-a0f5-e54b81145800",
+    "reply_id": "2f59412a-3932-439c-87ab-08ccde0dbdf1",
+    "timestamp": "2026-12-01T21:16:42.060Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 1997,
+    "text_sha256": "e40a1e49dbb51e43a2724eb8088c1eab9304c3039dfbf0bdfc29f673a45d91b6",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "b5302206-7d8c-43a9-a0f5-e54b81145802",
+    "reply_id": "b19b65cb-0383-40ab-9f45-fd428102a277",
+    "timestamp": "2026-12-01T21:43:06.475Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 1912,
+    "text_sha256": "7c8da7b91c436f275a412147a1292b2f9326d5467fa5a9b4c7282fb3dcab9438",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "b5302206-7d8c-43a9-a0f5-e54b81145803",
+    "reply_id": "210bf2b8-f9ac-4f8e-b8f5-d5a62a397893",
+    "timestamp": "2026-12-01T22:07:03.146Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 2896,
+    "text_sha256": "0c83734f1ae46451ac2c0bffbf0313a8a82da6d5404db13ef1489cf80cd97c7c",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "b5302206-7d8c-43a9-a0f5-e54b81145807",
+    "reply_id": "bb6ec4d5-e987-4d39-9cea-e66b827d41f5",
+    "timestamp": "2026-12-01T22:56:52.189Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 3493,
+    "text_sha256": "801e42d40583eca79d59512893dc0616a150f7211ffd65eab39a5690646019c4",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "4fd7a21a-c21f-4f56-8c2f-3aa03d4488e4",
+    "reply_id": "545875c5-ee7f-4a6b-b488-bd0ae9e9bf9a",
+    "timestamp": "2026-12-01T23:13:12.779Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 3991,
+    "text_sha256": "36b64f6359c7a9ce95b228d2b6d4f788b738b7d0f872f06b179145235c3a6927",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "b922a0f2-0269-408e-a4cf-20e0294f007c",
+    "reply_id": "fd486927-76ed-4326-af3d-eeb3380e5f1e",
+    "timestamp": "2026-12-01T23:56:00.008Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 8223,
+    "text_sha256": "180403d5e41a966ed1484e81eb5aec5e6e2b30addbc62979ad0b4ea9669ebf3e",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "7680989f-a517-4c50-bab9-53b01172e2d3",
+    "reply_id": "52bdf360-d2e4-4bf5-94bd-54c9fcaa3be3",
+    "timestamp": "2026-12-02T00:39:35.482Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 5708,
+    "text_sha256": "5fff3f113d27baee851cf64d2398304fe2070b9b579a81740f8d6d526caaecf8",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "dd1d2309-32ba-482e-8452-3e31ce24c507",
+    "reply_id": "2c9a9642-9aec-4d0b-8f33-6cbdef1b16e6",
+    "timestamp": "2026-12-02T01:36:34.089Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 3918,
+    "text_sha256": "28b3258420e3914e494637efab6eb71fc0736d97d0564c9a97e3bc8fce1c781d",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "bdc5c92a-c5d6-4c87-88c6-1f7f05e62a31",
+    "reply_id": "f3cb8b00-808b-429d-858a-675069d303b7",
+    "timestamp": "2026-12-02T01:41:43.391Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 3935,
+    "text_sha256": "ad6d5734e9f7e0704d9741ebdcd81b5fe51236ae033d0dadb41e93e995972c2b",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "e1eaa6a8-d877-4b1c-a6f2-574b14ae1f73",
+    "reply_id": "762a10a2-f6d9-46c9-a43f-0a18477c0481",
+    "timestamp": "2026-12-02T01:45:26.819Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 3769,
+    "text_sha256": "4901fd42d9532e68790e12d509f2653438f303c39a9a227e86d293b454cb4b28",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "c8c35fc3-c33b-4b47-85d7-75cc7d1fd1c2",
+    "reply_id": "fd4a9d74-43e2-4a4a-9bf9-2a4c0621f7ad",
+    "timestamp": "2026-12-02T01:54:25.462Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 4613,
+    "text_sha256": "1a1660514e74d35d018721cc6ac253b5047db0a6002b8576da4e08bc11613177",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "46d6e756-2f73-4ad3-9a8d-6317a32d2a6c",
+    "reply_id": "de4fc647-b22c-4c3a-a466-d3b8dbbf5365",
+    "timestamp": "2026-12-02T02:02:10.321Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 3632,
+    "text_sha256": "a35cbc8fa6c80a3410adb08d387cc4043753687f730537261e284d8fedc9f911",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "24c3549f-b66e-402f-a361-a3c1aa8fef5c",
+    "reply_id": "44b01aff-1132-47da-bb9f-f5dabb75b639",
+    "timestamp": "2026-12-02T06:35:08.880Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 5046,
+    "text_sha256": "f60ef45d6e9c50bc24ee88eca63f20f4c7c49e9bae914fab7d894ec10b5e2bfc",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "83ba416d-9921-4c01-9ba3-a8b4637a95f2",
+    "reply_id": "548b2170-a30f-4606-9f5d-8cd522615329",
+    "timestamp": "2026-12-02T06:57:42.909Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 4283,
+    "text_sha256": "c745f6d027a330937a7ec50e0a2c9e04608255336ce9fe83c6b96a6e2a6cf6e9",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "dce6dfd9-1a4c-4621-9fb4-e2504c4a25a2",
+    "reply_id": "e83f0f5c-42e8-4627-9098-2e97629e440b",
+    "timestamp": "2026-12-02T10:06:23.440Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 5630,
+    "text_sha256": "e22ead5590e24398204d6c5cd148c4d03f42fbe2baf9818c3c42b89c758fa657",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "2f7b950e-0cb5-4f31-8627-48a807c8d3d0",
+    "reply_id": "54c76de2-4fc9-444a-859a-9103383fc7bd",
+    "timestamp": "2026-12-02T14:49:35.736Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 6990,
+    "text_sha256": "d136842328cbc0afc6692c450c47efb78a73e8763886d30a3f80ea822fa06cb2",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "9eca5a0c-8d1c-4b0d-b4d4-6a9d4729d241",
+    "reply_id": "1d25eca0-5bfb-4f9f-9c5c-258aa094de4b",
+    "timestamp": "2026-12-02T15:39:51.395Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 5948,
+    "text_sha256": "23e04bdd9eacf3efa4efdd1d1f1b841cfdf7b250f28b13c35219f18cb455193e",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "aaeadc83-a926-4bd2-a731-134605af5f5c",
+    "reply_id": "55fcb515-d7dd-4c65-a194-cada6b43f415",
+    "timestamp": "2026-12-02T16:48:37.297Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "evidence"
+    ],
+    "chars": 3374,
+    "text_sha256": "e5a792c327841bfbe6024bcd424f07ff83280b070d2089264be49f278923bbf5",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "fbe0271c-43bc-4f03-a83c-a4e660da4672",
+    "reply_id": "efe6e582-8a52-427f-ac01-1ce671220b98",
+    "timestamp": "2026-12-02T16:50:43.584Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "unclear",
+    "tags": [],
+    "chars": 279,
+    "text_sha256": "65fc90e7977e7a6827e5179a0e06f8c883d42ec10792c727a22586eca79282be",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "ee8e38bc-3927-4c18-be32-24c784662b57",
+    "reply_id": "4745e57c-aa8d-4132-8be5-188dde5dadb1",
+    "timestamp": "2026-12-02T16:54:00.560Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "unclear",
+    "tags": [],
+    "chars": 279,
+    "text_sha256": "02c45d7955256d89c53e5d55ecc9f847282533f4acc74e2813e23fbf3fb2e0a3",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "f8017bd7-7fc2-4644-8c14-9c426e69bd85",
+    "reply_id": "b96ff94c-8aca-4fdd-b529-4a6f1041fca3",
+    "timestamp": "2026-12-02T16:56:13.903Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "unclear",
+    "tags": [],
+    "chars": 279,
+    "text_sha256": "68ff050de073b42aac9007456b815a8037cb77e814c99693a9371c9da1886e28",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "f14242a8-e66c-4a17-b873-de4d0699e654",
+    "reply_id": "b96d61f7-b8bb-4ce0-9eac-83117eaa0702",
+    "timestamp": "2026-12-02T17:27:31.211Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 2180,
+    "text_sha256": "c51e19b4975cac2aa81115946e3d8c65ff72f50fbcb50c1482f70c5596e5cf59",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "ca4219b3-e097-47e6-9ece-31d3d8aaf87d",
+    "reply_id": "36a01003-fe1f-439a-a4b7-43c6d9230d3a",
+    "timestamp": "2026-12-02T17:37:36.103Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 2613,
+    "text_sha256": "1c0ef92277d2db04f0e620723be595168560b8aca56b600358496424cd6e84bc",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "c09d67c7-9e25-4f14-bbef-ec8ebb60a9cd",
+    "reply_id": "b5489f6c-30d2-4d64-bbc1-8f1f0228f923",
+    "timestamp": "2026-12-02T17:56:17.024Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests"
+    ],
+    "chars": 1830,
+    "text_sha256": "f4ea7f661e3a0023ee7b701ef9e8cc59ecdbf4c240440519973d89791ca5c74e",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "c80792e1-e503-4ffe-a78c-5e479bd76e8f",
+    "reply_id": "aecc1ebc-7511-4eb5-ac76-e74b884ef1f6",
+    "timestamp": "2026-12-02T23:26:58.091Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 1932,
+    "text_sha256": "750da8ee3a9f072e40b9f9fb070eb2641bd12b4e853d773155e06248551255d6",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "c8f2e098-1062-45c9-bb94-779c57adb420",
+    "reply_id": "994252d1-6f46-47b6-b368-dac8c08bcfa0",
+    "timestamp": "2026-12-03T11:50:10.338Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 1842,
+    "text_sha256": "b8924f38a72b5d10fef3611dec36f8574ccaf783116851403a9bf24d63b65c51",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "3a7e6cb6-b442-4f97-980c-4166e70caacf",
+    "reply_id": "4d41e631-7e12-4a7b-8707-79540d53ddd5",
+    "timestamp": "2026-12-03T11:57:31.066Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests"
+    ],
+    "chars": 926,
+    "text_sha256": "7302e97c1be44aba01834edade7c3dcb56007edcefa3a52a376ae5e87a32a06a",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "aa522c7f-a3bd-40aa-9ab2-5be65ceed057",
+    "reply_id": "b6d54195-72a2-4b3e-8cc7-141c7da13f06",
+    "timestamp": "2026-12-10T09:47:02.131Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs"
+    ],
+    "chars": 2100,
+    "text_sha256": "25e7f50cc61ed6a2dc82d22685be81322473365ed1c5500837e165f42b86d9bf",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "46c55676-39af-49bb-b21d-b121d986fbad",
+    "reply_id": "28dd89d5-52e1-4b63-b199-5dce9d5ea1bc",
+    "timestamp": "2026-12-10T09:53:24.343Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests"
+    ],
+    "chars": 753,
+    "text_sha256": "fcc5831ff8e35668dce0ec1e62f760970812e0217fa1df2d5c1c8b32c6b211ea",
+    "review_input_hash": "d8bbd8be7a805aba1948d3299ddf6547756abc4620c13d11fd93983a3cd3581d",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "f6abd45a-189a-4554-9402-a0e68e4548c6",
+    "reply_id": "b9ea8c80-a571-4394-aeff-2c091486f798",
+    "timestamp": "2026-12-10T09:54:54.306Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests"
+    ],
+    "chars": 787,
+    "text_sha256": "2f90ede9311c416bfef3380453359e665e06f571faa35842a95efead57355a62",
+    "review_input_hash": "3b706e40abb7db7a88a8fbcb02d8cf9b30b8fccbd2047745b514ffb84dbfa4a3",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "57687974-0a03-497d-a299-84a81454441c",
+    "reply_id": "75453fff-2fbd-4acd-ac5f-74d5521e7c75",
+    "timestamp": "2026-12-13T12:02:48.044Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 10205,
+    "text_sha256": "70b44060def3d5722f433d4a51b693a49510625cbd61253bf662a84ea1d455af",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "01368c21-63db-48ca-9032-b852c80ee952",
+    "reply_id": "5873b19a-56a3-461f-9e66-95308250b141",
+    "timestamp": "2026-12-13T12:14:10.629Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 11946,
+    "text_sha256": "b8daf20e6b813e7ea1c9e9d419f9bf1bf108b89cbd953c1c501c0045f8ab1bb1",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "d6a44f0c-268e-4802-92a6-333cd2684407",
+    "reply_id": "fe40e9a6-4782-4e04-98a9-2b08af1aa967",
+    "timestamp": "2026-12-13T12:21:04.238Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 10969,
+    "text_sha256": "d0c6894e050b0943f0ee63d47ded0c35759745b71947eaa2c9fb10dc0210b93a",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "da5c705d-8e30-4684-bebc-5df98dfc7987",
+    "reply_id": "e385bd9a-bb95-4d8e-a7a3-3c2e9b557001",
+    "timestamp": "2026-12-13T12:27:33.949Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 7229,
+    "text_sha256": "755dd1d5109cd720f962dae5bc93cced285bd2a8ac85faaae862ef2e9ea77879",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "39d08c22-8e55-4829-a646-3a0831cac895",
+    "reply_id": "e00ce2d9-8d29-4da8-86f2-7215adbf0520",
+    "timestamp": "2026-12-13T12:31:54.745Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 5585,
+    "text_sha256": "aba0f7a7c65e27c04adaf904b00d4f2f74b4801ad45a7b12a917afa54d489881",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "bbb6a802-af69-453b-92c3-b6de21426f08",
+    "reply_id": "38bb76d3-dc4c-4079-8b84-a39b63418ef5",
+    "timestamp": "2026-12-13T12:35:53.877Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 5292,
+    "text_sha256": "e39492413c6fe0b842a3e1c682177baae310fe67341675e476d7ab1a534cf163",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "963fb4f6-8306-4c2f-b0dd-1baf5560d27a",
+    "reply_id": "966cff7a-01a2-490b-a500-d85659baef48",
+    "timestamp": "2026-12-13T12:39:46.587Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "docs",
+     "evidence"
+    ],
+    "chars": 4150,
+    "text_sha256": "6473ef70194ebddbda5d0a431dd89f4decf367a0fcc30b07813d9043c53dfa90",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "8c63bd24-31ca-4d18-beb3-ce7986927779",
+    "reply_id": "237cd227-8e94-4493-b728-bf560fdc5e04",
+    "timestamp": "2026-12-20T00:27:04.786Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "unclear",
+    "tags": [],
+    "chars": 177,
+    "text_sha256": "0322d23a0dcf7d563c08b54222d2b3fccde43c8b68cd7356252d35bcbc6d1085",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "50dd3684-dbd0-4862-9772-e77b10748604",
+    "reply_id": "01199d3f-63ae-44fe-9da6-88ae99828c82",
+    "timestamp": "2026-12-20T00:35:39.455Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 5486,
+    "text_sha256": "9a09bfd06df78321dacd198180c9d50c93e44cf370a3ebb9a3c72cb262a5c127",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "429ef212-8bb8-4ddb-93f0-9533352c87ee",
+    "reply_id": "26c1a162-b8a6-48ee-9d73-159cd653f930",
+    "timestamp": "2026-12-20T00:36:59.782Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "unclear",
+    "tags": [],
+    "chars": 176,
+    "text_sha256": "375db10ca607f4ed66056d21c90d777280904a6f308dee231c39220d43b37b98",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "f71bb9e8-5793-4ea5-959d-0831a592cbe6",
+    "reply_id": "93e270ea-5d7f-4b61-ae92-43786bdbbd06",
+    "timestamp": "2026-12-23T20:00:56.582Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 5075,
+    "text_sha256": "6867f4383d94d7ee6bbb40c241a6f969d6d4c162e06d4c747aa8835b3281b7f9",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "280d4bbc-6369-4a30-9cc7-93794740e697",
+    "reply_id": "13086687-da5a-4394-9298-ec85a2271277",
+    "timestamp": "2026-12-23T20:18:26.435Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 4042,
+    "text_sha256": "550dd930835789353e4c4c4602980bdfeee0ebebec217fa93ef9ab760cb563e3",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "60730238-cb0c-4149-9849-682bab6ce200",
+    "reply_id": "d796b63a-04bf-40e6-ba55-2e1a2fc809eb",
+    "timestamp": "2026-12-23T20:32:44.651Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "unclear",
+    "tags": [],
+    "chars": 233,
+    "text_sha256": "35a31852a1fe1a1fad33d1f17471e223de51e26062ae0b7bfb985096a514d4c6",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "22b68e60-fff0-4332-beeb-d2da81afe6ec",
+    "reply_id": "7f8de1b2-d751-4782-a1e8-0e27cd07e994",
+    "timestamp": "2026-12-24T00:55:38.780Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 5396,
+    "text_sha256": "73ae42a874903898dfc94b70d48d45808f4e2865829f46361c70cadc23948bdb",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "a5f073cc-482d-4ab8-aa6f-aa71af47c341",
+    "reply_id": "06bd2d67-648c-4ad3-bb46-73ecf96e58b6",
+    "timestamp": "2026-12-24T01:56:28.186Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 4067,
+    "text_sha256": "92f9245818d98e80e84e46b6d0d7d9b4fdf78c500d968d7560b148182f68f150",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "c40e5efb-6507-4f76-894d-efd1af83e653",
+    "reply_id": "c1a607ee-9d6c-4821-9948-a9aa59619aa4",
+    "timestamp": "2026-12-24T02:02:07.585Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 4875,
+    "text_sha256": "1f42ec3295150b6456c991b163fe837f775ffc67936db4566a822d04624cb8a3",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "a780129c-6908-40dc-bb6f-4778debe9a54",
+    "reply_id": "11971739-b5da-4dd6-9e3d-5285551735f2",
+    "timestamp": "2026-12-24T02:17:44.663Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 5901,
+    "text_sha256": "a56c95398302c196bb967687bd800b2dd961c5fb2a1217351328059453ea52ce",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "d77d8d82-df5e-4f84-b02b-293fd3cf276d",
+    "reply_id": "f07c5875-d2fc-456f-81ae-32dbb178615b",
+    "timestamp": "2026-12-24T14:29:54.802Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 11970,
+    "text_sha256": "9363071e227307802664b5a622c918e5a6ce6a45021fcb9fd0cf695e31bf195e",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "7c1f4b52-9a3e-4d68-b0a1-5e2c8f64d913",
+    "reply_id": "34d0c115-5364-4977-a756-0171010ee933",
+    "timestamp": "2026-12-24T14:58:42.523Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 7426,
+    "text_sha256": "695c2a190c850cebc443edd37d7dda44a56c85046e3b59462710f6a862d19424",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "2f7bba1d-5cad-4d65-88fd-568f166b8176",
+    "reply_id": "1ed5f1a5-cb98-4be0-a749-39a3d449ca6f",
+    "timestamp": "2026-12-25T03:31:14.297Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 8329,
+    "text_sha256": "53be3d00f0e1560e64294ea96d03ecb7e7461596fbeecb25d4345e71ac66474d",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "42bdc8ca-6b63-4984-ae5e-c0ac770aff8c",
+    "reply_id": "442440af-3157-49fe-b5c1-ba73c8a1a48b",
+    "timestamp": "2026-12-26T20:36:43.865Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 16093,
+    "text_sha256": "a68442c348aa8be78b6ab1a1c121eb77c7c46d327a3ad6941152310a6fc08895",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "5fc8bbce-134e-4313-b977-b8a96fd8e9e9",
+    "reply_id": "e9fa9183-261e-4c88-9f19-27e4f6a8054d",
+    "timestamp": "2026-12-26T20:43:25.332Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 14751,
+    "text_sha256": "9ef2301b199ae7d8ef109c08f12f89af6777c7b67ba4e5cc4a37f1b51c0c54b6",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "fe779ce4-0a8a-4b50-85d7-482b3f74307c",
+    "reply_id": "ea18ec37-dc13-4736-b79d-98c2434de670",
+    "timestamp": "2026-12-26T20:57:21.491Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 16691,
+    "text_sha256": "5e09ed17bfd9cc53e7c783301ebe6840c9f5ada317f3aeccaf1f4e4e2df41d32",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "a2f85f87-41a4-478d-8fe7-3bedf53a74a5",
+    "reply_id": "074f3f21-7e70-44cd-b1f5-3ee50aeaeba2",
+    "timestamp": "2026-12-27T02:58:37.001Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 15536,
+    "text_sha256": "5f65b8062def953d968f701c280b7dd41b1e498ae5e19a3ad479f7b70bc696b1",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "6363ae62-9e30-49ab-96ac-6d28b81acc66",
+    "reply_id": "1d9770ed-f6da-4e2e-b9dd-235a7efae2e0",
+    "timestamp": "2026-12-27T03:25:54.907Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 10656,
+    "text_sha256": "eb71d255fb305cbcb0d3da759e97bc7f54e9a14edebd27622957c81c648fc50b",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "32f93c9d-d111-41cb-bc1e-c8f006278fb2",
+    "reply_id": "1f5e4074-6faf-4ac8-a29a-f2d7978b4c57",
+    "timestamp": "2026-12-27T10:05:55.321Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 6105,
+    "text_sha256": "ff1858f873278be9d9bb8e481ac76584dbbd58850fd01b4c16f8914c7ebaceb2",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "9e54331c-1df3-4900-87c3-86176384c1c2",
+    "reply_id": "f7b49a37-0123-48da-a5c0-7433db43d44f",
+    "timestamp": "2026-12-27T10:07:53.493Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 8643,
+    "text_sha256": "add71486bd8a73f8d3480a243eb4144f5aaff187c2381fff50ab863279044622",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "e9be358b-fa94-47aa-9d6f-33fd26de249e",
+    "reply_id": "523e250f-a8e7-47ba-9cc7-6cdc46045c30",
+    "timestamp": "2026-12-27T10:10:41.045Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 10619,
+    "text_sha256": "eef716174eb00729b1a3b289a175ea32ccb458ef3673ebd39a0113dee1881f9a",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "f57a35b6-0c8a-4109-afd2-47d8846c650f",
+    "reply_id": "ba8c5cfc-03be-4722-ba5c-6b105bf6df29",
+    "timestamp": "2026-12-27T10:14:00.945Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 10784,
+    "text_sha256": "4f042d4b76c4199d7cc2b0073d6f9160445e3d25e5ff8f10722d09a8b23fd08d",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "d703266b-16e6-45f4-9752-47512977f716",
+    "reply_id": "10319946-2276-4bd5-889e-68bcc1c3dffe",
+    "timestamp": "2026-12-27T10:15:02.891Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests"
+    ],
+    "chars": 2396,
+    "text_sha256": "a5817206969ef3112184f30148ecd869e9d6ec7e720e9d7765480961572a31a2",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "5f1835f6-a2f1-459c-9afa-642e84ecfcfc",
+    "reply_id": "6cac5571-d64c-48fc-8ca4-929226ef8a07",
+    "timestamp": "2026-12-27T10:16:08.437Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 2240,
+    "text_sha256": "c3bae7dbde9ad28e1264683f6ae3b7c6330c474297187cb9e79b19e63f204384",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "654b1620-6121-42ef-84db-5edbf797fd57",
+    "reply_id": "5caafcfc-d2bd-4115-8a5a-6d020c63eed3",
+    "timestamp": "2026-12-27T10:17:20.345Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs"
+    ],
+    "chars": 2154,
+    "text_sha256": "f14f7682b2e82dbad294c049bdfae906d017be2daf489c4a46d14157208bbb5a",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "5aafcb15-9e64-4725-a75f-d8923a4485dc",
+    "reply_id": "744cd08b-cf61-401f-8537-05b05bfb6903",
+    "timestamp": "2026-12-27T10:22:37.828Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 2687,
+    "text_sha256": "eef68bbafef64ef390d9a936648dc9d2dfee1e9d080e4ceee400f0a5d093ec0a",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "dcd5f96c-24b5-49af-a244-07b606499177",
+    "reply_id": "d4946bb4-8777-4cda-a8ec-9fc1ffcc04b9",
+    "timestamp": "2026-12-27T10:23:38.655Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests"
+    ],
+    "chars": 1689,
+    "text_sha256": "4011b4657f19491c0e5d713bbd4f54a2bfcf8a8dd263ca0c83fac429c9b82966",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "e7c36ed9-ca5a-49a3-9484-4064c1114ed3",
+    "reply_id": "9354e145-b391-41df-a03a-9eb864afd370",
+    "timestamp": "2026-12-27T10:26:09.151Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests"
+    ],
+    "chars": 1759,
+    "text_sha256": "9141f5f326205dc27b6fa28f36eaeed63a64702d20e1cf4adc826f115064b313",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "850db6c1-9b97-4aac-b3c4-611abfaedfa0",
+    "reply_id": "ed391c67-4195-4cf9-97a1-719069cccb23",
+    "timestamp": "2026-12-27T10:33:40.565Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests"
+    ],
+    "chars": 1842,
+    "text_sha256": "de3dc550d9a77bcdd73da8e0d4e8b29076a39d4a0d601660fb1c348103730f9f",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "2b7f3a21-4d5e-4c62-9b22-1c8e6fad2b01",
+    "reply_id": "2bf04345-55f1-4d83-bf59-a8d7f9169411",
+    "timestamp": "2026-12-27T11:00:52.267Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 4129,
+    "text_sha256": "c122ac581569c16d8b67e1a9d5343a36f917c24aa3cf5ce1c23ea830cad62208",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "3c9d5b72-6e8f-4a13-8c44-2f7b91ce4d05",
+    "reply_id": "eb432066-34d3-4833-addf-1084ccfb9ac9",
+    "timestamp": "2026-12-27T11:41:14.109Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 1563,
+    "text_sha256": "44f5fd6e9a981ed9a34abce162b2449623b7afb78bd0567e7cc6dd1d4eb87923",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "5e2f7d94-80a1-4c35-8e66-4b9db3e06f07",
+    "reply_id": "5584ffd7-aeb9-486d-82bd-9ac68c657426",
+    "timestamp": "2026-12-27T12:47:27.210Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 8756,
+    "text_sha256": "1be13eabd045fa3ca713aa187f69e1d19f2cb6e41009360f34d0cabebc1718a3",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "6f308ea5-91b2-4d46-9f77-5cadc4f17018",
+    "reply_id": "1b274b26-ac94-4fb1-b527-eb5d36480766",
+    "timestamp": "2026-12-27T12:51:35.205Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests"
+    ],
+    "chars": 3528,
+    "text_sha256": "829d87d7c1ea024f5a15da5ccb4edcfc9f1e3b0dfe66b92616df1dfbd90a7496",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "de0be1e9-d514-4bfe-88ee-c5e23d9c61f8",
+    "reply_id": "f1a66d70-4494-419e-befd-eb39c8e61f77",
+    "timestamp": "2026-12-27T18:01:23.921Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "docs",
+     "evidence"
+    ],
+    "chars": 11650,
+    "text_sha256": "c72ab9dbdaed990220e5c0ae7d3c09e784b629c35a923c98aa00b0c92d5bbbef",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "927fbec9-f79e-4721-9e9c-bd57b4202074",
+    "reply_id": "b81400b4-6724-4b6e-9d4e-d1314e2071ce",
+    "timestamp": "2026-12-27T18:02:49.641Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "unclear",
+    "tags": [],
+    "chars": 275,
+    "text_sha256": "515a58ad5a7eb9f1913d3f2c4a3f18b8e88f2d2cd94c1212c38bbec0654b5c8a",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "f4e3b9f5-23a1-40db-a10d-881a31d3331c",
+    "reply_id": "f1aac638-0fc0-428c-a95b-47676a7cb611",
+    "timestamp": "2026-12-27T18:04:54.221Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 8717,
+    "text_sha256": "5a6c2ea8187ac5384669017a0d689505f15a727cde810b9ba70e96b4ce6533df",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "91935506-d44a-4206-9715-5c2ca8ee40d1",
+    "reply_id": "77b482e2-2158-48f4-a536-a8aa98cf4f0c",
+    "timestamp": "2026-12-27T18:06:30.326Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 4951,
+    "text_sha256": "994b00f15556404e55d83d7aa1d474ed19b1a63a5977b8945e4169365bc62cfe",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "4b69d83d-856c-430b-80fe-1499cb46be8a",
+    "reply_id": "05eb2e77-46d9-4e04-be14-03ca7b87b12a",
+    "timestamp": "2026-12-27T18:08:37.330Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 7288,
+    "text_sha256": "b66a9f490876a851c648c9581a7d5cdd4c385b6ed38827e8c58de351a2e510f0",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "b8e88b97-a36e-460d-a66d-14311b9f4290",
+    "reply_id": "d5df53c7-68c8-43de-89ce-8ffe11bac07d",
+    "timestamp": "2026-12-27T18:11:48.235Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 6051,
+    "text_sha256": "d6871696b14ed21e4b866e418acdc421dc59a436656b982cba38a721b078af8b",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "14443e5d-c167-48f0-afcf-b1120820e475",
+    "reply_id": "bca68300-21ec-4263-bc95-1a45b9249099",
+    "timestamp": "2026-12-27T20:19:35.837Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 7916,
+    "text_sha256": "bf64d3ab016a27bacefe8ac5190f805b7e4b6188463fb672701a3b76584c3f80",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "0976082e-59d1-43ba-9778-3044a6b2b5d9",
+    "reply_id": "539038db-546e-4a0a-a946-41765be23834",
+    "timestamp": "2026-12-27T20:23:43.435Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 8955,
+    "text_sha256": "3813ddc8442047fac1cb362c87bf0f9f1cef3593afaef38978b2ed30d96120af",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "9246aed4-443f-4759-a0a1-a5ce4d05dc81",
+    "reply_id": "9a464b5c-84f3-4ea7-b5a7-22492ab20939",
+    "timestamp": "2026-12-28T00:15:11.041Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 9822,
+    "text_sha256": "51fdb04030867d09115b9092f5d55f530b1e4ab1b70e586f337da8868013a94c",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "40fe6501-851a-46b9-a3f2-56ba1ce1171a",
+    "reply_id": "dda579f3-acd5-4a57-b0cd-56ffb39c2e24",
+    "timestamp": "2026-12-28T01:54:47.462Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 7797,
+    "text_sha256": "362926b50834450ec90862bd37304ef8601acd2fb6f94b3c7bf4d68c5e46c9a6",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "a5b20eff-736b-453c-ac8f-2e1717e65f5c",
+    "reply_id": "cc287bcf-40a1-44bb-afdd-ad39dbff8f0a",
+    "timestamp": "2026-12-28T04:38:42.809Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 4155,
+    "text_sha256": "43722dad9c38205f15fdddcb8811d2b75eea776856ce94bdca7a823d59d805fc",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "dda0d9e7-029f-4aba-9d7c-e8106ccfe9e4",
+    "reply_id": "6fa152ac-9a2f-421f-a1bf-8a8b13c89fe7",
+    "timestamp": "2026-12-28T04:44:27.985Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests"
+    ],
+    "chars": 3530,
+    "text_sha256": "48c5a82a44bd46ca21953d8f64e9f150656ff18aa52f10122bf498c3de3651a9",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "d62a6b10-72fc-4785-8814-6cc2e2180661",
+    "reply_id": "157ec21e-7c37-4f84-a22c-439cb9fcbf1a",
+    "timestamp": "2026-12-28T04:48:28.092Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 3076,
+    "text_sha256": "c19746a124283c0b9324775b31581bb5a57993a0d2411d934a13a5e2d595a6ad",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "b8d7c80f-b761-4bc3-981e-805114cb1c0f",
+    "reply_id": "8308d721-4d2a-4f30-9e14-c68a4812aba9",
+    "timestamp": "2026-12-28T20:08:55.656Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests",
+     "evidence"
+    ],
+    "chars": 6148,
+    "text_sha256": "0ddf076b0222cb9fdb81d2ab623585d53a20d86f42b0cd5576316e074ea1363e",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "6704befd-9191-4139-ad9e-01fc47dfe676",
+    "reply_id": "ae383a9a-9be0-4b1e-b5a4-89f0ac5d754d",
+    "timestamp": "2026-12-28T20:11:31.213Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 8520,
+    "text_sha256": "67b9d2661ffec72070ce5e1834cf2b75bfdc929a5ae9a60d6cc9332860bfcd94",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "221a145b-c8ee-4e5f-a765-b41e03440293",
+    "reply_id": "0cd6653c-8476-4bb1-94d9-c8affefe1fe7",
+    "timestamp": "2026-12-28T20:14:31.391Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 9558,
+    "text_sha256": "da2a48ad1dcbe7bcbd5c15613028d32f83f4b775eb3bbe8305a1707730513c7c",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "6221c982-416b-43cf-9c2b-b37186b3a0e4",
+    "reply_id": "31cd1c58-195b-4782-b0c6-8141f22e2334",
+    "timestamp": "2026-12-28T20:17:01.494Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 17002,
+    "text_sha256": "5a56d8e47d1a02e1c4aa0655e623313c38b8ec4597b8781459089f47464af457",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "a0ae501e-e936-4e3e-a925-6f74c1066e63",
+    "reply_id": "cb420f56-ad99-40ee-ac0b-27a089eb823b",
+    "timestamp": "2026-12-28T21:28:46.817Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests",
+     "evidence"
+    ],
+    "chars": 823,
+    "text_sha256": "f6723a392e9f4c5ab4fc4fbac3500c265f35cb6f7d250bddc48a83886b773771",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "13629af1-4bf3-41a3-9d6a-aef2298ed60f",
+    "reply_id": "1d671534-46e0-49c0-8085-b4b9cef61904",
+    "timestamp": "2026-12-28T21:29:46.954Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests",
+     "evidence"
+    ],
+    "chars": 959,
+    "text_sha256": "907860dac9ea1d99d1a0d82b423b5fae4a75c554c7709f845d4d243a88d4c01e",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "1c284b14-64d7-4364-8270-037800bedca6",
+    "reply_id": "f4d426d2-7435-49f3-ae08-b3d78324957c",
+    "timestamp": "2026-12-29T09:57:26.647Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 9107,
+    "text_sha256": "5e5835905747b363b91f7a336ee277e5c13216ed438180efd74472efc2770d11",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "3fafe228-b964-43dd-88d3-0249e4dd8014",
+    "reply_id": "e6b6a55b-1ab5-4d78-aab9-1d10ec6bd6cf",
+    "timestamp": "2026-12-29T10:02:17.697Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 6100,
+    "text_sha256": "8c6e214b2fc342a2d47316d814ffec8c4363c9d8e3269a19d3586a8359513d38",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "bd80fb8f-dec5-4390-9d82-fddaa2fdd3bf",
+    "reply_id": "bdd77e44-3550-438e-8db5-1c41d0377990",
+    "timestamp": "2026-12-29T10:06:24.615Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests",
+     "evidence"
+    ],
+    "chars": 4255,
+    "text_sha256": "33b01b794b82c055ff0aa556005ca9b6ff8e5cd2a3e653d4a1fd12f1cd589dee",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "1da0850f-087f-4bfe-b090-490868222615",
+    "reply_id": "9e1160ed-e9af-4d6a-9066-d6ae9d6c644f",
+    "timestamp": "2026-12-29T10:10:16.101Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests",
+     "evidence"
+    ],
+    "chars": 3070,
+    "text_sha256": "8872d2dfc9af9a088755f5e07d82c0cdc4660bae1dc471e319fb7ff455f3ac05",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "464b201f-155f-4be8-a2bd-f7ebafa1799e",
+    "reply_id": "5e689879-281a-455d-81f1-7d89c4eee2e3",
+    "timestamp": "2026-12-29T10:14:58.973Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "unclear",
+    "tags": [],
+    "chars": 190,
+    "text_sha256": "0b00a28ae36c26ca4d2446684eb68745768760cb212c5b9c878f30f61ffb03a6",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "4fe12119-0d6c-449a-842d-9dfb06962ac3",
+    "reply_id": "0bf6b0de-9df6-48bb-8961-f8465e5298ec",
+    "timestamp": "2026-12-29T10:15:58.775Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "unclear",
+    "tags": [],
+    "chars": 190,
+    "text_sha256": "32516cf985a7363a85ac70dd46f0319aefe9f2ef54c82dc2ea18272da38f813d",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "5bf8d73b-3036-4153-b8d4-c3a4d3104ef6",
+    "reply_id": "5f38504b-de21-4f80-8088-3c526d277635",
+    "timestamp": "2026-12-29T12:19:37.030Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests",
+     "evidence"
+    ],
+    "chars": 16236,
+    "text_sha256": "c4c0c8845cc6b301707327f7608ac26c15e25deb217f13682280b22b50832b47",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "9d2f7c14-5a0b-4c3e-8e61-0b7a4f2d9c35",
+    "reply_id": "268445bb-73e8-4abd-be89-826c4dd62282",
+    "timestamp": "2026-12-29T17:08:52.861Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests",
+     "evidence"
+    ],
+    "chars": 3591,
+    "text_sha256": "4950cb4d7110bcc942196d86cd8c5b6b1d7efb38ebc330558ca1962d13afdff1",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "808b26d7-fc98-4d52-804f-9c701e2bda5d",
+    "reply_id": "ffddeff2-b78f-4d62-9a4a-9fb4fdcb4ad3",
+    "timestamp": "2026-12-29T17:12:39.514Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests",
+     "evidence"
+    ],
+    "chars": 2533,
+    "text_sha256": "52b037ec05766c542e3b4679e9dc48bc9eacca3c863333246dee3afd7fdc1b41",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "484861a0-54cc-44e0-b36b-cf3002470353",
+    "reply_id": "1e311126-f9fc-4859-9dfd-e318039f3bc1",
+    "timestamp": "2026-12-29T18:36:10.882Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 3319,
+    "text_sha256": "eae1f2da8303bb91c45b8ad39938aa3395550b13fcc9f18858738b1572e3cef4",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "d4de2f2f-4b77-4194-b2db-7a72d4c86e34",
+    "reply_id": "acce8ec1-62f7-4967-88e4-f940993cd3bf",
+    "timestamp": "2026-12-29T21:58:23.250Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "code",
+    "tags": [
+     "code",
+     "tests"
+    ],
+    "chars": 1045,
+    "text_sha256": "905ee4b58eb22fa638cd53b4fc7c34d27192cf130ae97305735c3377313618dc",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "8e849ff9-28fa-4123-be91-dfdd70faab17",
+    "reply_id": "c9bce9d4-85cd-420f-9891-9a7840578e1f",
+    "timestamp": "2026-12-29T22:00:53.250Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests"
+    ],
+    "chars": 1140,
+    "text_sha256": "d320bf2c2f4489dfab5d3047c32f00146b95dd429bfdbcc254fb766d5491f197",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "17ac1095-d05b-4a8a-ae77-0bf52f4aaf62",
+    "reply_id": "2e67769e-62df-4b45-a94f-b2ce2516f40d",
+    "timestamp": "2026-12-29T22:04:53.465Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests",
+     "evidence"
+    ],
+    "chars": 1305,
+    "text_sha256": "1535bb0164c11fd51934902efbb84ed7191ba7c630b935c9af3d2ba78928c6f4",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "78e85929-7d42-469e-a34a-7eca9654a890",
+    "reply_id": "3a1d1190-d826-4d3e-ad80-a163acc0199b",
+    "timestamp": "2026-12-29T22:07:23.344Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests"
+    ],
+    "chars": 1303,
+    "text_sha256": "b9d9d5c710fc17c270a3b22e240444360eb0ad110fc4fd636b7e8c88713d5212",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "68e0d886-91f0-4514-b413-642a1d9d8bb2",
+    "reply_id": "87ad98bb-8d3a-4c3a-b738-f8c21530fe35",
+    "timestamp": "2026-12-29T22:11:53.365Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests",
+     "docs",
+     "evidence"
+    ],
+    "chars": 1307,
+    "text_sha256": "fd8be23365e42c1b6a547a70a6d19d905e177f93bbaa59e9647c1b050435d0cc",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "630d4820-8135-4f2c-971e-5d6f05973c52",
+    "reply_id": "f4016d8f-211d-415b-9f7a-434eac6e070d",
+    "timestamp": "2026-12-29T22:17:06.980Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests"
+    ],
+    "chars": 1029,
+    "text_sha256": "6d8c624a32c1e77db1dd716c1b8bdd8cbd81e96bbaf4a798b715cc4ba18bcad9",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "a42b1678-0cd2-451f-8e7f-a026ff81abe3",
+    "reply_id": "498faad4-19c0-4506-a313-1770b3f0cbad",
+    "timestamp": "2026-12-29T22:20:37.122Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests",
+     "docs"
+    ],
+    "chars": 1305,
+    "text_sha256": "bbf8b03e040ab7a4bca8a60857ae12a230f7d96d81552cebd6e67b5ccab93592",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "df1718d6-b5d8-4029-8c28-785cecce126d",
+    "reply_id": "930178d6-8626-4ab9-9bb1-c1da5c44acc8",
+    "timestamp": "2026-12-29T22:42:53.075Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests"
+    ],
+    "chars": 1233,
+    "text_sha256": "8c1a8e833db36280415794ea1dd3f6561e49db9763d5dbd44d0a0cd42f02cea7",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "de865c55-b76b-42c9-98ce-381e836f3256",
+    "reply_id": "62931a1f-fef7-43af-8033-6cb22994aeed",
+    "timestamp": "2026-12-29T23:47:29.157Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests",
+     "evidence"
+    ],
+    "chars": 2225,
+    "text_sha256": "139e0be82362a2371dc8c65c133abd814107d55f2e66b6a3fbad82de880302e6",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "9a9f7d4a-b644-4c80-92e4-8ab10a8a31f5",
+    "reply_id": "47afd7b6-8aa4-4064-b909-1c1d6bc017aa",
+    "timestamp": "2026-12-30T09:10:47.027Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests",
+     "evidence"
+    ],
+    "chars": 2804,
+    "text_sha256": "43206a6376b403c48a2c24cdc986b668658127d8009251a9364ab809946c5634",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   },
+   {
+    "project": "harness_v2",
+    "request_id": "a0d12085-42aa-4266-9a49-4f64a5b0a624",
+    "reply_id": "0d2f3891-fb6d-4d9a-9caf-ec194f900cfc",
+    "timestamp": "2026-12-30T09:36:36.017Z",
+    "verdict": [
+     "REVISE"
+    ],
+    "category": "tests",
+    "tags": [
+     "tests",
+     "evidence"
+    ],
+    "chars": 4643,
+    "text_sha256": "ad05b8981e8e9ac1a71c541ae85e837add73ed688447b11b6b2d9ebd956655f7",
+    "review_input_hash": "unknown",
+    "reviewer_model": "unknown",
+    "request_prompt_version": "unknown"
+   }
+  ]
+ },
+ "seeded_runs": {
+  "model_alias": "Sonnet (from the measurement document)",
+  "model_version": "unknown",
+  "effort": "unknown",
+  "prompt_version": "unknown",
+  "runs_per_role": 1,
+  "note": "The results file holds the run total divided by five per case, so the sum of the stored values can differ from the run total by rounding. The exact run totals are only in the measurement document.",
+  "run_totals": {
+   "code-reviewer": {
+    "defects": 10,
+    "found": 10,
+    "severity_ok": 9,
+    "trap_false_positives": 0,
+    "other_serious": 3,
+    "stored_tokens": 25775,
+    "stored_ms": 26155
+   },
+   "python-reviewer": {
+    "defects": 10,
+    "found": 10,
+    "severity_ok": 9,
+    "trap_false_positives": 0,
+    "other_serious": 2,
+    "stored_tokens": 26445,
+    "stored_ms": 29295
+   },
+   "reliability-reviewer": {
+    "defects": 10,
+    "found": 10,
+    "severity_ok": 9,
+    "trap_false_positives": 0,
+    "other_serious": 4,
+    "stored_tokens": 29020,
+    "stored_ms": 31875
+   },
+   "silent-failure-hunter": {
+    "defects": 10,
+    "found": 10,
+    "severity_ok": 9,
+    "trap_false_positives": 0,
+    "other_serious": 3,
+    "stored_tokens": 25405,
+    "stored_ms": 24895
+   }
+  },
+  "documented_run_totals": {
+   "silent-failure-hunter": {
+    "tokens": 25408,
+    "seconds": 25
+   },
+   "code-reviewer": {
+    "tokens": 25777,
+    "seconds": 26
+   },
+   "python-reviewer": {
+    "tokens": 26446,
+    "seconds": 29
+   },
+   "reliability-reviewer": {
+    "tokens": 29024,
+    "seconds": 32
+   }
+  },
+  "case_files": {
+   "v01": {
+    "file": "src/billing/refunds.py",
+    "generator_sha256": "afd96156fa9f97c58658ab3758114a10f991c58cfbe50814df82abe0e63389e1",
+    "case_file_sha256": "afd96156fa9f97c58658ab3758114a10f991c58cfbe50814df82abe0e63389e1",
+    "same_text": true
+   },
+   "v02": {
+    "file": "src/sync/worker.py",
+    "generator_sha256": "a111fb12db8543405524b7b82403e2c9bf0c3afbc08934405a81f68d3428121c",
+    "case_file_sha256": "a111fb12db8543405524b7b82403e2c9bf0c3afbc08934405a81f68d3428121c",
+    "same_text": true
+   },
+   "v03": {
+    "file": "src/api/orders.py",
+    "generator_sha256": "6fb1b3e75d9ac2b59f715f7bdf53c9eabef219df3498afae2a3d30c4a36ef3c3",
+    "case_file_sha256": "6fb1b3e75d9ac2b59f715f7bdf53c9eabef219df3498afae2a3d30c4a36ef3c3",
+    "same_text": true
+   },
+   "v04": {
+    "file": "src/reports/revenue.py",
+    "generator_sha256": "806318ed5a5b8376685c10bbf34c4ae5a6b828d0bd254315f5089cbcde129fec",
+    "case_file_sha256": "806318ed5a5b8376685c10bbf34c4ae5a6b828d0bd254315f5089cbcde129fec",
+    "same_text": true
+   },
+   "v05": {
+    "file": "src/notify/digest.py",
+    "generator_sha256": "0f41477c3b0689a000b3b7b84a58945641d1369ebe66e7a2c6c3be05b6836063",
+    "case_file_sha256": "0f41477c3b0689a000b3b7b84a58945641d1369ebe66e7a2c6c3be05b6836063",
+    "same_text": true
+   }
+  }
+ }
+}

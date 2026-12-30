@@ -34,7 +34,7 @@ VERIFY_RE = re.compile(r"test|verif|check|\brun\b|проверк|тест|про
 LIST_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+(.{3,})$", re.M)
 MUTATING_SHELL_RE = re.compile(
     r"(?:^|[;&|(]\s*|&&\s*)(?:git\s+(?:commit|push|add|merge|rebase|checkout|switch|tag|cherry-pick|stash|apply|am|mv|rm)\b|"
-    r"(?:rm|mv|cp|mkdir|touch|rmdir|del|ren|copy|move|Remove-Item|Move-Item|Copy-Item|New-Item|Set-Content|Add-Content|Out-File)\b|"
+    r"(?:apply_patch|rm|mv|cp|mkdir|touch|rmdir|del|ren|copy|move|Remove-Item|Move-Item|Copy-Item|New-Item|Set-Content|Add-Content|Out-File)\b|"
     r"(?:npm|pnpm|yarn|pip|pip3|uv|cargo|go)\s+(?:install|add|remove|uninstall|build|publish)\b|"
     r"gh\s+pr\s+(?:create|merge)\b|docker\s+(?:run|build|compose)\b|terraform\s+(?:apply|destroy|import)\b)|"
     r"python[\w.]*\s+(?:-\S+\s+)*\S*(?:ledger|build|install_\w+)\.py\s+(?:start|verify|review|approve|sprint|task-add|block|commit-hook|--install|--force)|"
@@ -239,6 +239,12 @@ def on_stop(data: dict) -> None:
         if is_mutation(probe):
             changed = True
             break
+    if not changed:  # union: the event log can only add a change the transcript does not show
+        try:
+            import event_log
+            changed = event_log.turn_mutated(data.get("session_id"), turn["marker"])
+        except Exception:
+            pass
     if not changed or plan_presented(turn)[0]:
         return
     key = f"stop|{data.get('session_id')}|{turn['marker']}"

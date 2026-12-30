@@ -28,7 +28,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 SWITCH = "HARNESS_EVIDENCE_GUARD"
 MAX_DEPTH = 3
-SCAN_DEPTH = 5  # folder levels and entries looked at below a removed or moved folder
+# Limits of the scan below a removed or moved folder (docs/DESIGN_EVIDENCE_PROTECTION.md): a repository up to SCAN_DEPTH
+# levels down is found; SCAN_ENTRIES directory entries are read per call. Past either limit the call is allowed and
+# logged. Both are read at call time.
+SCAN_DEPTH = 5
 SCAN_ENTRIES = 20000
 
 # who may change a protected file, by category
@@ -223,6 +226,8 @@ class Guard:
         add(home / ".claude" / "hooks", "installed", True)
         add(home / ".codex" / "hooks", "installed", True)
         add(state / "agents", "history", True)
+        add(state / "agent_model_gate", "history", True)
+        add(state / "event_log", "history", True)
         add(state / "gpt_review_gate" / "receipts.jsonl", "receipts")
         if os.environ.get("CLAUDE_GPT_REVIEW_STATE"):
             add(Path(os.environ["CLAUDE_GPT_REVIEW_STATE"]) / "receipts.jsonl", "receipts")
@@ -298,14 +303,14 @@ class Guard:
 
     def _nested(self, top: str, worktree: bool) -> str | None:
         """A protected file of a repository below this folder: breadth first, bounded, links not followed."""
-        queue = [(top, 0)]
+        queue, cut = [(top, 0)], False
         for folder, depth in queue:  # grows while it is read
             try:
                 with os.scandir(folder) as entries:
                     for e in entries:
                         self.budget -= 1
                         if self.budget < 0:
-                            log({"verdict": "scan-limit", "where": top[:200]})
+                            log({"verdict": "scan-limit", "limit": "entries", "where": top[:200]})
                             return None
                         if not e.is_dir(follow_symlinks=False) or \
                                 getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400:  # junction
@@ -316,8 +321,12 @@ class Guard:
                         for want, category in markers:
                             if len(want) == 1 or os.path.exists(f"{e.path}/{want[1]}"):
                                 return category
-                        if not markers and depth < SCAN_DEPTH and name not in ("node_modules", ".git"):
-                            queue.append((e.path, depth + 1))
+                        if not markers and name not in ("node_modules", ".git"):
+                            if depth < SCAN_DEPTH:
+                                queue.append((e.path, depth + 1))
+                            elif not cut:
+                                cut = True
+                                log({"verdict": "scan-limit", "limit": "depth", "where": top[:200]})
             except OSError:
                 log_error("folder scan")
         return None

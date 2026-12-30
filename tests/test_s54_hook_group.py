@@ -449,7 +449,9 @@ TOOLS_UNDER_TEST = ["Bash", "PowerShell", "Read", "Grep", "Glob", "Edit", "Write
 
 
 # Hooks added after BASE_REF: the only difference from that build the comparisons below allow.
-ADDED_SINCE_BASE = {"evidence_guard.py"}  # HK-EVIDENCE
+ADDED_SINCE_BASE = {"evidence_guard.py": PRE,  # HK-EVIDENCE
+                    "event_log.py": POST}  # HK-CLOSE, docs/DESIGN_EVENT_FORMAT.md stage 4
+ADDED_CLAUDE_TOOLS = {"Bash", "PowerShell", "Edit", "Write", "MultiEdit", "NotebookEdit"}  # the matcher of both
 
 
 def without_added(cfg):
@@ -473,7 +475,10 @@ def test_c1_every_tool_runs_its_registry_checks_once():
         for tool in TOOLS_UNDER_TEST:
             old = [s for e in entries_for(before, event, tool) for s in scripts_of(e)]
             new = [scripts_of(e) for e in entries_for(cfg, event, tool)]
-            assert not ADDED_SINCE_BASE & set(old), (event, tool, "old", old)
+            assert not set(ADDED_SINCE_BASE) & set(old), (event, tool, "old", old)
+            added = [s for e in new for s in e if s in ADDED_SINCE_BASE]
+            allowed = [n for n, ev in ADDED_SINCE_BASE.items() if ev == event and tool in ADDED_CLAUDE_TOOLS]
+            assert added == allowed, (event, tool, "added", added, "allowed", allowed)
             kept = [[s for s in e if s not in ADDED_SINCE_BASE] for e in new]
             assert sorted(s for e in kept for s in e) == sorted(old), (event, tool, "new", new, "old", old)
             for e in kept:
@@ -503,7 +508,7 @@ def test_c1_every_tool_runs_its_registry_checks_once():
 def test_c6_codex_and_ungrouped_claude_events_are_unchanged():
     _, new, old = builds()
     codex, removed = without_added(read_json(new / "codex" / "hooks.json"))
-    assert removed == [(PRE, "Bash|apply_patch")], removed
+    assert sorted(removed) == [(POST, "Bash|apply_patch"), (PRE, "Bash|apply_patch")], removed
     assert codex == read_json(old / "codex" / "hooks.json")
     assert not (new / "codex" / "hooks" / "run_hook_group.py").exists()
     a, b = read_json(new / "claude" / "settings.hooks.json")["hooks"], read_json(old / "claude" / "settings.hooks.json")["hooks"]

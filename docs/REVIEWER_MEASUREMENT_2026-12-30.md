@@ -41,6 +41,38 @@ The frequent code defects are gates that can be passed by or fail open. Many ver
 area, so the number of distinct problems is well below 160. The hypothesis of the review that the external verdicts
 are mostly about wording or evidence is not supported.
 
+## Stored record (B207)
+
+`python bench/measurement_record.py --messages <PM Bridge messages.jsonl>` writes
+`bench/measurement_record_2026-12-30.json`: one row per negative verdict (request and reply ids, verdict, category,
+tags, hash of the text, no verdict text), totals, the classifier rules and their hash, the seeded run totals and the
+hashes of the case files. Values never recorded are `unknown` (model versions, effort, prompts, original labels).
+
+- **160 is reproduced**: 160 review requests with a REVISE reply before 2026-12-30T10:02:36Z (178 replies), under
+  the project names `harness_v2` (151) and `harness_v2-149a77` (9).
+- **133 about code is not reproducible**: the per-verdict labels and the classifier prompt were never stored. New
+  deterministic rules over the full text put 126 in `code`, 22 in `tests`, 3 in `docs` and 9 in `unclear`. This is a
+  different method: `code` means the verdict names a non-test source file and wins over the other categories. It
+  neither confirms nor replaces 133.
+- The seeded scores in the table above are recomputed from the raw findings; the five case files that were read
+  match `bench/gen_bench2.py`.
+
+## Harder seeded set (not yet run)
+
+`bench/hard_cases/` holds six small multi-file programs with 13 seeded defects (cross-file, concurrency, fail-open,
+boundary) and four traps. The key is `bench/hard_key.json`, outside the case folder. No reviewer has run on it, so
+whether it separates the roles is unknown.
+
+To run one reviewer:
+
+1. `python bench/hard_score.py export <empty folder outside the repository>` copies the case files and `PROMPT.md`.
+2. Start the reviewer with that folder as its only input and `PROMPT.md` as its task. It must not get the repository
+   path: the key lives there.
+3. Save its JSON reply to a file outside that folder, then
+   `python bench/hard_score.py score <answer.json> --role <role> --model <version> --effort <e> --tokens <n> --seconds <s>`.
+4. Read the unmatched BLOCKER and MAJOR findings: the cases may hold defects that were not seeded, and keyword
+   matching can miss a correct finding worded differently.
+
 ## Recommendation (a change of routing needs the operator's decision)
 
 1. Keep the external review: its negative verdicts are mostly about code.
@@ -52,6 +84,8 @@ are mostly about wording or evidence is not supported.
 ## Not done
 
 Calling the external reviewer through a paid API with a JSON answer needs the operator's separate consent.
+`tools/external_review.py` is ready for it (dry run unless `--send` is given; it never writes the ledger) and has
+not been run against any provider.
 
 ## Limits named by the external review of 2026-12-30
 
