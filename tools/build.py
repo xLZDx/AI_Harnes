@@ -14,6 +14,7 @@ Installing into ~/.claude or ~/.codex is a separate operator decision and is not
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -47,7 +48,10 @@ def frontmatter(text: str) -> dict:
 
 
 # one data file for both this build and the installed agent_model_gate; a bad file stops the build
-MODEL_TIERS = json.loads((SRC / "hooks" / "model_tiers.json").read_text(encoding="utf-8"))["tiers"]["agent"]
+_spec = importlib.util.spec_from_file_location("agent_model_gate", SRC / "hooks" / "agent_model_gate.py")
+_gate = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_gate)
+MODEL_TIERS = _gate.valid_tiers(json.loads((SRC / "hooks" / "model_tiers.json").read_text(encoding="utf-8")))
 CODEX_MODEL = MODEL_TIERS["codex"]["model"]
 CODEX_EFFORT = MODEL_TIERS["codex"]["effort"]
 NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")

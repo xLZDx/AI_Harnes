@@ -59,6 +59,24 @@ def _is_human_claude(row: dict) -> bool:
     return bool(t) and not t.startswith(AUTOMATED)
 
 
+def _script_of(command) -> str:
+    """The command text of a `local_shell_call` argv: the script itself when a shell wrapper carries it, else the
+    words joined."""
+    if not isinstance(command, list):
+        return str(command)
+    words = [str(w) for w in command]
+    shell = words[0].replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe") if words else ""
+    posix = shell in ("bash", "sh", "zsh")
+    flags = ("-c", "-lc") if posix else {"powershell": ("-command", "-c"), "pwsh": ("-command", "-c"),
+                                          "cmd": ("/c",)}.get(shell, ())
+    for i, word in enumerate(words[1:-1], start=1):
+        if word.lower() in flags:
+            return words[i + 1] if posix else " ".join(words[i + 1:])
+        if posix and not word.startswith("-"):
+            break  # a script file: what follows are its own arguments
+    return " ".join(words)
+
+
 def read_turn(path: str) -> dict:
     """{'human_text','marker','calls','assistant_texts'} for the turn after the last genuine human message."""
     rows = _rows(path)
@@ -125,9 +143,8 @@ def _read_codex(rows: list[dict]) -> dict:
             for rec in _agentio._codex_records(r):
                 name, args = rec["name"], rec["input"]
                 if p.get("type") == "local_shell_call":  # no tool name, the command is a list: present it as a shell call
-                    command = args.get("command", "")
                     name = "shell"
-                    args = {**args, "command": " ".join(map(str, command)) if isinstance(command, list) else str(command)}
+                    args = {**args, "command": _script_of(args.get("command", ""))}
                 calls.append({"name": name, "input": args, "id": p.get("call_id") or "",
                               "result": "", "is_error": None, "texts_before": len(texts)})
         elif p.get("type") in ("function_call_output", "custom_tool_call_output", "local_shell_call_output") and calls:

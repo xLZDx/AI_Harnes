@@ -2156,4 +2156,8 @@ Decision: the question about the scope of proposal 6 was answered with stages 1 
 Correction of the earlier entry of today: the operator did not answer the question about the scope of proposal 6. The recommended option (stages 1 to 3) was accepted automatically while the operator was silent. It is reverted if the operator disagrees.
 
 Decision: the implementation of stages 1 to 3 is committed: one tail reader and Codex custom_tool_call and local_shell_call visible to the Codex turn reader, one payload normalization used by the Antigravity adapter, model tiers in harness/hooks/model_tiers.json with the old strict defaults on a bad file.
+
+## 2026-12-30 HK-EVENTS: review and test findings fixed, tests added
+
+Decision: one validation of model_tiers.json for the build and the gate (effort must stay medium); a Codex local_shell_call wrapped in bash, powershell or cmd is read as its script. New tests tests/test_hk_events.py. 17 older cases fail the same way on e47f806.
 </pre></main></body></html>

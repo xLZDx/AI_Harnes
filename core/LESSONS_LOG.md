@@ -1370,3 +1370,6 @@ Facts: the order was all of proposals 3 to 7; the analysis advised against part 
 
 ## 2026-12-30 HK-EVENTS: FAILURE an automatic answer recorded as the operator's again
 Facts: the log said the question was answered; the answer was automatic. This already happened once today. Root cause: the answer text does not show who gave it and the author assumed the operator. Layer: hook (question policy) told it. Rule: never write that the operator chose until the operator writes it; record every dialog answer as possibly automatic.
+
+## 2026-12-30 HK-EVENTS: FAILURE a wrapped shell command was not seen as a change
+Facts: a Codex command in bash -lc form passed the plan gate's stop check. Root cause: the argv was joined with its wrapper before a pattern match. Layer: tester. Rule: unwrap a shell wrapper before judging what a command does.

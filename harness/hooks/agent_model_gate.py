@@ -30,23 +30,35 @@ SONNET_ID = re.compile(r"^claude-sonnet-(\d+)-(\d+)(?:-\d{8})?$")
 EFFORTS = {"low", "medium", "high", "xhigh"}
 
 
-def tiers() -> dict:
-    """The "agent" tier of model_tiers.json, per client. A missing or malformed file gives the strict built-in
-    defaults as a whole, and the file can never go below them: Claude stays on Sonnet 5.5+, Codex on Luna 6+."""
+DEFAULT_TIERS = {"claude": {"model": "sonnet", "min_version": [5, 5], "effort": "medium"},
+                 "codex": {"model": "gpt-6-luna", "effort": "medium"}}
+
+
+def valid_tiers(data) -> dict:
+    """The "agent" tier of a parsed model_tiers.json; the one validation for this gate and build.py. Raises
+    ValueError unless Claude is Sonnet 5.5+, Codex is Luna 6+ and both efforts are exactly the default ones."""
     try:
-        tier = json.loads((Path(__file__).resolve().parent / "model_tiers.json").read_text(encoding="utf-8"))
-        tier = tier["tiers"]["agent"]
+        tier = data["tiers"]["agent"]
         claude, codex = tier["claude"], tier["codex"]
         floor = claude["min_version"]
         luna = re.fullmatch(r"gpt-(\d+)(?:\.\d+)?-luna", codex["model"])
-        if (claude["model"] == "sonnet" and len(floor) == 2 and all(type(n) is int for n in floor)
-                and tuple(floor) >= (5, 5) and claude["effort"] in EFFORTS
-                and luna and int(luna.group(1)) >= 6 and codex["effort"] in EFFORTS):
+        if (claude["model"] == DEFAULT_TIERS["claude"]["model"] and len(floor) == 2
+                and all(type(n) is int for n in floor) and floor >= DEFAULT_TIERS["claude"]["min_version"]
+                and luna and int(luna.group(1)) >= 6
+                and all(tier[k]["effort"] == DEFAULT_TIERS[k]["effort"] for k in DEFAULT_TIERS)):
             return tier
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"model_tiers.json: wrong shape ({exc!r})") from exc
+    raise ValueError("model_tiers.json: a model or effort is weaker than or differs from what the policy requires")
+
+
+def tiers() -> dict:
+    """model_tiers.json next to this file; a missing or malformed one gives the strict defaults as a whole."""
+    try:
+        path = Path(__file__).resolve().parent / "model_tiers.json"
+        return valid_tiers(json.loads(path.read_text(encoding="utf-8")))
     except Exception:
-        pass
-    return {"claude": {"model": "sonnet", "min_version": [5, 5], "effort": "medium"},
-            "codex": {"model": "gpt-6-luna", "effort": "medium"}}
+        return DEFAULT_TIERS
 
 
 def model_ok(model: str) -> bool:
