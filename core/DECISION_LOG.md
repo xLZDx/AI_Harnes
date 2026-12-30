@@ -2024,3 +2024,5 @@ HK-TOKENS.3 (2026-12-30): the report gets a token section with per task, sprint 
 HK-TOKENS.4 (2026-12-30): ds-help gives both the slash and the dollar form of the skill names (B190).
 
 HK-TOKENS tests (2026-12-30, at cfba26a): 34 new cases pass; test_report_format (one case) and test_s54_ledger_damage (two cases) also fail at ab520e7. Changed existing test file: tests/hv2.py removes CLAUDE_CODE_SESSION_ID, CLAUDECODE and CODEX_THREAD_ID from the test environment, because tests run inside an agent session would record its id and read its real logs; no assertion changed. Three defects found by probing: stored tokens of a deleted subagent log vanish silently, a resumed session is counted twice after its first log is gone, one huge number stops the whole collection.
+
+HK-TOKENS.2, three tester findings fixed (2026-12-30): stored figures are kept per source log file with hashes of the requests they cover, so a deleted log no longer loses them silently and a resumed session is not counted twice; an absurd number skips its line. The ledger grows by about 20 bytes per request (B191).

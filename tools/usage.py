@@ -7,6 +7,7 @@ ledger.py calls session_ids(), read_sessions() (slow, no lock) and apply() (fast
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -28,6 +29,15 @@ def _epoch(value) -> float | None:
         return dt.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
     except ValueError:
         return None
+
+
+def _digest(value, size: int) -> str:
+    return hashlib.sha1(json.dumps(value).encode("ascii")).hexdigest()[:size]
+
+
+def _file_id(sid: str, path: Path) -> str:
+    """Name of a transcript in the ledger: the session and a hash, so that no local folder name is stored."""
+    return f"{sid}:{_digest(path.relative_to(projects_dir()).as_posix(), 12)}"
 
 
 def _read_file(path: Path, records: dict) -> tuple[float | None, bool]:
@@ -53,7 +63,7 @@ def _read_file(path: Path, records: dict) -> tuple[float | None, bool]:
                     mid, rid = msg.get("id"), row.get("requestId")
                     key = (mid, rid) if mid or rid else (str(path), n)
                     records[key] = {"ts": ts, "model": str(msg.get("model") or "unknown"), "usage": counts, "path": path}
-                except (ValueError, TypeError, RecursionError):
+                except (ValueError, TypeError, OverflowError, RecursionError):
                     complete = False
     except OSError:
         complete = False
@@ -86,7 +96,7 @@ def read_session(sid: str) -> dict:
     for key, r in records.items():
         role, start = owners[r["path"]]
         out["records"][key] = {"role": role, "at": r["ts"] if role == "main" else start,
-                               "model": r["model"], "usage": r["usage"]}
+                               "model": r["model"], "usage": r["usage"], "file": _file_id(sid, r["path"])}
     out["found"], out["complete"] = True, bool(complete)
     return out
 
@@ -133,52 +143,71 @@ def _add(by_role: dict, role: str, model: str, counts: dict) -> None:
         bucket[name] += n
 
 
-def _merged(old, parts: dict, complete: bool, collected_at: str) -> dict | None:
-    """The new stored value from the old one and {session: by_role} just read, or None to leave the old one alone.
-    A session that yields nothing now (log deleted or unreadable) keeps what was stored for it."""
+def _merged(old, by_file: dict, lost: set, complete: bool, collected_at: str) -> dict | None:
+    """The new stored value from the old one and {file: {"by_role", "keys"}}, or None to leave the old one alone."""
     old = old if isinstance(old, dict) else {}
-    stored = old.get("by_session") or {}
-    if any(sid not in parts for sid in stored):
-        complete = False
-    by_session = {**stored, **parts}
-    if not by_session:
+    if not by_file and not old.get("by_file"):
         return None
     total: dict = {}
-    for part in by_session.values():
-        for role, models in part.items():
+    for part in by_file.values():
+        for role, models in part["by_role"].items():
             for model, counts in models.items():
                 _add(total, role, model, counts)
-    return {**old, "source": "auto", "by_role": total, "by_session": by_session, "sessions": sorted(by_session),
-            "complete": complete, "collected_at": collected_at}
+    return {**old, "source": "auto", "by_role": total,
+            "by_file": {f: {"by_role": p["by_role"], "keys": sorted(p["keys"])} for f, p in sorted(by_file.items())},
+            "sessions": sorted({f.split(":")[0] for f in by_file}),
+            "complete": complete and not lost.intersection(by_file), "collected_at": collected_at}
 
 
 def apply(data: dict, reads: dict, collected_at: str) -> tuple[int, bool]:
     """Recompute tokens of every task and the unassigned rest (data["tokens_unassigned"]) and overwrite the stored
-    values. Returns (tasks with data, every session was read completely)."""
+    values. Figures are stored per source file with the hashes of the requests they cover. A file that no longer holds
+    all of them (deleted, truncated, unreadable) keeps what was stored, is marked incomplete, and those requests are not
+    counted again from another log. Returns (tasks with data, nothing was missing)."""
     windows, unknown = _windows(data)
-    parts: dict = {}  # task id or None (unassigned) -> {session: by_role}
+    tasks = [t for sprint in data.get("sprints", []) for t in sprint.get("tasks", [])]
+    stored: dict = {}  # task id or None (unassigned) -> {file: entry}
+    for tid, value in [(t.get("id"), t.get("tokens")) for t in tasks] + [(None, data.get("tokens_unassigned"))]:
+        stored[tid] = (value or {}).get("by_file") or {}
+    present: dict[str, set] = {}  # file -> requests it holds now
+    for read in reads.values():
+        for key, r in read["records"].items():
+            present.setdefault(r["file"], set()).add(_digest(key, 16))
+    lost = {f for files in stored.values() for f, p in files.items() if set(p["keys"]) - present.get(f, set())}
+    parts: dict = {}  # task id or None -> {file: {"by_role", "keys"}}
     seen: set = set()  # a resumed session repeats earlier messages: count them once
+    for tid, files in stored.items():
+        for f, p in files.items():
+            if f not in lost:
+                continue
+            entry = parts.setdefault(tid, {})[f] = {"by_role": {}, "keys": set(p["keys"])}
+            seen |= entry["keys"]
+            for role, models in p["by_role"].items():
+                for model, counts in models.items():
+                    _add(entry["by_role"], role, model, counts)
     for sid, read in reads.items():
         for key, r in read["records"].items():
-            if key in seen or not any(r["usage"].values()):
+            digest = _digest(key, 16)
+            if digest in seen or not any(r["usage"].values()):
                 continue
-            seen.add(key)
+            seen.add(digest)
             task = None
             if r["at"] is not None:
                 task = next((w[0] for w in windows.get(sid, []) if w[1] <= r["at"] and (w[2] is None or r["at"] < w[2])), None)
-            _add(parts.setdefault(task, {}).setdefault(sid, {}), r["role"], r["model"], r["usage"])
+            entry = parts.setdefault(task, {}).setdefault(r["file"], {"by_role": {}, "keys": set()})
+            entry["keys"].add(digest)
+            _add(entry["by_role"], r["role"], r["model"], r["usage"])
     count = 0
-    for sprint in data.get("sprints", []):
-        for t in sprint.get("tasks", []):
-            tid = t.get("id")
-            complete = tid not in unknown and all(
-                reads.get(sid, {}).get("complete") for sid, mine in windows.items() if any(w[0] == tid for w in mine))
-            new = _merged(t.get("tokens"), parts.get(tid, {}), complete, collected_at)
-            if new:
-                t["tokens"] = new
-                count += 1
+    for t in tasks:
+        tid = t.get("id")
+        complete = tid not in unknown and all(
+            reads.get(sid, {}).get("complete") for sid, mine in windows.items() if any(w[0] == tid for w in mine))
+        new = _merged(t.get("tokens"), parts.get(tid, {}), lost, complete, collected_at)
+        if new:
+            t["tokens"] = new
+            count += 1
     everything = all(r["complete"] for r in reads.values())
-    rest = _merged(data.get("tokens_unassigned"), parts.get(None, {}), everything, collected_at)
+    rest = _merged(data.get("tokens_unassigned"), parts.get(None, {}), lost, everything, collected_at)
     if rest:
         data["tokens_unassigned"] = rest
-    return count, everything
+    return count, everything and not lost

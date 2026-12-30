@@ -206,4 +206,5 @@ epo entry does not cover child repos. On a scratch CODEX_HOME copy, adding the e
 | B188 | Delivery readers (open, minor): `ledger.py approve --sprint` records an approval whose request lacks the BASE and TARGET lines that the push gate demands, and the two readers refuse different reply wordings. | HK-CONTEXT review, 2026-12-30 | approve refuses every request and reply the push gate refuses |
 | B189 | Reminders (open, minor): if a record can be neither deleted nor rewritten at compaction, the reminder stays suppressed. | GPT-PM review of HK-CONTEXT, 2026-12-30 | A failed reset shows the reminder again |
 | B190 | ds-help (open, minor): it writes skill commands in slash form; Codex calls a skill as $name. | internal review, 2026-12-30 | The text is right in every client |
+| B191 | Ledger size (open): token collection stores a short hash of every counted request in ledger.json, about 20 bytes each, and hooks read that file. | HK-TOKENS implementation, 2026-12-30 | The growth is measured on a real sprint; the hashes move to a separate file or are dropped for closed sprints if hooks slow down |
 </pre></main></body></html>
