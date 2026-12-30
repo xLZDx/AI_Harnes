@@ -2,7 +2,8 @@
 """Fail-closed adapter for Antigravity workspace hooks.
 
 The adapter translates Antigravity's documented run_command payload into the
-existing local rules gate. It does not launch tools, agents, or model providers.
+existing local rules gate and records the start and end of its subagents. It does
+not launch tools, agents, or model providers.
 """
 from __future__ import annotations
 
@@ -16,6 +17,8 @@ from typing import Any
 
 
 GENERIC_SUBAGENT_TYPES = frozenset({"self", "research", "browser", "image-generator", "general-purpose"})
+CHILD_ID_RE = re.compile(r'"conversationId"\s*:\s*"([0-9a-fA-F-]{8,64})"')
+CHILD_LOG_MAX = 32 * 1024 * 1024
 MALFORMED_COMMAND = "Antigravity run_command was blocked because its command or absolute workspace path is missing or invalid."
 GATE_UNAVAILABLE = "Antigravity run_command was blocked because the local harness rules gate could not evaluate it."
 MALFORMED_WORKSPACE = "Antigravity hook was blocked because its workspace paths are malformed or ambiguous."
@@ -113,6 +116,29 @@ def _normalize(payload: Any) -> dict[str, Any]:
     return normalize(payload)
 
 
+def _visibility():
+    hooks_dir = str(Path(__file__).resolve().parent)
+    if hooks_dir not in sys.path:
+        sys.path.insert(0, hooks_dir)
+    import agent_visibility
+
+    return agent_visibility
+
+
+def _child_conversation(payload: dict[str, Any]) -> str:
+    """The conversation ID of the one subagent this call created, or '' when it is absent or not the only one."""
+    call = payload["toolCall"]
+    sources = [payload.get(k) for k in ("toolResponse", "toolResult", "response", "result", "output")]
+    sources += [call.get(k) for k in ("response", "result", "output")]
+    found: set[str] = set()
+    for item in sources:
+        if item:
+            text = item if isinstance(item, str) else json.dumps(item)
+            found.update(CHILD_ID_RE.findall(text.replace('\\"', '"')))
+    found.discard(str(payload.get("conversationId") or ""))
+    return found.pop() if len(found) == 1 else ""
+
+
 def _record_subagent(event: str, payload: dict[str, Any]) -> None:
     if not isinstance(payload.get("toolCall"), dict):
         return
@@ -120,7 +146,9 @@ def _record_subagent(event: str, payload: dict[str, Any]) -> None:
     args = data["tool_input"]
     specs = args.get("Subagents")
     if not isinstance(specs, list):
-        print("[agent] Antigravity invoke_subagent has no Subagents array; lifecycle evidence not recorded",
+        specs = [args] if isinstance(args.get("TypeName"), str) or isinstance(args.get("Role"), str) else None
+    if specs is None:
+        print("[agent] Antigravity invoke_subagent names no TypeName, Role or Subagents; lifecycle evidence not recorded",
               file=sys.stderr)
         return
     call_id = data["tool_use_id"]
@@ -129,10 +157,7 @@ def _record_subagent(event: str, payload: dict[str, Any]) -> None:
               file=sys.stderr)
         return
     session = data["session_id"]
-    hooks_dir = str(Path(__file__).resolve().parent)
-    if hooks_dir not in sys.path:
-        sys.path.insert(0, hooks_dir)
-    import agent_visibility
+    agent_visibility = _visibility()
 
     for index, spec in enumerate(specs):
         if not isinstance(spec, dict):
@@ -141,9 +166,10 @@ def _record_subagent(event: str, payload: dict[str, Any]) -> None:
             continue
         role = _subagent_role(spec)
         cwd = _subagent_cwd(payload, spec)
-        # Antigravity exposes the parent tool-call ID for both hooks, not a child ID.
+        # Antigravity exposes the parent tool-call ID for both hooks.
         # Derive one stable ID per entry so parallel subagents never collapse into one ledger run.
-        tuid = "ag-" + hashlib.sha256(f"{call_id}:{index}".encode("utf-8")).hexdigest()[:40]
+        # The call ID is unique only inside its conversation.
+        tuid = "ag-" + hashlib.sha256(f"{session}:{call_id}:{index}".encode("utf-8")).hexdigest()[:40]
         if event == "PreToolUse":
             agent_visibility.announce_start(
                 {
@@ -159,10 +185,13 @@ def _record_subagent(event: str, payload: dict[str, Any]) -> None:
                 confirmed=False,
             )
         elif event == "PostToolUse":
-            # Antigravity only reports parent invoke_subagent PostToolUse without per-child exit status or
-            # independently confirmed child role identity, so child execution is recorded as unconfirmed.
+            # This event says that the child was created, not that it finished. With the child's conversation ID the
+            # run stays open until the child's own end is seen; without it the run can never be confirmed.
             raw_resp = data["tool_response"] if isinstance(data["tool_response"], dict) else {}
-            failed = bool(raw_resp.get("isError") or raw_resp.get("error"))
+            failed = bool(payload.get("error") or raw_resp.get("isError") or raw_resp.get("error"))
+            child = _child_conversation(payload) if len(specs) == 1 and not failed else ""
+            if child and agent_visibility.attach_child(tuid, child, _normalize_role(spec.get("TypeName"))):
+                continue
             agent_visibility.announce_stop(
                 {
                     "agent_type": role,
@@ -174,6 +203,65 @@ def _record_subagent(event: str, payload: dict[str, Any]) -> None:
                 status="failed" if failed else "unconfirmed",
                 confirmed=False,
             )
+
+
+def _finish_child(entry: dict[str, Any], cwd: str, completed: bool) -> None:
+    # Only a defined agent type proves the role: `Role` is free text the parent wrote.
+    known = entry.get("spawn_type") == entry.get("type") and entry.get("type") not in GENERIC_SUBAGENT_TYPES
+    _visibility().announce_stop(
+        {
+            "agent_type": entry.get("type"),
+            "agent_id": entry.get("agent_id"),
+            "session_id": entry.get("session"),
+            "tool_use_id": entry.get("tool_use_id"),
+            "cwd": cwd,
+        },
+        client="antigravity",
+        status=("completed" if known else "unconfirmed") if completed else "failed",
+        confirmed=known,
+    )
+
+
+def _stop(payload: Any) -> dict[str, Any]:
+    """The end of a conversation. Only that of a recorded subagent matters; the answer never holds the agent back."""
+    if isinstance(payload, dict) and payload.get("hookEventName") == "Stop" and payload.get("fullyIdle") is True:
+        entry = _visibility().child_entry(str(payload.get("conversationId") or ""))
+        if entry and not entry.get("stop"):
+            completed = payload.get("terminationReason") == "NO_TOOL_CALL" and not payload.get("error")
+            _finish_child(entry, str(payload.get("cwd") or ""), completed)
+    return {}
+
+
+def _reported_and_ended(log: Path, parent: str) -> bool:
+    """The child's own log ends with a final answer (no tool call) and shows its report sent to the parent."""
+    if log.stat().st_size > CHILD_LOG_MAX:
+        return False
+    lines = log.read_text(encoding="utf-8").splitlines()
+    last = json.loads(lines[-1]) if lines else {}
+    if last.get("type") != "PLANNER_RESPONSE" or last.get("status") != "DONE" or last.get("tool_calls"):
+        return False
+    sent = f'Message sent to "{parent}"'
+    rows = (json.loads(line) for line in lines if "Message sent to" in line)
+    return any(r.get("type") == "GENERIC" and r.get("status") == "DONE" and sent in str(r.get("content")) for r in rows)
+
+
+def _finish_reported_children(payload: dict[str, Any]) -> None:
+    """Second source for a child's end when its Stop event was missed: read before the parent's next command runs.
+    The state is compared with the start, so a product change made in between makes the run no evidence."""
+    parent = str(payload.get("conversationId") or "")
+    log = str(payload.get("transcriptPath") or "")
+    if not parent or parent not in log:
+        return
+    for entry in _visibility().load()["agents"]:
+        child = str(entry.get("agent_id") or "")
+        if entry.get("stop") or entry.get("session") != parent or not entry.get("spawn_type") or not child:
+            continue
+        try:
+            ended = _reported_and_ended(Path(log.replace(parent, child)), parent)
+        except (OSError, ValueError, AttributeError):
+            continue
+        if ended:
+            _finish_child(entry, str(payload.get("cwd") or ""), True)
 
 
 def _pre_tool_use(payload: Any) -> dict[str, Any]:
@@ -195,8 +283,16 @@ def _pre_tool_use(payload: Any) -> dict[str, Any]:
             or not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir()):
         return _tool_denial(MALFORMED_COMMAND)
 
-    # Antigravity does not supply the host tools' session or agent role.
     gate_input = {"tool_name": data["tool_name"], "tool_input": data["tool_input"], "cwd": cwd}
+    try:
+        # Antigravity does not name the agent; the conversation is a subagent's when its creation was recorded.
+        entry = _visibility().child_entry(data["session_id"])
+        if entry:
+            gate_input["agent_type"] = str(entry.get("spawn_type") or "agent")
+        else:
+            _finish_reported_children(payload)
+    except Exception as exc:  # unknown caller: the rules of the main session apply
+        print(f"[agent] Antigravity agent state not read: {type(exc).__name__}", file=sys.stderr)
     try:
         reason = _rules_gate_decision(gate_input)
     except Exception:
@@ -244,13 +340,15 @@ def adapt(event: str, payload: Any, workspace_root: Path | None = None,
         return _pre_tool_use(payload)
     if event == "PostToolUse":
         return _post_tool_use(payload)
+    if event == "Stop":
+        return _stop(payload)
     raise ValueError("unsupported Antigravity hook event")
 
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    if not args or args[0] not in {"PreToolUse", "PostToolUse", "PreInvocation", "SessionStart"}:
-        print("Expected PreToolUse, PostToolUse, PreInvocation, or SessionStart.", file=sys.stderr)
+    if not args or args[0] not in {"PreToolUse", "PostToolUse", "PreInvocation", "SessionStart", "Stop"}:
+        print("Expected PreToolUse, PostToolUse, PreInvocation, SessionStart, or Stop.", file=sys.stderr)
         return 2
     event = args[0]
     workspace_root = None

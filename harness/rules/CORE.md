@@ -85,7 +85,7 @@ Before writing a coder's final report, read its required format in `references/c
 - Never use an agent without a role (`general-purpose`) as a reviewer or tester.
 - Agents are chosen once per sprint, at the final task, by `.harness-tools/route.py` from the changed files: 0-4
   reviewers by risk. Choice and reason are written to the ledger. Never launch all agents at once.
-- Every Agent call's description names the agent role. Claude Code and Codex record confirmed lifecycle events with native hooks; Antigravity records `invoke_subagent` requests as `unconfirmed` (per-child completion is not independently attested), and Cline's VS Code/JetBrains extensions have no Harness agent-lifecycle adapter. Do not use Antigravity or Cline sessions as verifiable tester/reviewer-run evidence in the ledger; run verifiable tests/reviews in Claude Code or Codex. `python tools/metrics.py` shows what the installed hooks recorded.
+- Every Agent call's description names the agent role. Claude Code, Codex and Antigravity record confirmed starts and ends with their hooks (Antigravity only for a subagent spawned with a defined agent type in `TypeName`), so tests and reviews run in any of the three count in the ledger. Cline's VS Code/JetBrains extensions have no Harness agent-lifecycle adapter: run them in one of the three. `python tools/metrics.py` shows what the installed hooks recorded.
 - `security-reviewer` is never automatic: only for a trust-boundary change listed in the
   project profile, or on operator request.
 - A reviewer gets the diff file, the changed-file list and the acceptance criteria, not the
@@ -174,7 +174,7 @@ Before writing a coder's final report, read its required format in `references/c
 - A turn does not end while its ledger tasks are open (`session_close_gate`); a task that cannot proceed is marked with
   `ledger.py block <ID> --class OPERATOR|EXTERNAL|PROHIBITED --cause "<verified cause>"`.
 - Never print secret values; change or delete a credential only with proof bound to that same credential (`secret_guard`).
-- Agent start/stop visibility depends on the client adapter: Claude Code uses its lifecycle hooks; Codex writes hook output to stderr, which is logged but NOT confirmed visible to the operator; Antigravity records subagent tool calls. Cline VS Code/JetBrains has no Harness lifecycle hooks because its extensions do not load plugins. `python tools/metrics.py` shows what the hooks did.
+- Agent start/stop visibility depends on the client adapter: Claude Code uses its lifecycle hooks; Codex writes hook output to stderr, which is logged but NOT confirmed visible to the operator; Antigravity records the start and the end of each subagent. Cline VS Code/JetBrains has no Harness lifecycle hooks because its extensions do not load plugins. `python tools/metrics.py` shows what the hooks did.
 - A recommended option of a question the operator leaves unanswered for 10 minutes is accepted, except risk-class questions.
 
 ## Safety

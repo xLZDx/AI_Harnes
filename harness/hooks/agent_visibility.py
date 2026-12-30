@@ -628,6 +628,33 @@ def announce_start(data: dict, client: str, model: str = "", effort: str = "", s
         pass
 
 
+def child_entry(agent_id: str) -> dict | None:
+    """The recorded run of the subagent with this ID, live or archived; None when there is none."""
+    if not agent_id:
+        return None
+    for e in load()["agents"]:
+        if e.get("agent_id") == agent_id:
+            return e
+    return _history_find(agent_id)[0]
+
+
+def attach_child(tool_use_id: str, agent_id: str, spawn_type: str) -> bool:
+    """Name the subagent an open start belongs to, for a client that reports the ID only after the spawn (Antigravity).
+    `spawn_type` is the agent type the client was asked for. False when nothing was recorded."""
+    def apply(d: dict):
+        if any(e.get("agent_id") == agent_id for e in d["agents"]):
+            return False
+        for e in d["agents"]:
+            if e.get("tool_use_id") == tool_use_id and not e.get("stop") and not e.get("agent_id"):
+                e["agent_id"], e["spawn_type"], e["activity"] = agent_id, spawn_type, time.time()
+                return True
+        return False
+    try:
+        return mutate(apply)
+    except Exception:
+        return False
+
+
 def touch(data: dict) -> None:
     """A hook ran for a tool call made BY a subagent (the payload carries its agent_type): that proves it is alive now.
     Sets `activity` on the oldest unfinished entry of that type, so the state becomes ACTIVE_CONFIRMED. Silent on any error."""

@@ -85,7 +85,7 @@ client-specific because each client exposes different lifecycle events:
 | --- | --- | --- | --- |
 | Claude Code | Yes | Full generated hook set | Start/stop hooks |
 | Codex | Yes | Full generated hook set | Start/stop hooks; hooks must be trusted in Codex settings |
-| Antigravity | Yes | Session rules, shell policy and subagent tool hooks | Records each `invoke_subagent` entry from the documented `Subagents` array |
+| Antigravity | Yes | Session rules, shell policy, subagent and stop hooks | Start at `invoke_subagent`, end at the subagent&#x27;s own `Stop` event (or its log); confirmed only for an agent type in `TypeName` |
 | Cline VS Code/JetBrains extension | Yes | Project Git hooks and Cline rules/skills; Cline plugins are not supported by these extensions | No Harness lifecycle hook in this adapter; use Claude Code or Codex to run required testers/reviewers and record their evidence |
 
 The Cline CLI, SDK and Kanban support plugins, but the current Harness Cline
@@ -147,7 +147,7 @@ directory. Hook paths are absolute: regenerate the configuration if you move the
 The build and exporter do not open Antigravity or call Gemini.
 
 The adapter checks Antigravity shell calls (`run_command`) with the existing Harness command
-rules, records `invoke_subagent` starts and completions, and delegates permitted
+rules (a command of a subagent is judged by that subagent&#x27;s role), records subagent starts and ends, and delegates permitted
 calls to Antigravity&#x27;s permission system. Set up the project
 ledger and authoritative Git push check with `--install-project` if they are not already
 installed. The shared rules specify Gemini 4 Hydrogen Medium and Gemini 4 Neon Low by task.

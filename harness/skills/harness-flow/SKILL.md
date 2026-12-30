@@ -22,9 +22,9 @@ Two planning levels only: a sprint and the tasks inside it. Epics exist only as 
 ## /verify
 The ledger requires a recorded, independently confirmed start and finish for the tester in the same
 repository, bound to the exact tested tree (pre-commit) or after the relevant product-code commit.
-Claude Code and Codex record these events through native lifecycle hooks. Antigravity and Cline
-cannot independently confirm per-child execution, so run testers and reviewers in Claude Code or
-Codex when verifiable lifecycle evidence is required.
+Claude Code, Codex and Antigravity record these events through their hooks. In Antigravity spawn the
+tester or reviewer with its agent type in `TypeName`; a role written only in `Role` is not evidence.
+Cline has no such hooks, so run testers and reviewers in one of the other three clients.
 Where the repository has `harness-runner.json`, the test agent runs `python .harness-tools/ledger.py run-tests <task> --by <role> -- <files>` while its run is open; then record verify.
 
 1. `functional-test-reviewer` writes and runs tests from the task's acceptance criteria and run instructions, not from the diff. Expected values come only from spec examples or an independent formula.

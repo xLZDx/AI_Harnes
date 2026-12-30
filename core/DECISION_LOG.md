@@ -2210,3 +2210,8 @@ PR 49 merged at approved head 1651d219 (GPT-PM request 1e1fb9ed), merge commit d
 
 ## 2026-12-30 HK-CLOSE: the harder seeded set was run
 All four reviewer roles found 13 of 13; the reviewer routing stays as it is.
+
+## 2026-12-31 HK-AG-1: Antigravity subagents get their role and a confirmed end
+Operator order: fix the harness, leave PDCC alone. Symptom: in Antigravity a tester was refused as "the main session" and `ledger.py approve` found no confirmed reviewer run. Cause, checked in the files: the version installed until 2026-12-29 held hand-made code that read `TypeName` and mapped the child's conversation to its role; that code was never in this source, and the installations from 2026-12-29 evening on replaced it (11 of 11 children mapped before, 0 of 12 after; the first new refusal is at 23:05 that day). The source read only a `Subagents` array, which none of about 320 real calls has, so nothing was recorded at all.
+Decision: read the single form; tie the child's conversation ID to its open run in agents/active.json (no second role file); judge a child's command by its `TypeName`; end the run at the child's `Stop` event with `fullyIdle` and NO_TOOL_CALL. If that event is missed, the parent's next command reads the child's own log (all 300 child logs end with a final answer; 299 show the report sent). Only a defined agent type counts, because `Role` is free text of the parent. Rejected: the old separate roles.json (a second unguarded store) and calling a run finished at PostToolUse (that event only says the child was created).
+NOT_RUN: a live Antigravity session with the new hooks; starting one spends Gemini quota. That `Stop` fires for a subagent is documented only for conversations in general, hence the second source.

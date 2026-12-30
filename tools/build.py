@@ -611,6 +611,7 @@ def antigravity_hook_group(runtime: Path, python: str, workspace_root: Path | No
         "PostToolUse": [
             {"matcher": "^invoke_subagent$", "hooks": [handler("PostToolUse")]},
         ],
+        "Stop": [handler("Stop")],
     }
     if workspace_root is not None:
         group["SessionStart"] = [handler("SessionStart")]

@@ -1375,7 +1375,7 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
     if not runs:
         sys.exit(f"ledger: no confirmed finished {role} agent run bound to {task_commit[:12]} is recorded; {what} needs one "
                  + _unfinished_runs(agent_entries, role, here, since) +
-                 "(Claude Code or Codex lifecycle hooks record confirmed START/STOP; Antigravity/Cline runs are unconfirmed). "
+                 "(the hooks of Claude Code, Codex and Antigravity record confirmed START/STOP; in Antigravity the role must be the TypeName; Cline has none). "
                  "Run that agent in a supported client, then record the result.")
     if accepted is not None:
         accepted.extend(runs)
