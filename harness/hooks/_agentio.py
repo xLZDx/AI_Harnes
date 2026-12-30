@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -1484,35 +1485,50 @@ def _shown_file(session_id, kind: str) -> Path:
     return state_dir("shown_reminders") / f"{sid}.{kind}"
 
 
-def first_showing(kind: str, session_id, text: str) -> bool:
-    """False only when this session is known to have been given exactly this text since its last compaction.
-    No session id and a missing, damaged or unwritable state file all mean "show it"."""
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
+def already_shown(kind: str, data: dict, text: str) -> bool:
+    """True only when this Claude Code session is known to have been given exactly this text since its last compaction.
+    Codex (nobody has verified that it runs PreCompact in a live session), no session id and a missing, damaged or
+    unreadable state file all mean "show it"."""
+    session_id = data.get("session_id")
+    if not session_id or client(data) == "codex":
+        return False
+    try:
+        return _shown_file(session_id, kind).read_bytes() == _digest(text).encode("ascii")
+    except OSError:
+        return False
+
+
+def remember_shown(kind: str, data: dict, text: str) -> None:
+    """Record a text after it was printed."""
+    session_id = data.get("session_id")
     if not session_id:
-        return True
-    path = _shown_file(session_id, kind)
-    digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+        return
     try:
-        if path.read_bytes() == digest.encode("ascii"):
-            return False
+        atomic_write_text(_shown_file(session_id, kind), _digest(text))
     except OSError:
         pass
-    try:
-        atomic_write_text(path, digest)
-    except OSError:
-        pass
-    return True
 
 
-def forget_shown(session_id) -> None:
-    """Show this session's reminders again (called before a context compaction)."""
+def forget_shown(session_id, kind: str = "*") -> None:
+    """Show this session's reminders again (before a context compaction, or when one has nothing left to report)."""
     if not session_id:
         return
     prefix = _shown_file(session_id, "").name
-    for path in state_dir("shown_reminders").glob(prefix + "*"):
+    for path in state_dir("shown_reminders").glob(prefix + kind):
         try:
             path.unlink()
-        except OSError:
+        except FileNotFoundError:
             pass
+        except OSError as e:
+            try:
+                path.write_bytes(b"")  # an empty record matches no text
+            except OSError:
+                pass
+            sys.stderr.write(f"reminder record {path} could not be removed ({type(e).__name__})\n")
 
 
 def atomic_write_text(path, text: str, retries: int = 5) -> None:

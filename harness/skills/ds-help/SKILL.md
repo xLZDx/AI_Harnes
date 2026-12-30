@@ -8,4 +8,4 @@ disable-model-invocation: true
 
 The project and Harness rules control tool use, review, and delivery.
 
-Use `ds-sharpen` for unclear acceptance criteria, `ds-plan-loop` to sequence work, `ds-unstick` for a repeated failure, `ds-blast-radius` to trace impact and `ds-catchup` to summarize progress. Use the project’s canonical Harness workflow for delivery.
+You cannot invoke the other `ds-*` skills yourself. Tell the operator which command to run: `/ds-sharpen` for unclear acceptance criteria, `/ds-plan-loop` to sequence work, `/ds-unstick` for a repeated failure, `/ds-blast-radius` to trace impact and `/ds-catchup` to summarize progress. Use the project’s canonical Harness workflow for delivery.

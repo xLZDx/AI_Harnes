@@ -1246,4 +1246,8 @@ HK-CONTEXT.3 | SHORTCOMING | 29 skills meant only for the operator stayed in the
 HK-CONTEXT.2 | FAILURE | A whole section was moved on demand with three prohibitions inside it; the tester&#x27;s sentence check found one. Layer: author. Rule: before moving text out of the permanent rules, every sentence with never, do not or every is listed and stays.
 
 HK-CONTEXT.4 | SHORTCOMING | The stricter approve condition broke the request fixtures of eight old test files. Layer: author. Rule: a new condition on a shared input is searched for in the tests before the commit.
+
+HK-CONTEXT.1 | FAILURE | Suppressing a repeated reminder relied on PreCompact clearing the record in a client where nobody had seen that event fire. Layer: internal review. Rule: an output is suppressed only where the event that restores it has been seen to work.
+
+HK-CONTEXT.3 | SHORTCOMING | Skills were hidden with a key only Claude Code is known to read. Layer: author. Rule: a setting is written per client, with each client&#x27;s own documented mechanism.
 </pre></main></body></html>

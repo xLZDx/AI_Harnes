@@ -1609,7 +1609,12 @@ def find_pm_review(request_id: str, h: str, project: str, scope: str | None = No
         return None, f"the {verdict} reply to {request_id} names HEAD {', '.join(heads) or '(none)'}, not {h[:12]}", None
     if scope is not None and (len(heads) != 1 or heads[0].lower() != h.lower()):
         return None, f"scoped reply to {request_id} must name the full HEAD {h}", None
-    if full_request_head:  # what the push gate demands of the request (harness/hooks/_pm_approval.py)
+    if full_request_head:  # what the push gate demands of request and reply (harness/hooks/_pm_approval.py)
+        answered = REQUEST_HEAD_LINE.findall(text)
+        if r.get("correlated") is not True:
+            return None, f"the latest reply to {request_id} is not marked `correlated: true`", None
+        if not answered or not all(h.startswith(x.lower()) for x in answered):
+            return None, f"the {verdict} reply to {request_id} has no line that is only `HEAD: {h}`", None
         named = REQUEST_HEAD_LINE.findall(out_text)
         if requests != 1 or len(named) != 1 or named[0].lower() != h.lower():
             return None, f"request {request_id} must be one review request naming exactly one full `HEAD: {h}`", None
