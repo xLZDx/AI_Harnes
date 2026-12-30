@@ -2072,3 +2072,7 @@ Decision: find with -delete or -exec rm, PowerShell -Path:value and assignments 
 ## 2026-12-30 HK-EVIDENCE: reviewer findings fixed, tests added
 
 Decision: all findings of code-reviewer, silent-failure-hunter and python-reviewer are fixed in one batch (errors isolated per target and segment, index-only and dry-run git commands allowed, the minor parsing items). New tests tests/test_hk_evidence.py and tests/test_hk_evidence_adversarial.py. Changed existing test tests/test_s54_hook_group.py: cases c1 and c6 compare against build ref f2ec681, which predates this hook, so they leave out only evidence_guard.py and assert it is the single added Codex entry; no other check is weakened.
+
+## 2026-12-30 HK-EVIDENCE: second review round, five more shell forms closed
+
+Decision: the delta review of e8769d0 found two bypasses (a PowerShell line ending in a here-string opener dropped the rest of the command; tar -cf could overwrite a protected file) and three smaller ones; all five are fixed in harness/hooks/evidence_guard.py.

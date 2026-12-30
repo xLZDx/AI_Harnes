@@ -344,26 +344,53 @@ class Guard:
 # ---- shell -------------------------------------------------------------------------------------------------------
 
 def _drop_here_strings(cmd: str) -> str:
-    """A here-string body is data; of an expandable one only the $(...) parts run."""
+    """A here-string body is data; of an expandable one only the $(...) parts run. An opener counts only outside
+    quotes and comments and only with its terminator; otherwise the lines stay for analysis."""
     if "@'" not in cmd and '@"' not in cmd:
         return cmd
     from rules_gate import extract_subst
-    out, body, quote = [], [], ""
-    for line in cmd.split("\n"):
-        if not quote:
-            end = line.rstrip()
-            if end.endswith(("@'", '@"')):
-                quote, body = end[-1], []
-                out.append(end[:-2] + "x")
-            else:
-                out.append(line)
-        elif line.startswith(quote + "@"):
-            if quote == '"':
-                out[-1] += "".join(f" $({i})" for i in extract_subst("\n".join(body).replace("'", " "))[1])
-            out[-1] += line[2:]
-            quote = ""
-        else:
-            body.append(line)
+    lines = cmd.split("\n")
+    out, quote, block, n = [], "", False, 0
+    while n < len(lines):
+        line, kept, i, opener = lines[n], [], 0, ""
+        n += 1
+        while i < len(line):
+            ch, two = line[i], line[i:i + 2]
+            if block:
+                block = two != "#>"
+                i += 1 if block else 2
+                continue
+            if ch == "`" and quote != "'":
+                kept.append(two)
+                i += 2
+                continue
+            if quote:
+                quote = "" if ch == quote else quote
+            elif two == "<#":
+                block = True
+                i += 2
+                continue
+            elif ch == "#" and (not i or line[i - 1] in " \t;(){}|"):
+                break
+            elif two in ("@'", '@"') and not line[i + 2:].strip():
+                opener = two[1]
+                break
+            elif ch in "\"'":
+                quote = ch
+            kept.append(ch)
+            i += 1
+        text = "".join(kept)
+        if opener:
+            end = next((j for j in range(n, len(lines)) if lines[j].startswith(opener + "@")), None)
+            text += "x"
+            if end is not None:
+                if opener == '"':
+                    body = "\n".join(lines[n:end]).replace("'", " ")
+                    text += "".join(f" $({inner})" for inner in extract_subst(body)[1])
+                lines[end] = text + lines[end][2:]
+                n = end
+                continue
+        out.append(text)
     return "\n".join(out)
 
 
@@ -451,6 +478,39 @@ def _split_args(args: list[str]) -> tuple[list[str], dict[str, list[str]], list[
     return pos, values, flags
 
 
+def _tar_targets(args: list[str]) -> list[tuple[str, bool]]:
+    """Create, append and update write the -f file; extract writes into -C and over the members it names."""
+    letters, files, dirs, members, want = set(), [], [], [], []
+    for n, a in enumerate(args):
+        if want:
+            want.pop(0).append(a)
+        elif a.startswith("--"):
+            key, eq, value = a.partition("=")
+            letters.add({"--create": "c", "--append": "r", "--update": "u", "--extract": "x", "--get": "x"}.get(key, ""))
+            dest = {"--file": files, "--directory": dirs}.get(key)
+            if dest is not None:
+                dest.append(value) if eq else want.append(dest)
+        elif a.startswith("-") and len(a) > 1 or not n:  # `tar cf x` has no dash; its values follow in order
+            bundle = a.lstrip("-")
+            for i, ch in enumerate(bundle):
+                letters.add(ch)
+                dest = {"f": files, "C": dirs}.get(ch)
+                if dest is None:
+                    continue
+                if a.startswith("-") and bundle[i + 1:]:
+                    dest.append(bundle[i + 1:])
+                    break
+                want.append(dest)
+        else:
+            members.append(a)
+    out = [(f, False) for f in files if f != "-"] if letters & {"c", "r", "u"} else []
+    if "x" in letters:
+        out += [(d, False) for d in dirs]
+        out += [(f"{d.rstrip('/')}/{m}" if d and not os.path.isabs(m) else m, True)
+                for m in members for d in (dirs or [""])]
+    return out
+
+
 def _targets(name: str, args: list[str], cwd: str, ps: bool) -> list[tuple[str, bool]]:
     """(target, parent-check) pairs that a command writes, moves or removes."""
     if ps:  # -Path:x is -Path x; a switch such as -Confirm:$false has no path
@@ -489,8 +549,9 @@ def _targets(name: str, args: list[str], cwd: str, ps: bool) -> list[tuple[str, 
         return out
     if name == "attrib" and not any(re.fullmatch(r"[+-][A-Za-z]", a) for a in args):
         return []
-    if name == "icacls" and not any(ICACLS_WRITE_RE.match(a) for a in args):
-        return []
+    if name == "icacls":
+        saved = [(args[i + 1], False) for i, a in enumerate(args[:-1]) if a.lower() == "/save"]
+        return saved + ([(a, False) for a in pos] if any(ICACLS_WRITE_RE.match(a) for a in args) else [])
     if name in WRITE_ALL:
         return [(a, False) for a in pos]
     if name in WRITE_FIRST:
@@ -505,14 +566,8 @@ def _targets(name: str, args: list[str], cwd: str, ps: bool) -> list[tuple[str, 
         return [(a, False) for a in pos]
     if name == "dd":
         return [(a[3:], False) for a in args if a.startswith("of=")]
-    if name == "tar":  # -C (also bundled, -xC) is written into only when extracting
-        extract = any(a in ("--extract", "--get") or re.fullmatch(r"-[A-Za-wyz]*x[A-Za-z]*", a) for a in args) \
-            or bool(args) and not args[0].startswith("-") and "x" in args[0]
-        if not extract:
-            return []
-        out = [(args[i + 1], False) for i, a in enumerate(args[:-1])
-               if a == "--directory" or re.fullmatch(r"-[A-Za-z]*C", a)]
-        return out + [(v, False) for v in values.get("--directory", []) if "--directory" not in args]
+    if name == "tar":
+        return _tar_targets(args)
     if name in OUTPUT_FLAGS:
         return [(v, False) for f in OUTPUT_FLAGS[name] for v in values.get(f, [])]
     return []
@@ -642,7 +697,8 @@ def _git(guard: Guard, args: list[str], cwd: str):
         return None
     if sub in ("checkout", "restore", "reset", "stash", "merge", "rm", "mv", "clean"):
         opts = rest[:rest.index("--")] if "--" in rest else rest
-        short = "".join(a[1:] for a in opts if re.fullmatch(r"-[A-Za-z]+", a))
+        short = "".join(a[1:].split("s")[0] if sub == "restore" else a[1:]  # after -s comes its value
+                        for a in opts if re.match(r"-[A-Za-z]", a) and (sub == "restore" or a[1:].isalpha()))
         if sub in ("clean", "rm", "mv") and ("n" in short.split("e")[0] or "--dry-run" in opts):
             return None
         if sub == "rm" and "--cached" in opts:
