@@ -15,7 +15,8 @@ by five. Raw findings: `bench/bench2_results_2026-12-30.json`.
 
 All four found the same ten defects and all four rated the same one (v05 D2) too low.
 
-**What it shows.** On small single-file cases the four roles are interchangeable: one of them finds what four find.
+**What it shows.** In this one run all four roles found the ten seeded defects. It does not show equal detection of
+other defects, equal severity judgement or repeatable results, and their further findings differed.
 
 **What it does not show.** The set is saturated, so it cannot rank the roles. It has no multi-file change, no shell
 or gate code and no test review. In sprints HK-EVIDENCE and HK-RUNNER the roles did differ: for example the
@@ -29,7 +30,7 @@ characters by one agent run (`code-explorer`); not checked by a second reader.
 
 | Category | Count | Share |
 |---|---|---|
-| Product code behaviour | 133 | 83 % |
+| Product code behaviour (preliminary) | 133 | 83 % |
 | Documentation, plan or policy text | 7 | 4 % |
 | Missing or wrong tests | 1 | 1 % |
 | Missing evidence or provenance | 2 | 1 % |
@@ -43,11 +44,17 @@ are mostly about wording or evidence is not supported.
 ## Recommendation (a change of routing needs the operator's decision)
 
 1. Keep the external review: its negative verdicts are mostly about code.
-2. For a change in one area of ordinary code, one internal reviewer is enough; keep two or more for gates, hooks,
-   the ledger and other code that decides what is allowed.
+2. Keep the current routing. "One internal reviewer for ordinary code" is a hypothesis for a controlled trial, not
+   a result of this measurement.
 3. Build a harder set before cutting further: multi-file changes and gate-bypass cases taken from the defects of
    2026-12-30.
 
 ## Not done
 
 Calling the external reviewer through a paid API with a JSON answer needs the operator's separate consent.
+
+## Limits named by the external review of 2026-12-30
+
+The classification read only the first 1100 characters of each verdict, gave one category per verdict, counted
+repeated rounds separately and its per-verdict lists are not stored, so 83 % is a preliminary figure. The raw results
+file keeps tokens divided by case, not the run totals; model version, effort and prompts are not recorded.
