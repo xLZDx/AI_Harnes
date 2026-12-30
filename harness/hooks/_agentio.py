@@ -1485,19 +1485,28 @@ def _shown_file(session_id, kind: str) -> Path:
     return state_dir("shown_reminders") / f"{sid}.{kind}"
 
 
+def _forgotten_file(path: Path) -> Path:
+    """Second place to mark a record that forget_shown could neither delete nor rewrite."""
+    return state_dir("forgotten_reminders") / path.name
+
+
 def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
 
 
 def already_shown(kind: str, data: dict, text: str) -> bool:
     """True only when this Claude Code session is known to have been given exactly this text since its last compaction.
-    Codex (nobody has verified that it runs PreCompact in a live session), no session id and a missing, damaged or
-    unreadable state file all mean "show it"."""
+    Codex (nobody has verified that it runs PreCompact in a live session), no session id, a record marked as forgotten
+    and a missing, damaged, unreadable or unwritable state file all mean "show it"."""
     session_id = data.get("session_id")
     if not session_id or client(data) == "codex":
         return False
     try:
-        return _shown_file(session_id, kind).read_bytes() == _digest(text).encode("ascii")
+        path = _shown_file(session_id, kind)
+        if _forgotten_file(path).exists():
+            return False
+        with path.open("r+b") as fh:  # a record that cannot be rewritten could not be forgotten either
+            return fh.read() == _digest(text).encode("ascii")
     except OSError:
         return False
 
@@ -1508,7 +1517,9 @@ def remember_shown(kind: str, data: dict, text: str) -> None:
     if not session_id:
         return
     try:
-        atomic_write_text(_shown_file(session_id, kind), _digest(text))
+        path = _shown_file(session_id, kind)
+        atomic_write_text(path, _digest(text))
+        _forgotten_file(path).unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -1527,7 +1538,10 @@ def forget_shown(session_id, kind: str = "*") -> None:
             try:
                 path.write_bytes(b"")  # an empty record matches no text
             except OSError:
-                pass
+                try:
+                    _forgotten_file(path).write_bytes(b"")
+                except OSError:
+                    pass
             sys.stderr.write(f"reminder record {path} could not be removed ({type(e).__name__})\n")
 
 

@@ -1476,7 +1476,9 @@ def collect_usage(report: bool = False) -> bool:
     the recompute runs under it. A failure never fails the command that triggered it: it is noted, recorded in the
     ledger as `usage_error` until a later good collection, and answered with False."""
     started = dt.datetime.now(dt.timezone.utc).astimezone().isoformat(timespec="microseconds")
-    later = lambda value: bool(value) and dt.datetime.fromisoformat(value) > dt.datetime.fromisoformat(started)
+    # later than this collection's start; a time later than the current one is invalid and blocks nothing
+    later = lambda value: bool(value) and (dt.datetime.fromisoformat(started) < dt.datetime.fromisoformat(value)
+                                           <= dt.datetime.now(dt.timezone.utc))
     try:
         here = str(Path(__file__).resolve().parent)
         if here not in sys.path:  # `python -I` leaves the script folder out

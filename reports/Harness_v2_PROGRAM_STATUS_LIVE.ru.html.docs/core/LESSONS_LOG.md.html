@@ -1288,4 +1288,14 @@ HK-TOKENS.2 | SUCCESS | Each new case was run against the code before the fix an
 HK-TOKENS.2 | FAILURE | Three versions of a rule that guessed which task a shared review round belongs to each had a hole. Layer: author. Rule: shared work is reported as shared; no heuristic splits it.
 
 HK-TOKENS.2 | SHORTCOMING | Removing review events from the check also dropped the out-of-order case. Layer: author; found by the tester. Rule: when an event kind is removed from a check, each thing the check caught with it is listed.
+
+HK-TOKENS.2 | SHORTCOMING | One sprint needed five rounds of fixes to the completeness flag, each found after the previous round was accepted. Layer: design; the attribution rules were written before the flow&#x27;s real event order was listed. Rule: a rule over events starts from a table of the flow&#x27;s event orders, and the tests cover the table.
+
+HK-FIX.1 | SUCCESS | Independent document steps are done while the implementer works. Rule: waiting for an agent is not idle time.
+
+HK-FIX.1 | SUCCESS | Deferred findings were closed the same night from their backlog rows. Rule: a backlog row states the done condition.
+
+HK-FIX.2 | SUCCESS | A failure path named by the external reviewer got its own handling. Rule: a suppression fails towards showing.
+
+HK-FIX.1 | SHORTCOMING | A report sentence claimed more than the code does. Layer: author; found by the tester. Rule: a sentence about a rule carries the rule&#x27;s whole condition.
 </pre></main></body></html>

@@ -2046,4 +2046,14 @@ HK-TOKENS tests for the window rule (2026-12-30, at 446cd1a): three new cases, r
 HK-TOKENS, final internal round at ec72b59 (2026-12-30): python-reviewer not accepted, the review extension could put the whole sprint review round on the task recorded first. The extension is removed: a task figure covers its work from start to verify; a review recorded after that does not make it incomplete and its usage stays unassigned, which the report says. Rejected: a fourth heuristic for splitting a shared round.
 
 HK-TOKENS tests for the shared-review rule (2026-12-30): test_hk_tokens_ledger changed on purpose -- a late review no longer marks a task incomplete or widens its window, and a whole review round stays unassigned; the old cases that expected the extension were updated, no other assertion weakened. One red case showed that a review recorded before the task&#x27;s start was also ignored; the code was fixed, not the test.
+
+HK-TOKENS delivered and installed (2026-12-30). PR 43 merged at cdb92e3, approved head 6a9635d (GPT-PM request 01346ba5; its remaining MAJOR is non-blocking by GPT&#x27;s own verdict and is B195). The first full-sprint approval (request 08c69522, at 4b8afeb) carried three accounting defects and was not used. Installed with snapshots D:/Backup/harness-snap-20261230-tokens-{claude,codex,cline,antigravity}; drift check exits 0. Project tools updated in 23 of 24 projects (ERP_MCP keeps its own version, B186); old copies in D:/Backup/harness-snap-20261230-tokens-project-tools.
+
+Documents while HK-FIX is coded (2026-12-30): a draft design for protecting the evidence files (docs/DESIGN_EVIDENCE_PROTECTION.md, proposal 3; recommended first step is deny rules plus adversarial tests, a separate Windows account would be the operator&#x27;s action); B186 compared.
+
+HK-FIX.1 (2026-12-30): B195-B197 fixed: events without a session mark the task incomplete, an early accepted review is judged across sessions, a future collection time is invalid, the report sentence names the exception.
+
+HK-FIX.2 (2026-12-30): a reminder record that cannot be reset is shown again (B189).
+
+HK-FIX tests (2026-12-30, at ba06e76): six files, 133 cases, 0 failed; new cases red on cdb92e3. Changed on purpose: the older-read case no longer uses a year-2099 time, which is now invalid (B197). The report sentence was too broad (tester) and now names the open window.
 </pre></main></body></html>
