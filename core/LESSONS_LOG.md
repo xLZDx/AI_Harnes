@@ -1352,3 +1352,6 @@ Facts: three external rounds; the accepted version removed a configurable comman
 
 ## 2026-12-30 HK-MEASURE: SHORTCOMING the seeded set is too easy to rank reviewers
 Facts: all four roles found all ten defects. Root cause: single-file textbook cases. Layer: author of the set. Rule: a benchmark that every candidate passes fully does not support removing a candidate.
+
+## 2026-12-30 HK-V1: FAILURE the drift check compared four of the installed files
+Facts: the audit reported projects as current while eight installed tools, the lesson modules and report assets were never compared. Root cause: a second hand-kept list. Layer: author, earlier sprints. Rule: a check of installed files takes its list from the installer.

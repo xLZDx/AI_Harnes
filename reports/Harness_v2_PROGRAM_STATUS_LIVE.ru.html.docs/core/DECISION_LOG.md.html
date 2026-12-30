@@ -2130,4 +2130,8 @@ PR 46 merged at 3f01d9b, approved head 6089f1b (GPT-PM request e8769926 after tw
 ## 2026-12-30 HK-MEASURE: reviewers measured, routing not changed
 
 Decision: proposal 5 is done as measurement: seeded-defect run of four reviewer roles and a classification of 160 negative external verdicts, in docs/REVIEWER_MEASUREMENT_2026-12-30.md. The routing rules are not changed: the report says to decide after measuring, the set is saturated, and the change is the operator&#x27;s. Rejected: running the benchmark through a separately billed API.
+
+## 2026-12-30 HK-V1: the drift command covers every installed file
+
+Decision: tools/audit_projects.py takes the installed-file lists from tools/build.py instead of its own list of four, and gets --drift, which prints only what differs and exits 1, 0 or 2. The audit&#x27;s TOOL_FILES name stays because a test uses it.
 </pre></main></body></html>

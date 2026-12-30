@@ -33,12 +33,13 @@ HERE = Path(__file__).resolve().parent
 HARNESS = HERE.parent
 sys.path.insert(0, str(HERE))
 
+import build as installer  # noqa: E402
 import workflow_guard  # noqa: E402
 
 HOME = Path.home()
 SKIP = {"virtual_marketing_company"}
 COLS = ["hooks_path", "tools_current", "prepush_current", "ci_local", "ci_github", "ledger_whole", "gates_live", "client_cfg", "kill_switch"]
-TOOL_FILES = ["ledger.py", "report.py", "workflow_guard.py", "plan_ledger.py"]
+TOOL_FILES = installer.TOOL_FILES
 BAD = set(workflow_guard.BAD)
 AUDIT_TMP = Path(r"D:\tmp\harness_audit")
 DENY_CMDS = ["npm test", "npx vitest", "npm run lint", "tsc --noEmit", "npm run verify", "pytest", "gh workflow run ci.yml", "git push"]
@@ -134,11 +135,15 @@ def chk_hooks_path(d: Path):
 def chk_tools_current(d: Path):
     t = d / ".harness-tools"
     missing, stale = [], []
-    for n in TOOL_FILES:
+    # (name under .harness-tools, source), from the installer's own lists
+    installed = [(n, installer.ROOT / "tools" / n) for n in TOOL_FILES]
+    installed += [(n, installer.SRC / "hooks" / n) for n in installer.LESSON_MODULES]
+    installed += [(f"report/{n}", installer.SRC / "report" / n) for n in installer.REPORT_ASSETS]
+    for n, src in installed:
         f = t / n
         if not f.is_file():
             missing.append(n)
-        elif f.read_bytes() != (HERE / n).read_bytes():
+        elif f.read_bytes() != src.read_bytes():
             stale.append(n)
     if missing or stale:
         return FAIL, "; ".join(x for x in (("missing " + ", ".join(missing)) if missing else "", ("stale " + ", ".join(stale)) if stale else "") if x)
@@ -1220,6 +1225,32 @@ def render_installed(result: dict) -> str:
     return "\n".join(lines)
 
 
+def drift(root: Path, build: Path, home: Path) -> int:
+    """Print only what differs: project tools against the sources, installed clients against the build."""
+    lines = []
+    try:
+        for d in discover(root):
+            status, why = chk_tools_current(d)
+            if status == FAIL:
+                lines.append(f"{d.name}: {why}")
+        for client, r in audit_installed(build, home).items():
+            if r["status"] != "stale":
+                continue
+            found = [f"{k} {name}/{f}" for name, g in r["groups"].items() for k in ("differs", "missing") for f in g[k]]
+            reg = r.get("registration", {})
+            found += [reg["error"]] if reg.get("error") else []
+            found += [f"registration {k} {e}" for k in ("missing", "repeated") for e in reg.get(k, ())]
+            found += [f"dropped but installed {i}" for i in r.get("dropped", ())]
+            found += [f"rules copy {c['state']} {c['path']}" for c in r["rules_copies"] if c["state"] != "equal"]
+            lines.append(f"{client}: " + "; ".join(found))
+    except (ValueError, OSError) as e:
+        print(f"audit_projects: {e}", file=sys.stderr)
+        return 2
+    if lines:
+        print("\n".join(lines))
+    return 1 if lines else 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root", default=r"D:\Repo")
@@ -1227,13 +1258,16 @@ def main(argv=None) -> int:
     ap.add_argument("--no-github", action="store_true")
     ap.add_argument("--project", help="audit one row by name (project dir name, claude-home or codex-home)")
     ap.add_argument("--clients", action="store_true", help="compare the installed clients with a build (only this)")
-    ap.add_argument("--build", type=Path, default=HARNESS / "out", help="with --clients: tools/build.py output")
-    ap.add_argument("--home", type=Path, default=HOME, help="with --clients: user home holding the installs")
+    ap.add_argument("--drift", action="store_true", help="print only drifted project tools and installed clients")
+    ap.add_argument("--build", type=Path, default=HARNESS / "out", help="with --clients/--drift: tools/build.py output")
+    ap.add_argument("--home", type=Path, default=HOME, help="with --clients/--drift: user home holding the installs")
     a = ap.parse_args(argv)
-    if a.clients:
+    if a.clients or a.drift:
         if not a.home.is_dir():
             print(f"audit_projects: --home {a.home} does not exist or is not a folder", file=sys.stderr)
             return 2
+        if a.drift:
+            return drift(Path(a.root), a.build.resolve(), a.home.resolve())
         try:
             result = audit_installed(a.build.resolve(), a.home.resolve())
         except (ValueError, OSError) as e:
