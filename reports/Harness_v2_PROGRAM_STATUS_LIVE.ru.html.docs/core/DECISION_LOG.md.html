@@ -2179,4 +2179,7 @@ Unreadable paths, an incomplete build and duplicate registrations give exit 2 or
 
 ## 2026-12-30 HK-CLOSE: tests and the four defects they found
 Fixed: a patch through local_shell_call passed the plan gate (apply_patch added to the mutating list); a Claude 3 Sonnet pin passed the floor; an infinite timeout exited as CHANGES_REQUESTED; an unreadable .git/config made --drift report intact. Changed existing test test_s54_hook_group.py: allow the intended event_log.py PostToolUse registration and pin the event and tools of both post-base hooks. The evidence guard refused a sed script that only edited tools/audit_projects.py (false positive, to backlog).
+
+## 2026-12-30 HK-CLOSE: review findings fixed
+Four reviewers (code, silent-failure, Python, reliability): no blocker, one major (the account script&#x27;s undo stopped at the first failure), minors fixed in one batch. Decision: a failing run of a task&#x27;s own tests revokes its pass on any head that contains the task commit, recorded or not; a head without the code does not.
 </pre></main></body></html>

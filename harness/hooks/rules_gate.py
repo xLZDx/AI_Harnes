@@ -588,8 +588,8 @@ def classify_plain(tokens: list[str], cwd: str, depth: int = 0, command_env: boo
         return classify(args, cwd, depth + 1, True) if b in ("pnpm", "yarn", "bun") else []
 
     # `ledger.py run-tests` runs the named test files, so it is judged like running them. A path or an interpreter held
-    # in a variable cannot be read, so `run-tests` right after it is judged the same way.
-    held = bool(VAR_REF_RE.search(toks[0]))
+    # in a variable or given by a substitution cannot be read, so `run-tests` right after it is judged the same way.
+    held = toks[0] == SUBST or bool(VAR_REF_RE.search(toks[0]))
     words = [toks[0] if held else b, *rest] if held or b == "ledger.py" else rest if b in PY_BASES else []
     if any(base(w).rsplit(".", 1)[-1] == "ledger" or base(w) == "ledger.py" or VAR_REF_RE.search(w) or w == SUBST
            for w, n in zip(words, words[1:]) if n == "run-tests"):

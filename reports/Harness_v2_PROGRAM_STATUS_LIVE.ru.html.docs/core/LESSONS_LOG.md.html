@@ -1393,4 +1393,7 @@ Facts: B205. Root cause: every read error was treated as absence. Caught by: ext
 
 ## 2026-12-30 SUCCESS: independent tests found four defects in four tasks
 Facts: written from the acceptance criteria, not the diff. Why it worked: each criterion was tried with a real shell form, a real old model id and a real locked file.
+
+## 2026-12-30 SHORTCOMING: an undo path was written without partial failure in mind
+Facts: one failed icacls restore stopped the whole undo and a rerun failed at the same place. Root cause: apply and undo shared a helper that throws. Caught by: reliability reviewer. Rule: a restore step continues past failures, reports them and keeps only the failed entries for a retry.
 </pre></main></body></html>

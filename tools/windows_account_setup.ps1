@@ -8,8 +8,10 @@
     Without -Apply nothing is changed: the script prints what it would do.
     -Apply (elevated) creates the writer account if it is missing and, on each selected target, saves the current
     rights and owner, makes Administrators the owner, removes inheritance, and gives: SYSTEM and Administrators full
-    control, the writer account modify, the agent account read only.
+    control, the writer account modify, the agent account read only. Other explicit entries on the target that allow
+    writing are removed (the dry run lists them).
     -Undo (with -Apply to act) restores the saved rights and owners, and disables an account this script created.
+    It goes on after a failure, lists what was not restored, keeps only that in the saved state and exits with 1.
     Nothing is deleted. The password is asked for with Read-Host -AsSecureString and is never stored.
 
 .EXAMPLE
@@ -54,6 +56,32 @@ function Invoke-Icacls([string[]]$Arguments) {
     }
 }
 
+# For -Undo: goes on after an error and returns $false instead of throwing.
+function Test-IcaclsUndo([string[]]$Arguments) {
+    $Arguments += '/c'
+    if (-not $Apply) {
+        Write-Host "  would run: icacls $($Arguments -join ' ')"
+        return $true
+    }
+    $output = @(& icacls.exe @Arguments)
+    $code = $LASTEXITCODE
+    $output | Out-Host
+    # with /c the exit code can be 0 although files failed: the last number of the summary line is the failed count
+    $summary = [string]($output | Where-Object { $_ } | Select-Object -Last 1)
+    return ($code -eq 0 -and $summary -match '(\d+)\D*$' -and [int]$Matches[1] -eq 0)
+}
+
+# Explicit entries that let anyone else write: /inheritance:r and /grant:r leave them in place.
+function Get-OtherWriterSids([string]$Path, [string[]]$Keep) {
+    # write, append, attributes, delete, change rights, take ownership, generic write and generic all
+    $write = 0x500D0156
+    $rules = (Get-Acl -LiteralPath $Path).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])
+    $rules | Where-Object {
+        $_.AccessControlType -eq 'Allow' -and ([int]$_.FileSystemRights -band $write) -and
+        $_.IdentityReference.Value -notin $Keep
+    } | ForEach-Object { $_.IdentityReference.Value } | Select-Object -Unique
+}
+
 function Assert-Elevated {
     $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
     if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -94,20 +122,65 @@ if ($Undo) {
         return
     }
     $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    $failedTargets = @()
+    $notRestored = @()
     foreach ($target in $manifest.targets) {
         Write-Host "restore: $($target.path)"
-        Invoke-Icacls @((Split-Path -Parent $target.path), '/restore', $target.saved)
+        $rightsFailed = $false
+        $failedOwners = @()
+        try {
+            $rightsFailed = -not (Test-IcaclsUndo @((Split-Path -Parent $target.path), '/restore', $target.saved, '/l'))
+        }
+        catch { $rightsFailed = $true; Write-Host "  $_" }
+        if ($rightsFailed) { $notRestored += "rights of $($target.path) (saved in $($target.saved))" }
         foreach ($item in $target.owners) {
-            if (Test-Path -LiteralPath $item.path) { Invoke-Icacls @($item.path, '/setowner', $item.owner) }
+            try {
+                if (-not (Test-Path -LiteralPath $item.path)) { continue }
+                # icacls takes a raw SID only with a leading *
+                $owner = $item.owner -match '^S-1-' ? "*$($item.owner)" : $item.owner
+                if (Test-IcaclsUndo @($item.path, '/setowner', $owner, '/l')) { continue }
+            }
+            catch { Write-Host "  $_" }
+            $failedOwners += $item
+            $notRestored += "owner $($item.owner) of $($item.path)"
+        }
+        if ($rightsFailed -or $failedOwners) {
+            $failedTargets += [ordered]@{ path = $target.path; saved = $target.saved; owners = @($failedOwners) }
         }
     }
+
+    $disableFailed = $false
     if ($manifest.createdAccount) {
-        if ($Apply) { Disable-LocalUser -Name $manifest.account }
-        Write-Host "$($Apply ? 'disabled' : 'would disable') account $($manifest.account); to remove it: Remove-LocalUser -Name $($manifest.account)"
+        try {
+            if (-not (Get-LocalUser -Name $manifest.account -ErrorAction SilentlyContinue)) {
+                Write-Host "account $($manifest.account) does not exist; nothing to disable"
+            }
+            else {
+                if ($Apply) { Disable-LocalUser -Name $manifest.account }
+                Write-Host "$($Apply ? 'disabled' : 'would disable') account $($manifest.account); to remove it: Remove-LocalUser -Name $($manifest.account)"
+            }
+        }
+        catch {
+            $disableFailed = $true
+            $notRestored += "account $($manifest.account) is not disabled: $_"
+        }
     }
+
     if ($Apply) {
         # kept, not deleted: a later -Apply needs the name free
-        Move-Item -LiteralPath $manifestPath -Destination (Join-Path $BackupDir "manifest-undone-$(Get-Date -Format yyyyMMddHHmmss).json")
+        $undone = Join-Path $BackupDir "manifest-undone-$(Get-Date -Format yyyyMMddHHmmssfff).json"
+        if (-not $notRestored) { Move-Item -LiteralPath $manifestPath -Destination $undone }
+        else {
+            Copy-Item -LiteralPath $manifestPath -Destination $undone
+            [ordered]@{ account = $manifest.account; createdAccount = $disableFailed; targets = @($failedTargets) } |
+                ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifestPath -Encoding utf8
+        }
+    }
+    if ($notRestored) {
+        Write-Host ''
+        Write-Host "NOT restored (kept in $manifestPath; fix the cause and run -Undo -Apply again):"
+        $notRestored | ForEach-Object { Write-Host "  $_" }
+        exit 1
     }
     return
 }
@@ -121,26 +194,35 @@ $targets = @(Get-Targets)
 Write-Host "writer account: $AccountName"
 Write-Host "agent account (read only afterwards): $AgentAccount"
 
-$exists = [bool](Get-LocalUser -Name $AccountName -ErrorAction SilentlyContinue)
+if (-not $targets) { Write-Host 'No target exists; nothing to protect.'; return }
+# fails here, before anything changes, if the agent account name is wrong
+$agentSid = ([Security.Principal.NTAccount]$AgentAccount).Translate([Security.Principal.SecurityIdentifier]).Value
+
+$user = Get-LocalUser -Name $AccountName -ErrorAction SilentlyContinue
+$exists = [bool]$user
+$manifest = [ordered]@{ account = $AccountName; createdAccount = -not $exists; targets = @() }
 if ($exists) {
     Write-Host "account $AccountName exists; it is not changed"
 }
 elseif ($Apply) {
     $password = Read-Host -AsSecureString -Prompt "Password for the new account $AccountName"
-    New-LocalUser -Name $AccountName -Password $password -Description 'Writes harness evidence files' | Out-Null
-    Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $AccountName
 }
 else {
     Write-Host "would create local account $AccountName (password asked for, member of Users only)"
 }
 
-if (-not $targets) { Write-Host 'No target exists; nothing to protect.'; return }
-
-$manifest = [ordered]@{ account = $AccountName; createdAccount = -not $exists; targets = @() }
 if ($Apply) {
     New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
+    if (-not $exists) {
+        $user = New-LocalUser -Name $AccountName -Password $password -Description 'Writes harness evidence files'
+    }
+    # written at once, so that -Undo knows about the new account whatever fails next
     $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifestPath -Encoding utf8
+    if (-not $exists) { Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $AccountName }
 }
+# SYSTEM, Administrators, the agent and (once it exists) the writer get their rights from /grant:r
+$keepSids = @($system.TrimStart('*'), $admins.TrimStart('*'), $agentSid)
+if ($user) { $keepSids += $user.SID.Value }
 
 $index = 0
 foreach ($path in $targets) {
@@ -154,7 +236,7 @@ foreach ($path in $targets) {
     if ($Apply) {
         $items = @(Get-Item -LiteralPath $path -Force)
         if ($isFolder) { $items += @(Get-ChildItem -LiteralPath $path -Recurse -Force) }
-        $owners = @($items | ForEach-Object { [ordered]@{ path = $_.FullName; owner = (Get-Acl -LiteralPath $_.FullName).Owner } })
+        $owners = @($items | ForEach-Object { [ordered]@{ path = $_.FullName; owner = (Get-Acl -LiteralPath $_.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value } })
     }
     # /l: a link below a protected folder is changed itself, never what it points to
     $tree = $isFolder ? @('/t', '/l') : @()
@@ -168,6 +250,11 @@ foreach ($path in $targets) {
     Invoke-Icacls (@($path, '/setowner', $admins) + $tree)
     Invoke-Icacls @($path, '/inheritance:r', '/grant:r', "${system}:${inherit}(F)", "${admins}:${inherit}(F)",
         "${AccountName}:${inherit}(M)", "${AgentAccount}:${inherit}(RX)")
+    # the saved rights above still hold these entries, so -Undo brings them back
+    foreach ($sid in @(Get-OtherWriterSids $path $keepSids)) {
+        Write-Host "  explicit write entry for $sid is removed"
+        Invoke-Icacls @($path, '/remove:g', "*$sid")
+    }
     # children take the folder's new rights instead of keeping their own
     if ($isFolder -and (Get-ChildItem -LiteralPath $path -Force | Select-Object -First 1)) {
         Invoke-Icacls (@((Join-Path $path '*'), '/reset') + $tree)

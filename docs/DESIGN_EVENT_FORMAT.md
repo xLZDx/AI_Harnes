@@ -1,7 +1,7 @@
 # Design: one event format and client adapters (proposal 6 of the harness review)
 
 Status: stages 1 to 3 accepted on 2026-12-30 (sprint HK-EVENTS); stage 4 implemented in a narrow form (task
-HK-CLOSE-3, not yet tested or reviewed). The analysis below was written read-only, before the implementation.
+HK-CLOSE-3, tested by `tests/test_hk_close_events.py`; its sprint review is not yet accepted). The analysis below was written read-only, before the implementation.
 
 ## What is already common
 

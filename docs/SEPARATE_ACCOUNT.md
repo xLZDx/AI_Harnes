@@ -8,8 +8,13 @@ Option 3 of [DESIGN_EVIDENCE_PROTECTION.md](DESIGN_EVIDENCE_PROTECTION.md). The 
 - Without `-Apply` it only prints the account and the `icacls` commands.
 - With `-Apply`, in an elevated PowerShell 7: creates a local account (default `harness-writer`, password typed at a
   `Read-Host -AsSecureString` prompt), saves the rights and owners of each target, then makes Administrators the owner
-  and grants SYSTEM and Administrators full control, the writer account modify, the agent account read only.
-- `-Undo -Apply` restores the saved rights and owners and disables (does not delete) an account it created.
+  and grants SYSTEM and Administrators full control, the writer account modify, the agent account read only. Explicit
+  entries that let any other principal write to the target (for example `BUILTIN\Users` Modify) are removed and listed;
+  the dry run lists them too. Other principals' explicit read-only and deny entries stay.
+- `-Undo -Apply` restores the saved rights and owners and disables (does not delete) an account it created. It goes on
+  after a failure, lists what was not restored, keeps only that in the saved state and exits with 1. A file deleted
+  since `-Apply` inside a protected folder can be reported this way on every run; the saved state then has to be
+  set aside by hand.
 - Targets, chosen with `-Protect`: `ledger` (the repository's `.harness` folder), `history` (`agents` under the hook
   state folder), `receipts` (`gpt_review_gate`), `pmlog` and `pmregistry` (the files PM Bridge `state/messages.jsonl`
   and `config/projects.json`), and

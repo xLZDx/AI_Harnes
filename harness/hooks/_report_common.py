@@ -255,6 +255,10 @@ def _non_human_origin(row: dict) -> bool:
     return kind is not None and kind != "human"
 
 
+class TranscriptCut(OSError):
+    """A read failed after rows were already given out: they are not the whole log, and the last one is not its state."""
+
+
 def _tail_rows(transcript_path: str | Path | None, *, full: bool = False):
     """Parsed JSON rows from a transcript, oldest first.
 
@@ -265,21 +269,26 @@ def _tail_rows(transcript_path: str | Path | None, *, full: bool = False):
     `program_mode_declared`).
 
     Fails silent (yields nothing) on any missing file, unreadable path, or parse error -- callers
-    must treat "found nothing" as "allow", never as "found evidence of a problem".
+    must treat "found nothing" as "allow", never as "found evidence of a problem". A read error after
+    rows were given out raises TranscriptCut: a caller must not take an earlier row for the last one.
     """
     if not transcript_path:
         return
     path = Path(transcript_path)
+    given = False
     try:
         if not path.is_file():
             return
         with path.open("rb") as fh:  # row by row: a full read of a long log must not hold every row
             for row in agentio.iter_tail_rows(fh, None if full else TRANSCRIPT_TAIL_BYTES, text=True):
+                given = True
                 if isinstance(row, dict) and row.get("type") == "response_item":
                     yield from _codex_row_as_claude(row)  # Codex transcript row -> Claude-shaped row(s)
                 else:
                     yield row
-    except OSError:
+    except OSError as e:
+        if given:
+            raise TranscriptCut(f"transcript read failed part way: {type(e).__name__}") from e
         return
 
 
@@ -335,33 +344,36 @@ def unanswered_handover(transcript_path: str | Path | None) -> str | None:
     resolved_urls: set[str] = set()
     answered = True
 
-    for row in _tail_rows(transcript_path):
-        kind = row.get("type")
+    try:
+        for row in _tail_rows(transcript_path):
+            kind = row.get("type")
 
-        if kind == "user":
-            if row.get("isCompactSummary") or row.get("isMeta") or row.get("isSidechain"):
+            if kind == "user":
+                if row.get("isCompactSummary") or row.get("isMeta") or row.get("isSidechain"):
+                    continue
+                if _non_human_origin(row):
+                    continue
+                if _operator_text((row.get("message") or {}).get("content")):
+                    answered = True
+                    if last_handover_url:
+                        resolved_urls.add(last_handover_url)
                 continue
-            if _non_human_origin(row):
-                continue
-            if _operator_text((row.get("message") or {}).get("content")):
-                answered = True
-                if last_handover_url:
-                    resolved_urls.add(last_handover_url)
-            continue
 
-        if kind != "assistant" or row.get("isSidechain"):
-            continue
-        for block in (row.get("message") or {}).get("content") or []:
-            if not (isinstance(block, dict) and block.get("type") == "text"):
+            if kind != "assistant" or row.get("isSidechain"):
                 continue
-            hit = _complete_handover(block.get("text") or "")
-            if not hit:
-                continue
-            path_hit, url_hit = hit
-            if url_hit in resolved_urls:
-                continue  # a re-quote of an already-answered report, not a new handover
-            last_handover_path, last_handover_url = path_hit, url_hit
-            answered = False
+            for block in (row.get("message") or {}).get("content") or []:
+                if not (isinstance(block, dict) and block.get("type") == "text"):
+                    continue
+                hit = _complete_handover(block.get("text") or "")
+                if not hit:
+                    continue
+                path_hit, url_hit = hit
+                if url_hit in resolved_urls:
+                    continue  # a re-quote of an already-answered report, not a new handover
+                last_handover_path, last_handover_url = path_hit, url_hit
+                answered = False
+    except TranscriptCut:
+        return None
 
     return None if answered else last_handover_path
 
@@ -438,21 +450,24 @@ def program_mode_declared(transcript_path: str | Path | None) -> bool:
         except OSError:
             pass
 
-    for row in _tail_rows(transcript_path, full=True):
-        if row.get("type") != "user":
-            continue
-        if row.get("isCompactSummary") or row.get("isMeta") or row.get("isSidechain"):
-            continue
-        if _non_human_origin(row):
-            continue
-        text = _operator_text((row.get("message") or {}).get("content"))
-        if text and PROGRAM_MODE_RE.search(text):
-            if marker is not None:
-                try:
-                    marker.write_text("1", encoding="utf-8")
-                except OSError:
-                    pass
-            return True
+    try:
+        for row in _tail_rows(transcript_path, full=True):
+            if row.get("type") != "user":
+                continue
+            if row.get("isCompactSummary") or row.get("isMeta") or row.get("isSidechain"):
+                continue
+            if _non_human_origin(row):
+                continue
+            text = _operator_text((row.get("message") or {}).get("content"))
+            if text and PROGRAM_MODE_RE.search(text):
+                if marker is not None:
+                    try:
+                        marker.write_text("1", encoding="utf-8")
+                    except OSError:
+                        pass
+                return True
+    except TranscriptCut:
+        pass  # no declaration in the part that was read
     return False
 
 

@@ -7,7 +7,8 @@ Never use it as proof that something was done, run or presented.
 
 A line holds the time, the tool name, "edit"/"shell" and two flags; no command text, path, output or prompt.
 <state>/event_log/<hash of the session id>.jsonl, at most MAX_BYTES per session and FILES_KEPT sessions.
-A logging failure never blocks the tool: this hook prints nothing and always exits 0.
+A logging failure never blocks the tool: this hook prints nothing and always exits 0; the last failure is kept as one
+line in <state>/event_log/error.txt when that folder can be written.
 """
 from __future__ import annotations
 
@@ -49,7 +50,27 @@ def record(data: dict) -> None:
             _agentio.atomic_write_text(path, b"\n".join(kept).decode("utf-8", "replace"))
     if new:
         for old in sorted(path.parent.glob("*.jsonl"), key=lambda p: p.stat().st_mtime)[:-FILES_KEPT]:
-            old.unlink()
+            prune(old)
+
+
+def prune(log: Path) -> None:
+    """Remove a session's log with its lock and left-over temporary files; what is in use stays."""
+    for item in (log, log.with_name(log.name + ".lock.os"), *log.parent.glob(f".{log.name}.*.tmp"),
+                 log.with_name(log.name + ".lock")):
+        try:
+            item.rmdir() if item.is_dir() else item.unlink()
+        except OSError:
+            pass
+
+
+def note_failure(error: Exception) -> None:
+    """One line, overwritten each time: that logging fails and with what kind of error (no path, no content)."""
+    try:
+        when = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        _agentio.atomic_write_text(_agentio.state_dir("event_log") / "error.txt",
+                                   f"{when} {type(error).__name__} errno={getattr(error, 'errno', None)}\n")
+    except Exception:
+        pass
 
 
 def turn_mutated(session_id, marker: str) -> bool:
@@ -74,8 +95,8 @@ def turn_mutated(session_id, marker: str) -> bool:
 def main() -> int:
     try:
         record(_agentio.read_stdin())
-    except Exception:
-        pass
+    except Exception as error:
+        note_failure(error)
     return 0
 
 

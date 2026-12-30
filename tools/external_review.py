@@ -7,7 +7,7 @@ Without --send nothing is sent: the request is printed. The key is read only fro
 --key-env (default EXTERNAL_REVIEW_API_KEY). --base-url and --model default to EXTERNAL_REVIEW_BASE_URL and
 EXTERNAL_REVIEW_MODEL. Exit code: 0 APPROVE, 1 CHANGES_REQUESTED, 2 no verdict (any error), 3 dry run.
 """
-import argparse, http.client, json, os, sys, urllib.error, urllib.parse, urllib.request
+import argparse, http.client, json, os, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
 APPROVED, CHANGES, FAILED, DRY_RUN = 0, 1, 2, 3
@@ -70,10 +70,20 @@ def send(url: str, payload: dict, key: str, timeout: float) -> dict:
         handlers.append(urllib.request.ProxyHandler({}))   # never hand a plain-http request to a proxy
     request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST", headers={
         "Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+    deadline = time.monotonic() + timeout   # for the whole exchange: a slow trickle never trips the socket timeout
     with urllib.request.build_opener(*handlers).open(request, timeout=timeout) as response:
         if response.status != 200:
             raise ValueError(f"HTTP status {response.status}")
-        body = response.read(MAX_REPLY + 1)
+        body = bytearray()
+        while len(body) <= MAX_REPLY:
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"no complete reply within {timeout:g} seconds")
+            chunk = response.read1(65536)   # what has arrived, so the deadline is looked at between pieces
+            if not chunk:
+                if response.length:   # read1, unlike read, does not report a body shorter than announced
+                    raise ValueError("the reply was cut")
+                break
+            body += chunk
     if len(body) > MAX_REPLY:
         raise ValueError("reply too large")
     choices = json.loads(body.decode("utf-8"))["choices"]
@@ -91,7 +101,7 @@ def main(argv=None) -> int:
     ap.add_argument("--base-url", default=os.environ.get("EXTERNAL_REVIEW_BASE_URL"))
     ap.add_argument("--model", default=os.environ.get("EXTERNAL_REVIEW_MODEL"))
     ap.add_argument("--key-env", default="EXTERNAL_REVIEW_API_KEY", help="NAME of the variable that holds the key")
-    ap.add_argument("--timeout", type=float, default=300.0, help="seconds without data before giving up")
+    ap.add_argument("--timeout", type=float, default=300.0, help="seconds for the whole reply before giving up")
     ap.add_argument("--send", action="store_true", help="really send the request")
     args = ap.parse_args(argv)
     try:

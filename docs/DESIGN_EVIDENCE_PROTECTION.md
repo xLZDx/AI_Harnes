@@ -155,6 +155,6 @@ purpose: refusing every removal of a large or deep folder would block ordinary c
 - `node_modules` and `.git` folders are not entered, and links and junctions are not followed; nothing is logged.
 - Both constants are read at call time, so a test can lower them after importing the module.
 - Other repositories under the system temporary folder stay exempt (test fixtures).
-- `mklink /J` and `fsutil hardlink create` are parsed, but no test covers them yet.
+- `mklink /J` and `fsutil hardlink create` are parsed and covered by `tests/test_hk_close_guard_runner.py`.
 
 HK-CLOSE also protects `agent_model_gate/` (remembered model tiers) and `event_log/` under the hook state folder.

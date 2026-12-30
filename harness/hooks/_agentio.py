@@ -148,7 +148,7 @@ def edited_paths(data: dict) -> list[str]:
         return []
     ti = tool_input(data)
     if tool_name(data) == "apply_patch":
-        patch = str(ti.get("command") or ti.get("input") or ti.get("patch") or "")
+        patch = str(ti.get("command") or ti.get("input") or ti.get("patch") or ti.get("raw") or "")
         return [a or b for a, b in PATCH_PATH_RE.findall(patch)]
     p = ti.get("file_path") or ti.get("notebook_path")
     return [str(p)] if p else []

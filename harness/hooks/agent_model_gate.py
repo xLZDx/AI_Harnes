@@ -34,7 +34,8 @@ HOME = Path(os.environ.get("CLAUDE_CONTROL_PLANE_HOME") or (Path.home() / ".clau
 SONNET_ID = re.compile(r"^claude-sonnet-(\d+)-(\d+)(?:-\d{8})?$")
 EFFORTS = {"low", "medium", "high", "xhigh"}
 TIERS_VERSION = 1
-SONNET_VERSIONS = (re.compile(r"sonnet-(\d{1,2})(?:-(\d{1,2})(?!\d))?(?!\d)"), re.compile(r"claude-(\d)(?:-(\d))?-sonnet"))
+SONNET_VERSIONS = (re.compile(r"sonnet-(\d{1,2})(?:[-.](\d{1,2})(?!\d))?(?!\d)"),
+                   re.compile(r"claude-(\d)(?:[-.](\d))?-sonnet"))
 TIERS_WARNING = ""  # set when model_tiers.json could not be used; shown with the decision
 
 
