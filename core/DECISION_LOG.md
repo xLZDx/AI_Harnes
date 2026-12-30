@@ -2092,3 +2092,7 @@ PR 45 merged at 6cf66a9, approved head 3095c5b (GPT-PM request 058d0fe9; request
 ## 2026-12-30 HK-RUNNER: design of the test runner command
 
 Decision: ledger.py run-tests runs named files itself and records the result; verify requires such a record where the repository carries harness-runner.json. All architect findings adopted, among them: no free --cmd (it could record a pass without running anything), a failing file is accepted only with a matching summary, records cannot be narrowed to hide a failure.
+
+## 2026-12-30 HK-R1, HK-R2: runner command implemented
+
+Decision: ledger.py run-tests and the verify requirement are in tools/ledger.py, the rules gate treats run-tests as a named-test run, harness-runner.json of this repository lists the one known old failing case, and the verify command and skill texts name the command. Choices where the design was silent: records of all tasks of a sprint count toward the latest result of a file; a renamed or deleted failing file keeps blocking until the product code changes; a failing run recorded after a verify pass does not revoke it.

@@ -1327,4 +1327,7 @@ Facts: a docs commit during a verification run made the ledger refuse that run. 
 
 ## 2026-12-30 HK-RUNNER: SUCCESS design review before code
 Facts: the architect found four ways to record a failing run as passing in the first design. Why it worked: the question asked was how a pass could be faked. Layer: reviewer. Rule: review evidence designs by asking how a false pass is recorded.
+
+## 2026-12-30 HK-R1: SHORTCOMING limits left in the runner
+Facts: a deleted failing test file keeps blocking; a later failing run does not revoke a pass. Root cause: the design did not state either case. Layer: author. Rule: for every evidence record, state what removes or revokes it.
 </pre></main></body></html>

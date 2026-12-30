@@ -18,6 +18,8 @@ import json
 import math
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1293,6 +1295,30 @@ def _saw_later_head(head_at_stop: str, prod_hash: str, start: float, task_commit
     return all(c in sprint_commits or _docs_or_tests_only(c) for c in later)
 
 
+def _accepted_runs(entries: list, role: str, project: str):
+    """The finished, confirmed agent runs of `role` in this project: the entries whose start/stop window may count."""
+    for e in entries:
+        try:
+            if not isinstance(e, dict):
+                continue
+            tuid = str(e.get("tool_use_id") or "")
+            if (e.get("confirmed") is False
+                    or e.get("status") not in (None, "completed")
+                    or e.get("product_changed_during_run") is True
+                    or (tuid.startswith("ag-") and e.get("confirmed") is not True)):
+                continue
+            start, stop = e.get("start"), e.get("stop")
+            if not (isinstance(start, (int, float)) and not isinstance(start, bool)
+                    and isinstance(stop, (int, float)) and not isinstance(stop, bool)
+                    and math.isfinite(start) and math.isfinite(stop)
+                    and stop >= start and str(e.get("type", "")).lower() == role.lower()
+                    and os.path.normcase(str(e.get("project") or "")) == project):
+                continue
+        except (OverflowError, TypeError, ValueError):
+            continue
+        yield e
+
+
 def require_agent_run(role: str, task_commit: str, what: str, min_start: float | None = None,
                       field: str = "start", sprint_commits: set[str] | None = None) -> float:
     """A pass/accepted result needs a finished run of that agent role that started after the task's last commit, as
@@ -1314,23 +1340,9 @@ def require_agent_run(role: str, task_commit: str, what: str, min_start: float |
         sys.exit(f"ledger: cannot read agent evidence: {exc}")
     _prefetch_run_diffs(cur, [role], agent_entries)
     runs = []
-    for e in agent_entries:
+    for e in _accepted_runs(agent_entries, role, here):
         try:
-            if not isinstance(e, dict):
-                continue
-            tuid = str(e.get("tool_use_id") or "")
-            if (e.get("confirmed") is False
-                    or e.get("status") not in (None, "completed")
-                    or e.get("product_changed_during_run") is True
-                    or (tuid.startswith("ag-") and e.get("confirmed") is not True)):
-                continue
-            start, stop = e.get("start"), e.get("stop")
-            if not (isinstance(start, (int, float)) and not isinstance(start, bool)
-                    and isinstance(stop, (int, float)) and not isinstance(stop, bool)
-                    and math.isfinite(start) and math.isfinite(stop)
-                    and stop >= start and str(e.get("type", "")).lower() == role.lower()
-                    and os.path.normcase(str(e.get("project") or "")) == here):
-                continue
+            start = e["start"]
             if min_start is not None and start <= min_start:
                 continue
             head_at_stop = str(e.get("head_at_stop") or "")
@@ -1368,6 +1380,221 @@ def _verify_end(t: dict) -> float:
     return float(stop) if stop else math.inf
 
 
+# ---- test runner (docs/DESIGN_TEST_RUNNER.md) --------------------------------
+
+RUNNER_FILE = "harness-runner.json"
+PY_FLAGS = ("-I", "-B", "-X", "utf8")  # isolated, no __pycache__ in the tree, any character printable
+FAIL_LINE = re.compile(r"^FAIL(?::\s*|\s+)(\S+)")
+SKIP_LINE = re.compile(r"^SKIP(?:PED)?(?::\s*|\s+)(\S+)")
+
+
+def _has_runner_file(rev: str) -> bool:
+    return bool(git("ls-tree", "--full-tree", "--name-only", rev, "--", RUNNER_FILE))
+
+
+def _runner_config(rev: str) -> dict:
+    """harness-runner.json as committed at rev (never the working tree): {"expected_failures", "runners"}."""
+    if not _has_runner_file(rev):
+        return {"expected_failures": {}, "runners": {}}
+    try:
+        raw = json.loads(git("cat-file", "blob", f"{rev}:{RUNNER_FILE}").lstrip("\ufeff"))
+        cfg = {k: raw.get(k, {}) for k in ("expected_failures", "runners")}
+        for table in cfg.values():
+            if not all(isinstance(v, list) and all(isinstance(x, str) and x for x in v) for v in table.values()):
+                raise ValueError("every entry must be a list of strings")
+        if not all(cfg["runners"].values()):
+            raise ValueError("a runner needs a command")
+    except (ValueError, AttributeError) as e:
+        sys.exit(f"ledger: {RUNNER_FILE} at {rev[:12]} is malformed: {e}")
+    return cfg
+
+
+def _tree_dirt(top: str) -> str:
+    """Tracked changes and non-ignored untracked files; the ledger's own files do not count."""
+    return git("status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude).harness/ledger*",
+               ":(exclude).harness/hook-error.log", cwd=top)
+
+
+def _end_tree(proc) -> None:
+    try:
+        if os.name == "nt":
+            _Session._end(proc)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    proc.wait()
+
+
+def _run_file(argv: list[str], top: str, env: dict, limit: float) -> tuple[int | None, bool, bytes]:
+    """(exit code, timed out, stdout then stderr). Files, not pipes: a surviving grandchild cannot stall the read."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        timed_out = False
+        try:
+            proc = subprocess.Popen([shutil.which(argv[0]) or argv[0], *argv[1:]], cwd=top, env=env,
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                    start_new_session=os.name != "nt")
+        except OSError as e:
+            return None, False, f"cannot start {argv[0]}: {e}\n".encode("utf-8")
+        try:
+            proc.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        finally:
+            if proc.poll() is None:
+                _end_tree(proc)
+        out.seek(0)
+        err.seek(0)
+        text = out.read()
+        if text and not text.endswith(b"\n"):
+            text += b"\n"
+        return proc.returncode, timed_out, text + err.read()
+
+
+def _judge(code, timed_out: bool, text: str, expected: list[str]) -> tuple[list[str], list[str], str]:
+    """(failed names, skipped names, why the file does not pass; "" when it does)."""
+    lines = text.splitlines()
+    failed = sorted({m.group(1).rstrip(":") for m in map(FAIL_LINE.match, lines) if m})
+    skipped = sorted({m.group(1).rstrip(":") for m in map(SKIP_LINE.match, lines) if m})
+    summary = next((x for x in reversed(lines) if x.startswith("FAILED:")), None)
+    count = re.match(r"FAILED:\s*(\d+)\b", summary or "")
+    unexpected = [n for n in failed if n not in expected]
+    if timed_out:
+        why = "timed out"
+    elif any(x.startswith("NOT_RUN") for x in lines):
+        why = "a NOT_RUN line"
+    elif any(x.startswith("SINGLE CASE") for x in lines):
+        why = "a SINGLE CASE line"
+    elif code == 0:
+        if failed or summary:
+            why = "exit 0 with a failure line"
+        elif not any(re.match(r"PASS\b|OK:", x) for x in lines):
+            why = "no PASS line or OK: summary"
+        else:
+            why = ""
+    elif code != 1:
+        why = f"exit code {code}"
+    elif not failed:
+        why = "exit 1 without a FAIL line"
+    elif not count or int(count.group(1)) != len(failed):
+        why = "the FAILED: summary does not match the FAIL lines"
+    else:
+        why = f"unexpected failures: {', '.join(unexpected)}" if unexpected else ""
+    return failed, skipped, why
+
+
+def c_run_tests(a, d):
+    """Run each named test file once and record what happened. The files run without the ledger lock."""
+    find_task(d, a.id)
+    role = (a.by or "").strip().lower()
+    if role not in TEST_ROLES:
+        sys.exit(f"ledger: run-tests needs --by <one test agent role>: {', '.join(sorted(TEST_ROLES))}")
+    if not a.files:
+        sys.exit("ledger: run-tests needs named test files after `--`; it never runs a whole suite")
+    if not (math.isfinite(a.timeout) and a.timeout > 0):
+        sys.exit("ledger: --timeout must be a positive number of seconds")
+    top = git("rev-parse", "--show-toplevel")
+    root = Path(top).resolve()
+    sha = git("rev-parse", "HEAD")
+    tree = git("rev-parse", f"{sha}^{{tree}}")
+    cfg = _runner_config(sha)
+    plan: dict[str, list[str]] = {}
+    for name in a.files:
+        full = Path(name).resolve()
+        if name.startswith("-") or not full.is_relative_to(root):
+            sys.exit(f"ledger: {name} is not a test file inside the repository")
+        rel = full.relative_to(root).as_posix()
+        if rel.startswith("-") or git("--literal-pathspecs", "ls-files", "--", rel, cwd=top) != rel:
+            sys.exit(f"ledger: {name} is not a tracked file")
+        ext = full.suffix.lower()
+        if ext == ".py":
+            plan[rel] = [sys.executable, *PY_FLAGS, rel]
+        elif ext in cfg["runners"]:
+            plan[rel] = [*cfg["runners"][ext], rel]
+        else:
+            sys.exit(f"ledger: no runner for {name}; only .py runs without a committed `runners` entry in {RUNNER_FILE}")
+    if _tree_dirt(top):
+        sys.exit("ledger: run-tests needs a clean tree (no tracked change, no non-ignored untracked file)")
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith("PYTHON") and k.upper() not in ("HV2_CASE", "HV2_LIMIT", "HV2_CASE_LIMIT")}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"  # for the processes a test starts
+    started, rows = time.time(), []
+    for rel, argv in plan.items():
+        begin = time.monotonic()
+        code, timed_out, raw = _run_file(argv, top, env, a.timeout)
+        text = raw.decode("utf-8", errors="replace")
+        failed, skipped, why = _judge(code, timed_out, text, cfg["expected_failures"].get(rel, []))
+        rows.append({"path": rel, "command": argv, "exit": code, "seconds": round(time.monotonic() - begin, 1),
+                     "sha256": hashlib.sha256((root / rel).read_bytes()).hexdigest() if (root / rel).is_file() else None,
+                     "output_sha256": hashlib.sha256(raw).hexdigest(), "failed": failed, "skipped": skipped,
+                     "ok": not why, "why": why})
+        if why:
+            print("\n".join(text.splitlines()[-40:]))
+    stopped = time.time()
+    if git("rev-parse", "HEAD") != sha or _tree_dirt(top):  # recorded as a failure, so it cannot be left out
+        for r in rows:
+            r["ok"], r["why"] = False, "HEAD or the tree changed during the run"
+    ok = all(r["ok"] for r in rows)
+    with locked() as data:
+        _under_lock()
+        find_task(data, a.id)[1].setdefault("test_runs", []).append(
+            {"head": sha, "tree": tree, "role": role, "at": now(), "start": started, "stop": stopped, "files": rows})
+        event(data, "run-tests", task=a.id, result="pass" if ok else "fail")
+    for r in rows:
+        print(f"{'PASS' if r['ok'] else 'FAIL'} {r['path']}" + (f": {r['why']}" if r["why"] else "")
+              + (f" (expected: {', '.join(r['failed'])})" if r["ok"] and r["failed"] else ""))
+    return 0 if ok else 1
+
+
+def _command_allowed(row: dict, runners: dict) -> bool:
+    path, cmd = row["path"], row["command"]
+    ext = Path(path).suffix.lower()
+    if ext == ".py":
+        return (cmd[1:] == [*PY_FLAGS, path]
+                and bool(re.fullmatch(r"(python|pypy|py)[\d.]*(\.exe)?", cmd[0].replace("\\", "/").rsplit("/", 1)[-1], re.I)))
+    return ext in runners and cmd == [*runners[ext], path]
+
+
+def require_test_run(s: dict, t: dict, roles: list[str]) -> None:
+    """In a repository with harness-runner.json a pass also needs the runner's own records: the latest result of every
+    file run for this product code passes, and one passing record was made while a named test agent's run was open."""
+    last = t["commits"][-1]
+    if not any(rev and _has_runner_file(rev) for rev in (s.get("base"), last, head())):
+        return
+    _, same_product = _product_commit(last)
+    sprint_commits = {c for x in s["tasks"] for c in x.get("commits", [])}
+
+    def covers(h: str) -> bool:
+        return h == last or (is_ancestor(last, h) and all(
+            c in sprint_commits or _docs_or_tests_only(c) for c in git("rev-list", f"{last}..{h}").splitlines()))
+
+    own = t.get("test_runs") or []
+    records = sorted((r for x in s["tasks"] for r in x.get("test_runs") or []), key=lambda r: r["stop"])
+    latest, qualified = {}, []
+    here = os.path.normcase(str(main_root().resolve()))
+    entries = _agents_state()
+    wanted = {r.lower() for r in roles}
+    for r in records:
+        strict = covers(r["head"])
+        if not strict and r["head"] not in same_product:
+            continue
+        runners = _runner_config(r["head"])["runners"]
+        good = [bool(f["ok"]) and _command_allowed(f, runners) for f in r["files"]]
+        for f, ok in zip(r["files"], good):
+            latest[f["path"]] = ok
+        if (strict and r in own and all(good) and r["role"] in wanted
+                and any(e["start"] <= r["start"] and r["stop"] <= e["stop"]
+                        for e in _accepted_runs(entries, r["role"], here))):
+            qualified.append(r)
+    failing = sorted(p for p, ok in latest.items() if not ok)
+    if failing:
+        sys.exit(f"ledger: the latest recorded test run fails for {', '.join(failing)}; fix it and run "
+                 f"`ledger.py run-tests {t['id']}` on those files again")
+    if not qualified:
+        sys.exit(f"ledger: verify pass needs a passing `ledger.py run-tests {t['id']}` record for {last[:12]}, made by a "
+                 "role named in --by while that agent's run was open")
+
+
 def c_verify(a, d):
     s, t = find_task(d, a.id)
     if not t["commits"]:
@@ -1384,6 +1611,7 @@ def c_verify(a, d):
             sys.exit("ledger: journey task requires e2e-runner in --by")
         run_starts = [require_agent_run(r, t["commits"][-1], f"a verify pass ({r})") for r in roles]
         run_stops = [require_agent_run(r, t["commits"][-1], f"a verify pass ({r})", field="stop") for r in roles]
+        require_test_run(s, t, roles)
     else:
         run_starts, run_stops = [], []
     categories = {
@@ -2394,6 +2622,7 @@ def main(argv=None) -> int:
     sub.add_parser("commit-hook")
     x = sub.add_parser("link-commit"); x.add_argument("id"); x.add_argument("--head", help="commit rev to link (default: HEAD)")
     x = sub.add_parser("verify"); x.add_argument("id"); x.add_argument("--result", choices=["pass", "fail", "NOT_RUN"], required=True); x.add_argument("--evidence", required=True); x.add_argument("--by", help="test agent role(s) that ran the tests, comma separated (required for pass)"); x.add_argument("--e2e-na", action="store_true", help="mark E2E explicitly not applicable for this task")
+    x = sub.add_parser("run-tests", help="run named test files (after `--`) and record the result"); x.add_argument("id"); x.add_argument("--by", required=True, help="the test agent role that runs"); x.add_argument("--timeout", type=float, default=600, help="seconds per file")
     x = sub.add_parser("sprint-regression"); x.add_argument("id", help="sprint ID"); x.add_argument("--head"); x.add_argument("--by", required=True, help="test agent role(s), comma separated"); x.add_argument("--covered-tasks", default="", help="comma-separated non-blocked task IDs covered"); x.add_argument("--evidence", required=True)
     x = sub.add_parser("review"); x.add_argument("id"); x.add_argument("--result", choices=["accepted", "changes"], required=True); x.add_argument("--findings", type=int, default=0); x.add_argument("--by", help="reviewer role(s) that ran, comma separated (required for accepted)")
     x = sub.add_parser("tokens"); x.add_argument("id"); x.add_argument("--code", type=int, default=0); x.add_argument("--tests", type=int, default=0); x.add_argument("--docs", type=int, default=0)
@@ -2416,7 +2645,13 @@ def main(argv=None) -> int:
     sub.add_parser("status")
     sub.add_parser("usage", help="recompute token usage per task and role from the client session logs")
     x = sub.add_parser("ack-errors"); x.add_argument("--reason", required=True, help="why the open hook errors are acknowledged")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    files = []
+    if argv[:1] == ["run-tests"] and "--" in argv:  # only the words after `--` are test files
+        cut = argv.index("--")
+        argv, files = argv[:cut], argv[cut + 1:]
     a = p.parse_args(argv)
+    a.files = files
     fn = globals()["c_" + a.cmd.replace("-", "_")]
     _reset_memo()
     _COMMAND.append(a.cmd)
@@ -2457,7 +2692,7 @@ def _warm(a) -> None:
 
 def _run(a, fn) -> int:
     try:
-        if a.cmd in READ_ONLY or a.cmd == "usage":  # usage takes the lock itself, after the slow log reading
+        if a.cmd in READ_ONLY or a.cmd in ("usage", "run-tests"):  # these two take the lock after their slow part
             return fn(a, load()) or 0
         _warm(a)
         with locked() as d:

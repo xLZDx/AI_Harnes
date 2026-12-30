@@ -101,6 +101,7 @@ Before writing a coder's final report, read its required format in `references/c
 ## Tests
 - Only `functional-test-reviewer`, `tdd-guide` and `e2e-runner` write and run tests. The gate lets the main
   session run one named `python <test script>` to diagnose; that is never test evidence.
+- `ledger.py run-tests` runs named test files and records the result; test agents only.
 - Tests come from acceptance criteria; expected values from spec examples or an independent
   formula. They run when the sprint's stories are coded (rule 2), on named test files only.
 - Prohibited: full test suites, vitest suites, pytest runs the operator banned, lint,

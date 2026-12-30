@@ -1,0 +1,5 @@
+{
+  "expected_failures": {
+    "tests/test_install_claude.py": ["t_partial_stale_freeze_cleanup_can_retry_without_home_mutation"]
+  }
+}

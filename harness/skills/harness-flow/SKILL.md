@@ -25,6 +25,7 @@ repository, bound to the exact tested tree (pre-commit) or after the relevant pr
 Claude Code and Codex record these events through native lifecycle hooks. Antigravity and Cline
 cannot independently confirm per-child execution, so run testers and reviewers in Claude Code or
 Codex when verifiable lifecycle evidence is required.
+Where the repository has `harness-runner.json`, the test agent runs `python .harness-tools/ledger.py run-tests <task> --by <role> -- <files>` while its run is open; then record verify.
 
 1. `functional-test-reviewer` writes and runs tests from the task's acceptance criteria and run instructions, not from the diff. Expected values come only from spec examples or an independent formula.
 2. `e2e-runner` adds one scenario per acceptance criterion when the task has a user journey.

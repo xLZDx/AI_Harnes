@@ -581,6 +581,12 @@ def classify_plain(tokens: list[str], cwd: str, depth: int = 0, command_env: boo
             return [(k, f"{b} {sub}", cwd)]
         return classify(args, cwd, depth + 1, True) if b in ("pnpm", "yarn", "bun") else []
 
+    # `ledger.py run-tests` runs the named test files, so it is judged like running them
+    words = [b, *rest] if b == "ledger.py" else rest if b in PY_BASES else []
+    if any(base(w).rsplit(".", 1)[-1] == "ledger" or base(w) == "ledger.py" for w, n in zip(words, words[1:])
+           if n == "run-tests"):
+        return [("named-test", "ledger.py run-tests", cwd)]
+
     # python family: python -m mod ..., python script.py
     if b in PY_BASES:
         args = list(rest)
