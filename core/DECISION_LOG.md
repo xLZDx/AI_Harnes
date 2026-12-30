@@ -2000,3 +2000,5 @@ HK-CONTEXT.1 commit (2026-12-30): reminder hooks only; record of shown text per 
 HK-CONTEXT.2 commit (2026-12-30): test-stand, hung-agents, coder-report and report-delivery text moved verbatim to skill reference files; the permanent file names when to read each.
 
 HK-CONTEXT.3 commit (2026-12-30): disable-model-invocation on the 29 ds-* skills; pm-gpt-review added to dropped_skills. Rejected: deleting the ds-* skills, because the operator can still call them.
+
+HK-CONTEXT.2, after the first test run (2026-12-30): the tester found that a prohibition (test files are not run one after another) had left the permanent file. It returned there with the GPU lock and time-limit rule and the paused ERP_MCP stack rule. CORE.md is 21,041 bytes against 23,682.

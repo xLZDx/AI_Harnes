@@ -112,6 +112,10 @@ Before writing a coder's final report, read its required format in `references/c
   stack) are in `references/test-stand.md` of skill `harness-flow`: read it before using the stand, before a GPU or
   heavy CPU run, and before touching anything on that laptop.
 - The stand does not change which checks are allowed: a prohibited check stays prohibited there too.
+- Every GPU run passes `--gpu` (exclusive lock) and every run has a `--timeout`. Do not run test files one after another to spare the machine: measured, that is slower in total.
+- The ERP_MCP stack on that laptop (`D:\1c\mcp`, tasks `ERP_MCP_*`) is paused by default (operator
+  2026-12-26) and started only when a task needs it: `teststand.py erp-mcp resume`, then `teststand.py erp-mcp
+  pause` when the task is done; `erp-mcp status` shows the state.
 - Never stop processes on the stand by name,
   never touch the 1C client (`1cv8.exe`) or `C:\ai-worker`, keep everything else under `D:\teststand`. Ignored
   files and secrets (`.env`) are not copied; no live-money or production credentials on the stand.

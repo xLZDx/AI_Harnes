@@ -1240,3 +1240,5 @@ HK-CONTEXT.1 | SHORTCOMING | Two reminders were injected on every prompt, about 
 HK-CONTEXT.2 | SHORTCOMING | Reference material sat in the permanent rules file of every session of every client. Layer: design. Rule: the permanent file holds bans, safety, delivery and a pointer that says when to read the rest.
 
 HK-CONTEXT.3 | SHORTCOMING | 29 skills meant only for the operator stayed in the model's list and cost about 2,900 characters in every session. Layer: design. Rule: a skill the operator alone invokes is hidden from the model.
+
+HK-CONTEXT.2 | FAILURE | A whole section was moved on demand with three prohibitions inside it; the tester's sentence check found one. Layer: author. Rule: before moving text out of the permanent rules, every sentence with never, do not or every is listed and stays.
