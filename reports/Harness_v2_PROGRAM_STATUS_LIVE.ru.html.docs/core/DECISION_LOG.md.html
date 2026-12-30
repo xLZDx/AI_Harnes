@@ -2142,4 +2142,22 @@ Decision: --drift also compares harness/routing.json, harness/manifest.json and 
 ## 2026-12-30 HK-V1: a codex audit test no longer depends on the operating system
 
 Decision: in tests/test_s15_codex_audit.py, case test_codex_app_server_start_failure_and_invalid_response_fail_closed now patches au._kill_process_tree to return no warnings for its three fake processes. Why: the fake has no pid, so on Windows the process-tree cleanup added a warning to the error message and the exact-message assertion failed. Assertions are unchanged. Rejected: giving the fake a pid, because taskkill would then hit a real process.
+
+## 2026-12-30 HK-VERSION delivered; design of proposal 6 written
+
+PR 47 merged at e47f806, approved head deb9f08 (GPT-PM request e765e1da; findings in e9237b68, none blocking, recorded as B205 and B207). Nothing to install: the change is the repository&#x27;s own audit tool. The measurement document is corrected: routing stays. docs/DESIGN_EVENT_FORMAT.md holds the design of proposal 6; its scope waits for the operator, because the analysis advises against part of the proposal.
+
+## 2026-12-30 HK-EVENTS: stages 1 to 3 of proposal 6 accepted
+
+Decision: the question about the scope of proposal 6 was answered with stages 1 to 3 (one transcript parser, one payload normalization, model tiers in one file). Stage 4, a hook-written event log replacing transcript reading, is deferred because a gap in it would be a silent pass.
+
+## 2026-12-30 HK-EVENTS: correction, the scope was auto-accepted
+
+Correction of the earlier entry of today: the operator did not answer the question about the scope of proposal 6. The recommended option (stages 1 to 3) was accepted automatically while the operator was silent. It is reverted if the operator disagrees.
+
+Decision: the implementation of stages 1 to 3 is committed: one tail reader and Codex custom_tool_call and local_shell_call visible to the Codex turn reader, one payload normalization used by the Antigravity adapter, model tiers in harness/hooks/model_tiers.json with the old strict defaults on a bad file.
+
+## 2026-12-30 HK-EVENTS: review and test findings fixed, tests added
+
+Decision: one validation of model_tiers.json for the build and the gate (effort must stay medium); a Codex local_shell_call wrapped in bash, powershell or cmd is read as its script. New tests tests/test_hk_events.py. 17 older cases fail the same way on e47f806.
 </pre></main></body></html>

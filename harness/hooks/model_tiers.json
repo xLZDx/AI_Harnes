@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "tiers": {
+    "agent": {
+      "claude": {"model": "sonnet", "min_version": [5, 5], "effort": "medium"},
+      "codex": {"model": "gpt-6-luna", "effort": "medium"}
+    }
+  }
+}

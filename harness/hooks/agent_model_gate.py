@@ -8,8 +8,8 @@ mechanism exists, so it fails closed. Haiku/Fable and anything else are denied. 
 
 Codex (operator rule 2026-11-11): subagents run only on the latest Luna model at medium effort. The `spawn_agent`
 branch denies an explicit model or effort that differs, and an agent TOML that declares something else. The
-required values come from codex_policy.json (written by build.py from CODEX_MODEL / CODEX_EFFORT). Any other
-tool_name passes.
+required values of both clients come from model_tiers.json next to this file (build.py reads and ships it). Any
+other tool_name passes.
 """
 from __future__ import annotations
 
@@ -30,12 +30,43 @@ SONNET_ID = re.compile(r"^claude-sonnet-(\d+)-(\d+)(?:-\d{8})?$")
 EFFORTS = {"low", "medium", "high", "xhigh"}
 
 
+DEFAULT_TIERS = {"claude": {"model": "sonnet", "min_version": [5, 5], "effort": "medium"},
+                 "codex": {"model": "gpt-6-luna", "effort": "medium"}}
+
+
+def valid_tiers(data) -> dict:
+    """The "agent" tier of a parsed model_tiers.json; the one validation for this gate and build.py. Raises
+    ValueError unless Claude is Sonnet 5.5+, Codex is Luna 6+ and both efforts are exactly the default ones."""
+    try:
+        tier = data["tiers"]["agent"]
+        claude, codex = tier["claude"], tier["codex"]
+        floor = claude["min_version"]
+        luna = re.fullmatch(r"gpt-(\d+)(?:\.\d+)?-luna", codex["model"])
+        if (claude["model"] == DEFAULT_TIERS["claude"]["model"] and len(floor) == 2
+                and all(type(n) is int for n in floor) and floor >= DEFAULT_TIERS["claude"]["min_version"]
+                and luna and int(luna.group(1)) >= 6
+                and all(tier[k]["effort"] == DEFAULT_TIERS[k]["effort"] for k in DEFAULT_TIERS)):
+            return tier
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"model_tiers.json: wrong shape ({exc!r})") from exc
+    raise ValueError("model_tiers.json: a model or effort is weaker than or differs from what the policy requires")
+
+
+def tiers() -> dict:
+    """model_tiers.json next to this file; a missing or malformed one gives the strict defaults as a whole."""
+    try:
+        path = Path(__file__).resolve().parent / "model_tiers.json"
+        return valid_tiers(json.loads(path.read_text(encoding="utf-8")))
+    except Exception:
+        return DEFAULT_TIERS
+
+
 def model_ok(model: str) -> bool:
     m = (model or "").strip().lower()
     if m == "sonnet":
         return True
     hit = SONNET_ID.match(m)
-    return bool(hit) and (int(hit.group(1)), int(hit.group(2))) >= (5, 5)
+    return bool(hit) and (int(hit.group(1)), int(hit.group(2))) >= tuple(tiers()["claude"]["min_version"])
 
 
 def deny(reason: str) -> None:
@@ -98,13 +129,9 @@ def effective_subagent_model() -> str:
 
 
 def codex_policy() -> tuple[str, str]:
-    """(model, effort) every Codex subagent must use; build.py writes codex_policy.json from the same constants
-    that generate the agent TOML files. Missing file = the built-in defaults, never a weaker policy."""
-    try:
-        p = json.loads((Path(__file__).resolve().parent / "codex_policy.json").read_text(encoding="utf-8"))
-        return str(p["model"]), str(p["effort"])
-    except (OSError, ValueError, KeyError):
-        return "gpt-6-luna", "medium"
+    """(model, effort) every Codex subagent must use."""
+    codex = tiers()["codex"]
+    return codex["model"], codex["effort"]
 
 
 def codex_agent_toml(name: str, cwd: Path) -> Path | None:

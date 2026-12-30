@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _agentio  # noqa: E402  shared Claude Code / Codex adapter
 
 AUTOMATED = ("<task-notification>", "<system-reminder>", "[SYSTEM NOTIFICATION", "[Request interrupted", "Caveat:")
 TAIL_BYTES = 8_000_000
@@ -28,19 +32,7 @@ def _rows(path: str) -> list[dict]:
             key = (str(path), st.st_size, st.st_mtime_ns)
             if key in _ROWS_MEMO:
                 return _ROWS_MEMO[key]
-            fh.seek(0, 2)
-            size = fh.tell()
-            fh.seek(max(0, size - TAIL_BYTES))
-            data = fh.read()
-        lines = data.split(b"\n")
-        if size > TAIL_BYTES:
-            lines = lines[1:]
-        for ln in lines:
-            if ln.strip():
-                try:
-                    out.append(json.loads(ln))
-                except ValueError:
-                    pass
+            out = _agentio.tail_rows(fh, TAIL_BYTES)
     except (OSError, TypeError):
         return out
     _ROWS_MEMO[key] = out
@@ -65,6 +57,24 @@ def _is_human_claude(row: dict) -> bool:
         return False
     t = _text(c).strip()
     return bool(t) and not t.startswith(AUTOMATED)
+
+
+def _script_of(command) -> str:
+    """The command text of a `local_shell_call` argv: the script itself when a shell wrapper carries it, else the
+    words joined."""
+    if not isinstance(command, list):
+        return str(command)
+    words = [str(w) for w in command]
+    shell = words[0].replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe") if words else ""
+    posix = shell in ("bash", "sh", "zsh")
+    flags = ("-c", "-lc") if posix else {"powershell": ("-command", "-c"), "pwsh": ("-command", "-c"),
+                                          "cmd": ("/c",)}.get(shell, ())
+    for i, word in enumerate(words[1:-1], start=1):
+        if word.lower() in flags:
+            return words[i + 1] if posix else " ".join(words[i + 1:])
+        if posix and not word.startswith("-"):
+            break  # a script file: what follows are its own arguments
+    return " ".join(words)
 
 
 def read_turn(path: str) -> dict:
@@ -125,24 +135,25 @@ def _read_codex(rows: list[dict]) -> dict:
     else:
         return {"human_text": "", "marker": "", "calls": [], "assistant_texts": []}
     calls, texts = [], []
-    pending = None
     for r in rows[start + 1:]:
         p = r.get("payload") or {}
         if r.get("type") != "response_item":
             continue
-        if p.get("type") == "function_call":
-            args = p.get("arguments")
-            try:
-                args = json.loads(args) if isinstance(args, str) else (args or {})
-            except ValueError:
-                args = {"raw": str(args)[:2000]}
-            pending = {"name": p.get("name") or "", "input": args if isinstance(args, dict) else {}, "id": p.get("call_id") or "",
-                       "result": "", "is_error": None, "texts_before": len(texts)}
-            calls.append(pending)
-        elif p.get("type") == "function_call_output" and calls:
+        if p.get("type") in ("function_call", "custom_tool_call", "local_shell_call"):
+            for rec in _agentio._codex_records(r):
+                name, args = rec["name"], rec["input"]
+                if p.get("type") == "local_shell_call":  # no tool name, the command is a list: present it as a shell call
+                    name = "shell"
+                    args = {**args, "command": _script_of(args.get("command", ""))}
+                calls.append({"name": name, "input": args, "id": p.get("call_id") or "",
+                              "result": "", "is_error": None, "texts_before": len(texts)})
+        elif p.get("type") in ("function_call_output", "custom_tool_call_output", "local_shell_call_output") and calls:
+            output = str(p.get("output") or "")
+            if p.get("type") != "function_call_output":
+                output = "\n".join(rec.get("text", "") for rec in _agentio._codex_records(r))
             for c in calls:
                 if c["id"] == p.get("call_id"):
-                    c["result"] = str(p.get("output") or "")
+                    c["result"] = output
         elif p.get("type") == "message" and p.get("role") == "assistant":
             t = " ".join(str(b.get("text", "")) for b in p.get("content") or [] if isinstance(b, dict))
             if t:
