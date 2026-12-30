@@ -2088,3 +2088,7 @@ Decision: recorded in the design instead of being chased, like the other forms a
 ## 2026-12-30 HK-EVIDENCE delivered and installed
 
 PR 45 merged at 6cf66a9, approved head 3095c5b (GPT-PM request 058d0fe9; request 39375792 approved the same head but carried a 'BLOCKER: none ...' line the ledger reads as a refusal, so the verdict was asked again, nothing was bypassed). Installed with snapshots D:/Backup/harness-snap-20261230-evidence-{claude,codex,cline,antigravity}; two Antigravity rule copies refreshed by hand with the old ones in the antigravity snapshot; drift check exits 0. Project tools are unchanged by this sprint. Proposal 3 is done as option 1 only; B182 stays open.
+
+## 2026-12-30 HK-RUNNER: design of the test runner command
+
+Decision: ledger.py run-tests runs named files itself and records the result; verify requires such a record where the repository carries harness-runner.json. All architect findings adopted, among them: no free --cmd (it could record a pass without running anything), a failing file is accepted only with a matching summary, records cannot be narrowed to hide a failure.

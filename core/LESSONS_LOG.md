@@ -1322,3 +1322,6 @@ Facts: allowing symbolic links, asked by the external review, lets one command c
 
 ## 2026-12-30 HK-EVIDENCE: SHORTCOMING a commit made while a tester ran voided its run
 Facts: a docs commit during a verification run made the ledger refuse that run. Root cause: author committed while waiting on an agent. Layer: gate (ledger). Rule: make no commit in a worktree while a verification agent runs there.
+
+## 2026-12-30 HK-RUNNER: SUCCESS design review before code
+Facts: the architect found four ways to record a failing run as passing in the first design. Why it worked: the question asked was how a pass could be faked. Layer: reviewer. Rule: review evidence designs by asking how a false pass is recorded.
