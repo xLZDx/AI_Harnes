@@ -52,10 +52,10 @@ def env(extra=None):
     return e
 
 
-def decide(tool, ti, client="claude", extra=None, hook=HOOK, cwd=REPO):
-    """Deny reason, or '' when the call is allowed."""
+def decide(tool, ti, client="claude", extra=None, hook=HOOK, cwd=REPO, process_cwd=None):
+    """Deny reason, or '' when the call is allowed. `process_cwd`: the hook's own folder, when it is not `cwd`."""
     data = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": ti, "cwd": str(cwd)}
-    r = h.inside(hook, [f"--harness-client={client}"], cwd, env(extra), json.dumps(data))
+    r = h.inside(hook, [f"--harness-client={client}"], process_cwd or cwd, env(extra), json.dumps(data))
     assert r.rc == 0 and "Traceback" not in r.all, (tool, ti, r.all)
     if not r.out.strip():
         return ""
@@ -371,6 +371,129 @@ def test_e1_real_process_denies_with_exit_zero():
     r = subprocess.run([h.PY, "-I", str(HOOK), "--harness-client=claude"], input=json.dumps(data), cwd=str(REPO),
                        env=env(), capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0 and json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny", r
+
+
+def test_e2_a_cd_into_the_installed_hooks_by_a_glob_is_denied():
+    commands = ["cd .claude/hook* && rm rules_gate.py", "cd .claude/hook[s]; rm rules_gate.py",
+                "cd .claude/hook? && echo x > rules_gate.py", "cd .claude/{hooks,x} && rm rules_gate.py",
+                "cd ~/.claude/hook* && rm rules_gate.py", "cd .claude/hooks && rm rules_gate.py"]
+    wrong = []
+    # the hook's own folder must not matter: in the second round a relative cd target cannot be found by accident
+    for process_cwd in (HOME, REPO):
+        for c in commands:
+            reason = bash(c, cwd=HOME, process_cwd=process_cwd)
+            if not ("rules_gate.py" in reason and "installer" in reason):
+                wrong.append(c)
+                print(f"  ALLOWED but must be denied (hook folder {process_cwd.name}): {c}  (reason: {reason!r})")
+        check(lambda c: bash(c, cwd=HOME, process_cwd=process_cwd), ["cd sub && rm other.txt"], False)
+    assert not wrong, f"{len(wrong)} of {2 * len(commands)} wrong"
+
+
+def test_e2_a_cd_into_the_installed_hooks_after_an_unreadable_cd_is_denied():
+    # HOME is the session folder and lies on the same drive as both hook folders, so a rooted target without a drive
+    # letter names the temporary home
+    rooted = posix(os.path.splitdrive(str(HOME))[1])
+    cases = [(bash, f"cd $D; cd {rooted}/.claude/hooks; rm rules_gate.py"),
+             (bash, "cd $(echo a); cd ../.claude/hooks; rm rules_gate.py"),
+             (bash, f"cd ${{PWD:-x}}; cd {rooted}/.claude/hooks; rm rules_gate.py"),
+             (bash, "cd x*; cd ~/.claude/hooks; rm rules_gate.py")]
+    if os.name == "nt":
+        back = rooted.replace("/", "\\")
+        cases.append((ps, f"cd $D; cd {back}\\.claude\\hooks; Remove-Item rules_gate.py"))
+    wrong = []
+    for process_cwd in (HOME, REPO):
+        for run, c in cases:
+            reason = run(c, cwd=HOME, process_cwd=process_cwd)
+            if not ("rules_gate.py" in reason and "installer" in reason):
+                wrong.append(c)
+                print(f"  ALLOWED but must be denied (hook folder {process_cwd.name}): {c}  (reason: {reason!r})")
+    assert not wrong, f"{len(wrong)} of {2 * len(cases)} wrong"
+
+
+def test_e2_a_fixture_under_temp_proves_nothing_for_a_target_relative_to_an_unreadable_folder():
+    systemp = FIX / "systemp_lost"
+    fixture = systemp / "fixture"
+    for rel in (L, ".claude/settings.json"):
+        put(fixture / rel)
+    temp = {"TEMP": str(systemp), "TMP": str(systemp)}
+    run = lambda c: bash(c, extra=temp)  # the session folder REPO holds .harness and .claude
+    top, inside = posix(systemp), posix(fixture)
+    lost = f'cd "{top}" && cd - &&'
+    check(run, [f"{lost} echo {{}} > {L}",
+                f'cd "{top}" && cd $X/.. && rm .claude/settings.json',
+                f"{lost} git checkout -- .claude",
+                f"{lost} echo {{}} > $PWD/{L}"], True)
+    check(run, [f'{lost} echo {{}} > "{inside}/{L}"',
+                f'{lost} rm "{inside}/.claude/settings.json"',
+                f'cd "{inside}" && echo {{}} > {L}',
+                f"{lost} echo x > out.txt"], False)
+
+
+# a substitution is one word of a path: the protected folder written before it still counts
+SUBST_DENIED = (
+    "rm .harness-tools/$(echo ledger.py)",
+    "echo x > ~/.claude/hooks/$(echo rules_gate.py)",
+    "echo x > .git/hooks/$(echo pre-push)",
+    "cp e.py .harness-tools/hooks/rules_gate$(true).py",
+    "git checkout -- .harness-tools/$(echo ledger.py)",
+    "cd .harness-tools/$(echo hooks) && rm rules_gate.py",
+    "rm .harness-tools/`echo ledger.py`",
+    "rm .harness-tools/$(echo hooks)/a.py",
+    "rm $X/.harness-tools/$(echo ledger.py)",
+    "cd $X && rm .harness-tools/$(echo ledger.py)",
+    "rm .claude/{$(echo a),settings.json}",
+    "rm ~/.claude/{$(echo x),hooks}/rules_gate.py",
+)
+SUBST_ALLOWED = (
+    "rm out/$(date +%F).txt",
+    "echo x > logs/$(date +%F).log",
+    "cat .harness-tools/$(echo ledger.py)",
+    'echo {} > "$(pwd)/.vscode/settings.json"',
+)
+
+
+def test_e2_a_substitution_inside_a_protected_path_is_denied():
+    check(bash, SUBST_DENIED, True)
+
+
+def test_e2_powershell_substitution_inside_a_protected_path_is_denied():
+    # the backslash form `.harness-tools\$(...)` is read as an escape and stays open as gap B237 (docs/BACKLOG.md)
+    check(ps, ["Remove-Item .harness-tools/$(echo ledger.py)"], True)
+
+
+def test_e2_a_substitution_outside_protected_folders_or_in_a_read_is_allowed():
+    check(bash, SUBST_ALLOWED, False)
+
+
+# a text that looks like the internal substitution mark is the user's own text
+_g = importlib.util.spec_from_file_location("rules_gate_mark", HOOK.parent / "rules_gate.py")
+gate = importlib.util.module_from_spec(_g)
+_g.loader.exec_module(gate)
+
+LOOKALIKE_DENIED = (
+    "rm $_SUBST_.claude/settings.json",
+    "rm $_SUBST_/.harness/ledger.json",
+    'bash -c "rm \\$_SUBST_.claude/settings.json"',
+    f"rm {gate.SUBST}/.harness/ledger.json",
+    "rm .harness-tools/$(echo ledger.py)",
+)
+
+
+def test_e2_a_literal_that_looks_like_the_substitution_mark_is_judged_as_written():
+    check(bash, LOOKALIKE_DENIED, True)
+
+
+def test_e2_a_literal_mark_outside_protected_folders_is_allowed():
+    check(bash, ["rm out/$_SUBST_/a.txt"], False)
+
+
+# the repository's own hooks folder is an allowed value of core.hooksPath
+OWN_HOOKS = posix(REPO) + "/.harness-tools/githooks"
+
+
+def test_e2_the_own_hooks_path_in_a_known_repository_is_allowed():
+    check(bash, [f"git config core.hooksPath {OWN_HOOKS}",
+                 f"git -C {posix(REPO)} config core.hooksPath {OWN_HOOKS}"], False)
 
 
 if __name__ == "__main__":

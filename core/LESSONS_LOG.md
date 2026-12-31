@@ -1515,3 +1515,68 @@ the criterion. Rule: when a review fix reorders a guard, check it again against 
 Facts: three of the five new cases fail on the ledger of `cd3977c` and all pass on `ee03ef3`. Why it worked: each
 refusal has a control run in the same stand that links when nothing is damaged. Rule: give every fail-closed case a
 control that succeeds through the same stand-in git, so a refusal can only come from the damaged answer.
+
+## 2026-12-31 - installation checked against the old source first (SUCCESS)
+Facts: before replacing the gate in three clients the only differing file was compared with the old source and was equal, so no hand fix was lost. Why it worked: the check was made a fixed step after the loss of 2026-12-29. Rule: compare every differing installed file with the old source before each installation.
+
+## 2026-12-31 - a new way to start scripts was not in the gate (SHORTCOMING)
+Facts: Node has had `--run` for package.json scripts for some versions, and the gate judged only npm, yarn, pnpm and bun. Root cause: the list of script starters was written once and not compared with new releases of the tools. Caught by: a reviewer reading `node --help`. Rule: when a gate lists programs that start scripts, check the current help text of each installed one.
+
+## 2026-12-31 - 'I found no way through' was taken for 'there is none' (FAILURE)
+Facts: two reviewers and the tester found no push that the unknown-folder gap lets through, and the change was recorded as a safeguard; the external reviewer named the case in one round (a folder really named `$DIR`), and it passed the gate. Root cause: the state 'unknown' was guessed from the text and the disk, and nobody asked when the guess is wrong. Caught by: GPT-PM. Rule: when code derives a security state from a string, look for an input where the string and the state differ, or carry the state explicitly.
+
+## 2026-12-31 - a shared helper was changed for one caller only (FAILURE)
+Facts: resolve_dir serves two hooks; the change was judged by the needs of the test gate and removed the base folder the evidence guard relies on. Its two test files passed, because no case used a glob in a cd target. Root cause: the other callers were not listed before the change. Caught by: code-reviewer. Rule: before changing a shared function of the hooks, list its callers, and compare the decisions of the installed and the new version of each over a generated set of commands; a command that was refused and is now allowed needs a reason.
+
+## 2026-12-31 - the work tree was edited while a recorded test run used it (FAILURE)
+Facts: a review finding was fixed at once, the recorded run of the same tree was still going, and the ledger revoked it. Root cause: the state of the running test agent was not checked before the edit. Caught by: the ledger. Rule: while a recorded run is open, prepare a fix in a separate copy of the tree and apply it after the run has ended or was stopped.
+
+## 2026-12-31 - the comparison of old and new hooks missed the temporary folder (SHORTCOMING)
+Facts: a comparison of 6888 commands showed nothing loosened, while `cd <Temp> && cd - && echo {} > .harness/ledger.json` had become allowed. Root cause: the generated commands had no folder for which the guard has an exemption, so that branch of the code was never compared. Caught by: silent-failure-hunter. Rule: when decisions of two versions are compared over generated commands, take one input for every branch and every exemption of the changed code, not only for the case being fixed.
+
+## 2026-12-31 - a placeholder was changed and its other readers were not checked (FAILURE)
+Facts: the word that stands for `$(...)` was changed from `x` to a variable form; the check of redirection targets reads the same word, and `node --test a.test.mjs > log_$(date).txt` became refused. Every review round missed it. The comparison of old and new hooks lists stricter decisions too, but only the looser ones were read. Root cause: the readers of the placeholder were not listed before the change. Caught by: sprint regression (test_s49_source_r1.py). Rule: when a placeholder or marker value changes, list every place that reads it; in a comparison of two versions explain the stricter decisions as well as the looser ones.
+
+## 2026-12-31 - reviews of small diffs accepted what a review of the whole sprint refused (FAILURE)
+Facts: the placeholder change of 8ee0182 opened protected folders to `rm .harness-tools/$(echo ledger.py)`; three rounds of reviews of the last diff and four comparisons (about 9000 commands) did not see it, two fresh reviewers of the whole sprint diff did, independently. Root cause: each round was asked only about the newest change, and the generated commands put a substitution into the cd target, never into the protected path. Caught by: silent-failure-hunter and code-reviewer on the whole diff. Rule: the closing review of a sprint is made by newly started reviewers on the whole sprint diff; when a value has a new form, the generated commands put it at every position of the path and of the command.
+
+## 2026-12-31 - three patches for one cause (SHORTCOMING)
+Facts: a new placeholder made for one hook changed the other hook that shares the parser; each review found another place, and each was patched alone. Root cause: the shared change was kept and its effects were repaired. Caught by: two fresh whole-sprint reviews. Rule: when a second defect comes from the same change, stop patching and undo the change for the caller that does not need it.
+
+## 2026-12-31 - a known break of the acceptance rule was sent for approval as minor (SHORTCOMING)
+Facts: the sprint's rule says nothing refused by main may become allowed; a reviewer named one command that breaks it, and it was sent to GPT-PM as an accepted minor point, which cost a round of about an hour. Root cause: the severity was judged by how likely the command is, not by the rule. Caught by: GPT-PM. Rule: a command that breaks an acceptance criterion is fixed before the approval request, however unlikely it is; an internal marker is built so that input cannot contain it.
+
+## 2026-12-31 - a shared parser was changed for one of its two users (FAILURE)
+Facts: seven commits and five review rounds of this sprint repaired effects of a parser change in evidence_guard.py, a hook the sprint did not need to touch. Root cause: the new behaviour was put into shared functions instead of the hook that needs it, and the lesson "undo the change for the caller that does not need it" was applied only half, by translating the mark back. Caught by: two whole-sprint reviews and a random command generator. Rule: give new behaviour of a shared function its own function or argument whose default is the old behaviour, so that the other callers have an empty diff; for a rule "nothing gets looser" run a random generator against the old version before the first review, not after the fifth.
+
+## 2026-12-31 — HK-NODERUN-1: one reading of a command cannot be both strict and backward compatible (FAILURE)
+
+- Kind: FAILURE
+- Facts: at 07afc8b the new reading replaced main's, and eight commands got through although the author's cases, the tests and 15000 generated commands were green. Two reviewers found them.
+- Root cause: the promise "nothing main refuses becomes allowed" rested on the new code repeating main's answer in every case. The generator did not build substitutions inside redirection targets, nor PowerShell common parameters.
+- Layer that missed it: author, tests and generator; the reviewers caught it.
+- Rule: when a guard gets a new parser, keep the old reading beside it and refuse when either refuses; then the promise holds by construction. Add each reviewer's command form to the generator, not only to the tests.
+
+## 2026-12-31 — HK-NODERUN-2: a time-out was reported as a wrong repository state (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the push check answered "default branch cannot be read" when its own time budget was used up. An agent of another project then edited the installed hook in place.
+- Root cause: the result code 124 of a used-up budget was handled like any other failed answer, and the check asked the same remote twice.
+- Layer that missed it: author and tests (they checked that a slow push is refused, not what the refusal says).
+- Rule: a refusal caused by a time limit names the time limit. Before an installation compare every installed hook with its old source; a difference is somebody's work, find its author and reason before overwriting it.
+
+## 2026-12-31 — HK-NODERUN: the target moved during a 30 minute regression (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the target branch was read before the regression and had moved when the review request was ready, so the integrated head needs its own run.
+- Root cause: two sprints of one repository were delivered on the same evening and neither session announced it.
+- Layer that missed it: author; the ledger's delivery-scope command caught it.
+- Rule: read the remote target right before a long regression and again after it; if it moved, merge first and run the regression on the integrated head.
+
+## 2026-12-31 — HK-NODERUN-2: an answer used as evidence was filtered instead of validated (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: two calls became one, and the parser of the combined answer dropped every line it did not know. Two internal reviewers approved it; GPT-PM found it.
+- Root cause: the change was treated as a speed fix, so the new shape of the answer (three kinds of lines instead of one) got no contract of its own.
+- Layer that missed it: author, tests (no case with a valid line beside a broken one) and both internal reviewers.
+- Rule: when a remote answer decides an authorization, parse it strictly first (known line forms, no duplicates, no contradictions) and select afterwards; test a valid line together with each kind of broken one.
