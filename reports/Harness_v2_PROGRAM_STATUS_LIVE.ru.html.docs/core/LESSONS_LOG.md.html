@@ -1492,4 +1492,7 @@ Facts: resolve_dir serves two hooks; the change was judged by the needs of the t
 
 ## 2026-12-31 - the work tree was edited while a recorded test run used it (FAILURE)
 Facts: a review finding was fixed at once, the recorded run of the same tree was still going, and the ledger revoked it. Root cause: the state of the running test agent was not checked before the edit. Caught by: the ledger. Rule: while a recorded run is open, prepare a fix in a separate copy of the tree and apply it after the run has ended or was stopped.
+
+## 2026-12-31 - the comparison of old and new hooks missed the temporary folder (SHORTCOMING)
+Facts: a comparison of 6888 commands showed nothing loosened, while `cd &lt;Temp&gt; &amp;&amp; cd - &amp;&amp; echo {} &gt; .harness/ledger.json` had become allowed. Root cause: the generated commands had no folder for which the guard has an exemption, so that branch of the code was never compared. Caught by: silent-failure-hunter. Rule: when decisions of two versions are compared over generated commands, take one input for every branch and every exemption of the changed code, not only for the case being fixed.
 </pre></main></body></html>

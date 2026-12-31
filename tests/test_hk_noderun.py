@@ -259,6 +259,33 @@ def test_c12_a_comma_in_a_separate_value_beside_a_one_word_value_is_refused_for_
     check(("node --test --test-name-pattern=a --test-name-pattern b,c a.test.mjs",), EVERYONE, "", node_folder())
 
 
+# vitest and jest: a bare name is a path only when the file is in a folder the gate knows
+RUNNERS = ("npx vitest run", "npx jest")
+KNOWN_FOLDER = [command for run in RUNNERS for command in (f"{run} a.test.ts", f"cd sub && {run} s.test.ts")]
+
+
+def runner_folder():
+    """A session folder that holds `a.test.ts`; only its `sub` folder holds `s.test.ts`."""
+    cwd = h.fresh("hk_noderun_runner")
+    (cwd / "sub").mkdir()
+    for name in ("a.test.ts", "sub/s.test.ts"):
+        (cwd / name).write_text("", encoding="utf-8")
+    return cwd
+
+
+def test_c17_a_bare_name_after_an_unreadable_cd_is_not_a_named_file_for_everyone():
+    check([f"{cd} && {run} a.test.ts" for cd in ("cd -", "cd $X", "cd $X/..", "cd - && cd ..") for run in RUNNERS], EVERYONE, SUITE,
+          runner_folder())
+
+
+def test_c17_control_a_bare_name_in_a_known_folder_is_allowed_for_each_test_agent():
+    check(KNOWN_FOLDER, TEST_AGENTS, None, runner_folder())
+
+
+def test_c17_control_the_same_commands_are_refused_for_main_session_and_code_reviewer():
+    check(KNOWN_FOLDER, NOT_TEST_AGENTS, "may be run only by", runner_folder())
+
+
 # a cd / git -C target is known only when it can be read as written
 @functools.lru_cache(maxsize=None)
 def as_written_folders():

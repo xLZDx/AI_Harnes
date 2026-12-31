@@ -410,5 +410,25 @@ def test_e2_a_cd_into_the_installed_hooks_after_an_unreadable_cd_is_denied():
     assert not wrong, f"{len(wrong)} of {2 * len(cases)} wrong"
 
 
+def test_e2_a_fixture_under_temp_proves_nothing_for_a_target_relative_to_an_unreadable_folder():
+    systemp = FIX / "systemp_lost"
+    fixture = systemp / "fixture"
+    for rel in (L, ".claude/settings.json"):
+        put(fixture / rel)
+    temp = {"TEMP": str(systemp), "TMP": str(systemp)}
+    run = lambda c: bash(c, extra=temp)  # the session folder REPO holds .harness and .claude
+    top, inside = posix(systemp), posix(fixture)
+    lost = f'cd "{top}" && cd - &&'
+    check(run, [f"{lost} echo {{}} > {L}",
+                f'cd "{top}" && cd $X/.. && rm .claude/settings.json',
+                f"{lost} rm -rf .harness",
+                f"{lost} git checkout -- .claude",
+                f"{lost} echo {{}} > $PWD/{L}"], True)
+    check(run, [f'{lost} echo {{}} > "{inside}/{L}"',
+                f'{lost} rm "{inside}/.claude/settings.json"',
+                f'cd "{inside}" && echo {{}} > {L}',
+                f"{lost} echo x > out.txt"], False)
+
+
 if __name__ == "__main__":
     sys.exit(h.run_all(globals()))

@@ -202,6 +202,7 @@ class Guard:
         self.ps = ps
         self.own = _own_roots(cwd)
         self.budget = SCAN_ENTRIES  # shared by all folder scans of one call
+        self.lost = False  # the target is relative to a folder nobody can read (`cd -`, `cd $X`)
         self.fixed: list[tuple[str, bool, str]] = []  # (normalised path, is_dir, category)
         import _pm_approval
         home = Path.home()
@@ -255,7 +256,7 @@ class Guard:
             if (len(parts) == len(want) or (is_dir and len(parts) > len(want))) and \
                     all(self._comp(g, w) for g, w in zip(parts, want)):
                 return category
-        if _temp_exempt(form, self.own):
+        if not self.lost and _temp_exempt(form, self.own):
             return None
         for want, is_dir, category in REPO_PATTERNS:
             k = len(want)
@@ -289,9 +290,12 @@ class Guard:
             if path.startswith(form + "/") and os.path.exists(path):
                 return category
         holds_own = any(root == form or root.startswith(form + "/") for root in self.own)
-        if form.startswith("//") or _temp_exempt(form + "/x", self.own) and not holds_own or not os.path.isdir(form):
-            return None
+        fixture = not self.lost and _temp_exempt(form + "/x", self.own)
         base_name = form.rsplit("/", 1)[-1]
+        if self.lost and not os.path.isdir(form):  # the disk cannot answer for an unreadable folder, the name can
+            return next((c for want, _d, c in REPO_PATTERNS if want[0] == base_name and not (worktree and base_name == ".git")), None)
+        if form.startswith("//") or fixture and not holds_own or not os.path.isdir(form):
+            return None
         for want, _is_dir, category in REPO_PATTERNS:
             if worktree and want[0] == ".git":  # git does not rewrite its own folder from a tree
                 continue
@@ -351,12 +355,12 @@ class Guard:
         hit = self.check(token, cwd)
         if hit:
             return hit
-        path = _expand(token, cwd)
+        path = self._locate(token, cwd)
         for form in _forms(path):
             name = form.rsplit("/", 1)[-1]
             for want, _is_dir, _category in REPO_PATTERNS:
                 if want[0] != ".git" and len(want) == 2 and name == want[0]:
-                    hit = self.check(f"{path}/{want[1]}", cwd)
+                    hit = self._check_path(f"{path}/{want[1]}", False)
                     if hit:
                         return hit[0], path
             category = self._parent(form, worktree=True)
@@ -376,7 +380,15 @@ class Guard:
     def _check(self, token: str, cwd: str, parent: bool) -> tuple[str, str] | None:
         if not token or token.startswith("&"):
             return None
+        return self._check_path(self._locate(token, cwd), parent)
+
+    def _locate(self, token: str, cwd: str) -> str:
+        """The path a token names. When it depends on a folder nobody can read, it proves no test fixture."""
         path = _expand(token, cwd)
+        self.lost = getattr(cwd, "unknown", False) and path != _expand(token, os.path.join(str(cwd), "elsewhere"))
+        return path
+
+    def _check_path(self, path: str, parent: bool) -> tuple[str, str] | None:
         for form in _forms(path):
             if _unresolved_at(form.split("/")) >= 0:
                 category = self._unresolved(form)

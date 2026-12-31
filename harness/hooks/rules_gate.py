@@ -315,7 +315,8 @@ def only_files(args: list[str], is_file=looks_like_test, vflags: frozenset = fro
 
 def path_like_test(a: str, cwd) -> bool:
     """vitest and jest read a positional as a filter, so a bare name can match many files: it must be a path."""
-    return looks_like_test(a) and ("/" in a or "\\" in a or os.path.isfile(os.path.join(str(cwd), a)))
+    return looks_like_test(a) and ("/" in a or "\\" in a or (
+        not getattr(cwd, "unknown", False) and os.path.isfile(os.path.join(str(cwd), a))))
 
 
 # Node options that take their value as the next word (`node --help` of Node 24 plus older names): before the first file
