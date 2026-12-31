@@ -12,7 +12,7 @@ import hashlib
 import os
 import re
 import sys
-from datetime import datetime
+import time
 from pathlib import Path
 from typing import Any
 
@@ -21,9 +21,14 @@ GENERIC_SUBAGENT_TYPES = frozenset({"self", "research", "browser", "image-genera
 CHILD_ID_RE = re.compile(r'"conversationId"\s*:\s*"([0-9a-fA-F-]{8,64})"')
 TASK_STARTED_RE = re.compile(
     r"^Tool is running as a background task with task id: ([0-9a-fA-F-]+/task-\d+)\s*$", re.M)
-TASK_ENDED_RE = re.compile(r'Task id "([^"\s]+)" finished')
+# Client-made rows only: the same words inside a file or a command's output do not match.
+TASK_ENDED_RE = re.compile(
+    r'\[Message\] timestamp=\S+ sender=(\S+/task-\d+) priority=\S+ content=Task id "\1" finished')
+REPORT_SENT_RE = re.compile(r'(?:(?:Created|Completed) At: [^\n]*\n)+Message sent to "([0-9a-fA-F-]+)"\.?\s*')
+INPUT_ROWS = ("SYSTEM_MESSAGE", "USER_INPUT")
+RECOVERY_S = 3.0
 TALK_TOOLS = ("send_message", "update_steps", "manage_subagents")
-CHILD_LOG_MAX = 32 * 1024 * 1024
+CHILD_LOG_MAX = 16 * 1024 * 1024
 MALFORMED_COMMAND = "Antigravity run_command was blocked because its command or absolute workspace path is missing or invalid."
 GATE_UNAVAILABLE = "Antigravity run_command was blocked because the local harness rules gate could not evaluate it."
 MALFORMED_WORKSPACE = "Antigravity hook was blocked because its workspace paths are malformed or ambiguous."
@@ -196,7 +201,8 @@ def _record_subagent(event: str, payload: dict[str, Any]) -> None:
             failed = bool(payload.get("error") or raw_resp.get("isError") or raw_resp.get("error"))
             child = _child_conversation(payload) if len(specs) == 1 and not failed else ""
             if child:
-                state = agent_visibility.attach_child(tuid, child, _normalize_role(spec.get("TypeName")), cwd)
+                state = agent_visibility.attach_child(tuid, child, _normalize_role(spec.get("TypeName")), cwd,
+                                                      log_from=-1)
                 if state == "attached":
                     continue
                 _warn(f"{role}: the subagent was not tied to its run ({state}); its run cannot be confirmed "
@@ -223,18 +229,26 @@ def _warn(text: str) -> None:
     print(f"[agent] Antigravity {text}", file=sys.stderr)
 
 
-def _log_rows(log: Path, since: float) -> list[dict[str, Any]]:
-    """The rows of a conversation log written since `since`: an earlier turn proves nothing about this run."""
+def _log_rows(log: Path) -> list[dict[str, Any]]:
     if log.stat().st_size > CHILD_LOG_MAX:
         raise ValueError("the log is too large")
-    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").split("\n") if line]
-    # the log keeps whole seconds
-    return [r for r in rows if datetime.fromisoformat(r["created_at"]).timestamp() >= int(since)]
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").split("\n") if line]
 
 
-def _worked(log: Path, since: float) -> bool:
+def _run_rows(log: Path, entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """The log rows of this run: from the first incoming message after the row that was last when the run began.
+    Empty while that message has not arrived; an earlier turn proves nothing about this run."""
+    mark = entry.get("log_from")
+    if type(mark) is not int:
+        raise ValueError("its first log row is not known")
+    rows = [r for r in _log_rows(log) if r["step_index"] > mark]
+    first = next((i for i, r in enumerate(rows) if r.get("type") in INPUT_ROWS), len(rows))
+    return rows[first:]
+
+
+def _worked(log: Path, entry: dict[str, Any]) -> bool:
     """The subagent used a tool for the work itself; an answer from memory to a follow-up question does not."""
-    return any(call.get("name") not in TALK_TOOLS for r in _log_rows(log, since) for call in r.get("tool_calls") or [])
+    return any(call.get("name") not in TALK_TOOLS for r in _run_rows(log, entry) for call in r.get("tool_calls") or [])
 
 
 def _finish_child(entry: dict[str, Any], completed: bool, log: str) -> None:
@@ -242,10 +256,10 @@ def _finish_child(entry: dict[str, Any], completed: bool, log: str) -> None:
     known = entry.get("spawn_type") == entry.get("type") and entry.get("type") not in GENERIC_SUBAGENT_TYPES
     if known and completed and entry.get("agent_id") != entry.get("child"):  # resumed by a message
         try:
-            known = _worked(Path(log), entry["start"])
+            known = _worked(Path(log), entry)
             why = "it used no tool for new work"
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-            known, why = False, f"its log was not read ({type(exc).__name__})"
+            known, why = False, f"its log was not read ({type(exc).__name__}: {exc})"[:160]
         if not known:
             _warn(f"{entry.get('type')}: the resumed run is not evidence, {why}")
     _visibility().announce_stop(
@@ -275,11 +289,24 @@ def _stop(payload: Any) -> dict[str, Any]:
 def _resume_child(payload: dict[str, Any]) -> None:
     """A message to a subagent that had finished starts its next run: the work after it is no part of the old one."""
     data = _normalize(payload)
-    child, call_id, session = str(data["tool_input"].get("Recipient") or "").strip('" '), data["tool_use_id"], data["session_id"]
+    child = str(data["tool_input"].get("Recipient") or "").strip('" ')
+    call_id, session = data["tool_use_id"], data["session_id"]
     entry = _visibility().child_entry(child)
-    if not entry or not entry.get("stop") or entry.get("session") != session or not call_id:
-        return
     tuid = "ag-" + hashlib.sha256(f"{session}:{call_id}:resume".encode("utf-8")).hexdigest()[:40]
+    if not entry or entry.get("session") != session or not call_id or entry.get("tool_use_id") == tuid:
+        return
+    parent_log = str(payload.get("transcriptPath") or "")
+    child_log = Path(parent_log.replace(session, child)) if session and session in parent_log else None
+    if not entry.get("stop"):
+        # Still at work, unless this run waits for a message that never came (a refused or failed send): then replace it.
+        if entry.get("agent_id") == child or child_log is None or _run_rows(child_log, entry):
+            return
+        _finish_child(entry, False, "")
+    try:
+        mark = max((r["step_index"] for r in _log_rows(child_log)), default=-1) if child_log else None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        mark = None
+        _warn(f"{entry.get('type')}: the resumed run cannot be confirmed, its log was not read ({type(exc).__name__})")
     cwd = str(entry.get("cwd") or "")
     _visibility().announce_start(
         {
@@ -290,45 +317,68 @@ def _resume_child(payload: dict[str, Any]) -> None:
         },
         client="antigravity", model="policy", effort="policy", source="pre", confirmed=False,
     )
-    state = _visibility().attach_child(tuid, child, str(entry.get("spawn_type") or ""), cwd, f"{child}#{tuid[3:11]}")
+    state = _visibility().attach_child(tuid, child, str(entry.get("spawn_type") or ""), cwd,
+                                       f"{child}#{tuid[3:11]}", mark)
     if state != "attached":
         _warn(f"{entry.get('type')}: the resumed subagent was not tied to its run ({state}); it cannot be confirmed")
 
 
-def _reported_and_ended(log: Path, parent: str, since: float) -> bool:
-    """The child's own log proves the end of the run begun at `since`: the last row is a final answer (no tool call),
-    its report went to the parent in that same turn, and every background task it started has reported its end."""
-    rows = _log_rows(log, since)
-    if not any(r.get("type") in ("SYSTEM_MESSAGE", "USER_INPUT") for r in rows):
-        return False  # the message that begins this run has not arrived yet
-    last = rows[-1]
-    if last.get("type") != "PLANNER_RESPONSE" or last.get("status") != "DONE" or last.get("tool_calls"):
+def _is_final(row: Any) -> bool:
+    return (isinstance(row, dict) and row.get("type") == "PLANNER_RESPONSE" and row.get("status") == "DONE"
+            and not row.get("tool_calls"))
+
+
+def _last_row(log: Path) -> Any:
+    with log.open("rb") as fh:
+        fh.seek(max(0, log.stat().st_size - 1024 * 1024))
+        return json.loads(fh.read().rstrip(b"\n").rsplit(b"\n", 1)[-1])
+
+
+def _reported_and_ended(log: Path, parent: str, entry: dict[str, Any]) -> bool:
+    """The child's own log proves the end of this run: the last row is a final answer (no tool call), a `send_message`
+    call of that same turn delivered its report to the parent, and every background task has reported its end."""
+    if not _is_final(_last_row(log)):  # cheap: most unfinished children stop here
         return False
-    text = [str(r.get("content") or "") for r in rows]
-    turn = max((i for i, r in enumerate(rows) if r.get("type") in ("SYSTEM_MESSAGE", "USER_INPUT")))
-    sent = f'Message sent to "{parent}"'
-    if not any(r.get("type") == "GENERIC" and r.get("status") == "DONE" and sent in t
-               for r, t in zip(rows[turn:], text[turn:])):
+    rows = _run_rows(log, entry)
+    if not rows or not _is_final(rows[-1]):
         return False
-    started = {m for r, t in zip(rows, text) if r.get("type") == "GENERIC" for m in TASK_STARTED_RE.findall(t)}
-    ended = {m for r, t in zip(rows, text) if r.get("type") == "SYSTEM_MESSAGE" for m in TASK_ENDED_RE.findall(t)}
-    return started <= ended
+    turn = max(i for i, r in enumerate(rows) if r.get("type") in INPUT_ROWS)
+    recipients: list[str] = []
+    reported = False
+    for r in rows[turn:]:
+        if r.get("type") == "PLANNER_RESPONSE":
+            recipients = [str((c.get("args") or {}).get("Recipient") or "").strip('" ')
+                          for c in r.get("tool_calls") or [] if c.get("name") == "send_message"]
+        elif r.get("type") == "GENERIC" and r.get("status") == "DONE" and parent in recipients:
+            sent = REPORT_SENT_RE.fullmatch(str(r.get("content") or ""))
+            reported = reported or bool(sent and sent.group(1) == parent)
+    if not reported:
+        return False
+
+    def tasks(kind: str, pattern: re.Pattern) -> set[str]:
+        return {m for r in rows if r.get("type") == kind for m in pattern.findall(str(r.get("content") or ""))}
+    return tasks("GENERIC", TASK_STARTED_RE) <= tasks("SYSTEM_MESSAGE", TASK_ENDED_RE)
 
 
 def _finish_reported_child(payload: dict[str, Any]) -> None:
-    """Second source for a child's end when its Stop event was missed: read before the parent's next command runs, one
-    child per command so that the hook stays inside its time. A product change made in between makes the run no evidence."""
+    """Second source for a child's end when its Stop event was missed: read before the parent's next command runs, for
+    RECOVERY_S at most and one end per command, because a hook that runs out of time lets the command pass. A product
+    change made in between makes the run no evidence."""
     parent = str(payload.get("conversationId") or "")
     log = str(payload.get("transcriptPath") or "")
     if not parent or parent not in log:
         return
+    deadline = time.monotonic() + RECOVERY_S
     for entry in _visibility().load()["agents"]:
         child = str(entry.get("child") or "")
         if entry.get("stop") or entry.get("session") != parent or not child:
             continue
+        if time.monotonic() > deadline:
+            _warn("not every open subagent was checked for its end; the next command goes on")
+            return
         try:
             child_log = log.replace(parent, child)
-            ended = _reported_and_ended(Path(child_log), parent, entry["start"])
+            ended = _reported_and_ended(Path(child_log), parent, entry)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             _warn(f"{entry.get('type')}: the subagent's log was not read ({type(exc).__name__}: {exc})"[:200])
             continue
@@ -410,6 +460,8 @@ def adapt(event: str, payload: Any, workspace_root: Path | None = None,
     if event == "PreInvocation":
         # Older clients can keep a previous hook registration in memory.
         return {}
+    if event == "Stop":  # the recorded run decides, not the folder the subagent ended in
+        return _stop(payload)
     if workspace_root is not None:
         scope = _workspace_scope(payload, workspace_root)
         if scope is False:
@@ -424,8 +476,6 @@ def adapt(event: str, payload: Any, workspace_root: Path | None = None,
         return _pre_tool_use(payload)
     if event == "PostToolUse":
         return _post_tool_use(payload)
-    if event == "Stop":
-        return _stop(payload)
     raise ValueError("unsupported Antigravity hook event")
 
 

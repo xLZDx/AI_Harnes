@@ -2235,4 +2235,7 @@ Changed existing test tests/test_hk_context_rules.py: five base sentences replac
 
 ## 2026-12-31 HK-AG: regression green, open points in the backlog
 22 named test files pass at ebea9fd. README names Antigravity among the clients whose runs are evidence (code-reviewer). Open points are B219 (live check) and B220 (three minor gaps).
+
+## 2026-12-31 HK-AG-1: fixes after GPT-PM round 1 (request 60b2b7d5, REVISE at 71e462a: 2 blocker, 4 major, 2 minor)
+Taken: B01 the start of a run in the log is now a row number read at the resume, not a time, and rows count only from the next incoming message; B02 a report counts only when a `send_message` call of the same turn names the parent and the whole result row is the client&#x27;s own text (558 of 558 single-header rows in real logs match), and the end of a background task only from the task&#x27;s own message; M01 a run that waits for a message that never came is closed as failed by the next message; M02 the log check has a total limit of 3 s, reads the last row first and refuses logs over 16 MB (largest real one 6.7 MB); M04 the Stop event is judged by the recorded run, not by the folder the subagent ended in; m01 a push test is added; m02 README names the undocumented field and the open live check. Not taken: M03 (the main session may run one named `python &lt;test script&gt;`): this is the operator&#x27;s standing rule in CORE.md, section Tests, &quot;to diagnose; that is never test evidence&quot;; the criterion was worded too widely.
 </pre></main></body></html>

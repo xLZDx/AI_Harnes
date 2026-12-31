@@ -1442,3 +1442,6 @@ Facts: the new sentence about run evidence turned "do not use Cline sessions as 
 
 ## 2026-12-31 - real client logs settled what the documentation left open (SUCCESS)
 Facts: about 320 recorded calls and 300 subagent logs showed the true argument form, the message that carries the child ID and how a run ends and resumes. Why it worked: the checks were counted over all logs before the code was written or changed. Rule: before writing an adapter for a client, count the forms in its own logs, then read its documentation.
+
+## 2026-12-31 - a clock was used where a position was meant (FAILURE)
+Facts: "newer than the start" was checked with whole-second times, so an old report in the same second counted; the tests slept 1.1 s and hid it. Root cause: the first field that separated old from new was taken without asking for its resolution, and a test pause was accepted as harmless. Layer that missed it: author, three reviewers, tester; found by GPT-PM. Rule: mark a boundary in an append-only log by its row number; a test that must sleep to pass is a finding, not a fixture.
