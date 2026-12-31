@@ -2221,3 +2221,6 @@ Taken, each confirmed by two reviewers or by real logs: (1) the end read from th
 
 ## 2026-12-31 HK-AG-2: Antigravity uses Helium medium for everything
 Operator order: "Helium medium as one model for everything, able to go down to Hydrogen and up to Neon". The rule text of all clients says so (it binds Antigravity only); efforts of the two other models stay as they were (Hydrogen medium, Neon low). It is an instruction, not a block: the model gate for Antigravity was removed earlier at the operator's request. The model of the main session is chosen in the app.
+
+## 2026-12-31 HK-AG-1: a resumed subagent proves only what it did after the message (second review round)
+All three reviewers showed that a run opened by a message could be closed by the previous turn's report, before the message arrived; one showed that an answer from memory to a follow-up question would count as a new review. Now only log rows written since the start of the run count, and a resumed run is evidence only when the subagent used a tool other than messaging in it. The background-task pattern matches only the client's own line (all 1834 running rows in the real logs have it), so a quoted source file cannot hold a run open. Kept: a subagent whose ID was not recorded is judged as the main session; the warning now says so.

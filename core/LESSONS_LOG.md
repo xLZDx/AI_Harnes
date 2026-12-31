@@ -1430,3 +1430,6 @@ Facts: the Antigravity role lookup existed only in the installed adapter; four-c
 
 ## 2026-12-31 - the end of a turn was taken for the end of the work (SHORTCOMING)
 Facts: the first version of the log check accepted any earlier message plus a last answer; a real log shows a tester that pauses like this while its tests run. Root cause: the author looked only at how finished logs end, not at how unfinished ones pause. Caught by: three reviewers. Rule: before a state is read as "finished", look in real logs for unfinished work that looks the same.
+
+## 2026-12-31 - a proof was read without asking which run it belongs to (FAILURE)
+Facts: the fix that lets a resumed subagent count accepted the log of its earlier turn. Root cause: the new start was added without checking how the existing end check would read the old rows. Caught by: three reviewers, before delivery. Rule: evidence of an end must be newer than the start it closes; when a new way to start is added, test it against the leftovers of the previous run.
