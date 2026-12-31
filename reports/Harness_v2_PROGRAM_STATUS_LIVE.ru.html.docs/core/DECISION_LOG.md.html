@@ -2284,4 +2284,7 @@ code-reviewer ACCEPT with two minor points; silent-failure-hunter CHANGES: Power
 
 ## 2026-12-31 HK-NAMED delivered and installed
 PR 51 merged at approved head 3c21ee5d (GPT-PM request bd541f47 APPROVE; ee17407a asked for changes), merge commit a44bc3b6. Regression at that head: ten named files exit 0; 26 old failures in four other files stay open (B108, B120, B187). Before the installation only rules_gate.py differed and each installed copy equalled the old source. Installed into Claude Code, Codex and Antigravity (runtime v-1798718005-67372; snapshots D:/Backup/harness-snap-20261231-named-*); Cline has no hooks and was current. The installed gate was called with PDCC&#x27;s command: allowed for the test agent, refused for the main session, for the folder and for Vitest.
+
+## 2026-12-31 HK-NODERUN-1: node --run and the small gaps of node --test
+`node --run test` runs the package.json script, also a whole suite, and the gate let everyone use it; it is now judged by the same names as `npm run` (B227). The option list has both spellings of `node --help` (B228). From B230: a project folder with a comma or an apostrophe no longer causes a refusal, a step from an unknown folder stays unknown (this holds for the push check too, which then treats the folder as unresolved), and a separate option value that is a variable or an unspaced comma list is refused. B229 (subshell, popd, env -C) stays open: it needs a model of shell scopes and the command must also name a folder like a test file.
 </pre></main></body></html>

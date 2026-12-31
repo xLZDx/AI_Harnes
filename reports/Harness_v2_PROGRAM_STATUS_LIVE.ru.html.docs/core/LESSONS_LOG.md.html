@@ -1480,4 +1480,7 @@ Facts: four internal rounds tested command strings; none asked whether the named
 
 ## 2026-12-31 - installation checked against the old source first (SUCCESS)
 Facts: before replacing the gate in three clients the only differing file was compared with the old source and was equal, so no hand fix was lost. Why it worked: the check was made a fixed step after the loss of 2026-12-29. Rule: compare every differing installed file with the old source before each installation.
+
+## 2026-12-31 - a new way to start scripts was not in the gate (SHORTCOMING)
+Facts: Node has had `--run` for package.json scripts for some versions, and the gate judged only npm, yarn, pnpm and bun. Root cause: the list of script starters was written once and not compared with new releases of the tools. Caught by: a reviewer reading `node --help`. Rule: when a gate lists programs that start scripts, check the current help text of each installed one.
 </pre></main></body></html>

@@ -330,6 +330,7 @@ NODE_VALUE_FLAGS = frozenset("""
     --test-reporter-destination --test-rerun-failures --test-shard --test-skip-pattern --test-timeout --title
     --tls-cipher-list --tls-keylog --trace-event-categories --trace-event-file-pattern --trace-require-module
     --unhandled-rejections --use-largepages --v8-pool-size --watch-kill-signal --watch-path -C -e -r
+    --debug-port --inspect-port --report-dir --report-directory --test-isolation --experimental-test-isolation
 """.split())
 NODE_GLOB_RE = re.compile(r"[*?\[{]|[@!+]\(")
 # A word the shell changes before Node sees it, so the gate cannot tell what it names: a variable, a home folder, a quote
@@ -345,7 +346,7 @@ def node_test_file(a: str, cwd: str) -> bool:
     path = re.sub(r"^/([A-Za-z])/", r"\1:/", a) if os.name == "nt" else a  # Git Bash writes D:/x as /d/x
     if os.name == "nt" and path.startswith("/"):  # /tmp and other Git Bash mounts: the real folder is not known here
         return False
-    if not re.match(r"[A-Za-z]:|/", path) and (NODE_UNREAD_RE.search(str(cwd)) or str(cwd) == "-"):
+    if not re.match(r"[A-Za-z]:|/", path) and unknown_dir(cwd):
         return False  # a relative name after `cd $DIR`
     if os.path.isdir(os.path.join(str(cwd), path)):
         return False
@@ -354,22 +355,53 @@ def node_test_file(a: str, cwd: str) -> bool:
                                   and not VERIFY_FILE_RE.match(name))
 
 
-def node_test_is_named(args: list[str], cwd: str) -> bool:
-    """True when `node --test` runs named files only. Node reads options up to the first file; every later word is one
-    more file or glob, also a word that looks like an option, so each of them must be a named file."""
-    i = 0
+def unknown_dir(cwd: str) -> bool:
+    """A working folder the gate could not resolve: `cd $DIR`, `cd -`."""
+    c = str(cwd)
+    return c == "-" or c.startswith("-/") or bool(re.search(r"[$%`]", c) and not (os.path.isabs(c) and os.path.isdir(c)))
+
+
+def node_options(args: list[str]) -> tuple[list[tuple[str, str | None]], list[str]]:
+    """([(option, its value or None)], every later word). Node reads options up to the first other word or `--`."""
+    opts, i = [], 0
     while i < len(args) and is_flag(args[i]):
-        if args[i] == "--":  # every word after it is a file
-            i += 1
+        name, eq, value = args[i].partition("=")
+        i += 1
+        if name == "--":
             break
-        i += 2 if args[i] in NODE_VALUE_FLAGS else 1
-    files = args[i:]
+        if not eq and name in NODE_VALUE_FLAGS:
+            value = args[i] if i < len(args) else ""
+            i += 1
+            opts.append((name, value))
+        else:
+            opts.append((name, value if eq else None))
+    return opts, args[i:]
+
+
+def node_test_is_named(args: list[str], cwd: str) -> bool:
+    """True when `node --test` runs named files only. Every word after the first file is one more file or glob, also a
+    word that looks like an option, so each of them must be a named file. An option value the shell changes (an empty
+    variable vanishes, PowerShell splits a comma list) moves the words after it, so it names nothing for sure."""
+    opts, files = node_options(args)
+    if any(name in args and value is not None and (VAR_REF_RE.search(value) or re.search(r"^\S*,\S*$", value))
+           for name, value in opts):
+        return False
     return bool(files) and all(node_test_file(a, cwd) for a in files)
+
+
+def node_run_script(args: list[str]) -> str | None:
+    """The package.json script of `node --run <script>`, or None."""
+    return next((value or "" for name, value in node_options(args)[0] if name == "--run"), None)
 
 
 def script_runtime(b: str, rest: list[str], cwd: str) -> list[tuple]:
     """node / tsx / ts-node / deno: their own test runners, verify scripts and test scripts run by path."""
     plain = skip_flags(rest, {"-r", "--require", "--loader", "--import", "--env-file"})
+    run = node_run_script(rest) if b == "node" else None
+    if run is not None:
+        kind = "test" if VAR_REF_RE.search(run) else script_kind(run)
+        if kind:
+            return [("full-test" if kind == "test" else kind, f"node --run {run}", cwd)]
     if b == "node" and any(a == "--test" or a.startswith("--test=") for a in rest):
         return [("named-test" if node_test_is_named(rest, cwd) else "full-test", "node --test", cwd)]
     if b == "deno" and plain and plain[0].lower() == "test":
@@ -450,6 +482,8 @@ def resolve_dir(target: str, cur: str) -> Cwd:
     if re.search(r"[$`%]", t) or t == "-":
         return mk_cwd(t, True)  # cannot be resolved
     t = msys_path(t)
+    if unknown_dir(cur) and not os.path.isabs(t):
+        return mk_cwd(f"{cur}/{t}", True)  # a step from an unknown folder is unknown too
     return mk_cwd(os.path.normpath(os.path.join(str(cur), t)), True)
 
 
