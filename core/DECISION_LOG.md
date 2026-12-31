@@ -2466,3 +2466,5 @@ HK-REPORT tests (2027-01-01, tdd-guide): new tests/test_hk_report.py, 11 cases, 
 HK-REPORT review round 1 at f4241a0 (2027-01-01): python-reviewer and silent-failure-hunter ACCEPT with minor findings, code-reviewer NOT ACCEPTED with 1 MAJOR (the new read-error message lost the words an older test requires). Fixed: the message; the page and stderr say when the plan was not used; unclosed front matter is a read error; the oversized row names its file. To the backlog: B244, B246.
 
 HK-REPORT tests after the review fixes (2027-01-01, tdd-guide): test_hk_report now 14 cases; eight named files run, all pass except the two older failures of B245 (test_s11_plan_import 1, test_report_format 1); the installer cases of test_s10_report pass after tools/build.py, so B245 applies to them only without a build.
+
+HK-REPORT closing review at 48be994 (2027-01-01): code-reviewer ACCEPT, one MINOR (mistyped sprint heading) added to B246. Recorded run at 48be994: six files, pass.
