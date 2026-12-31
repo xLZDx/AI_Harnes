@@ -314,25 +314,38 @@ def path_like_test(a: str, cwd) -> bool:
     return looks_like_test(a) and ("/" in a or "\\" in a or os.path.isfile(os.path.join(str(cwd), a)))
 
 
-# Options of `node --test` that take their value as the next word: the value is never a file to run.
-NODE_TEST_VFLAGS = frozenset({"--test-reporter", "--test-reporter-destination", "--test-name-pattern", "--test-skip-pattern",
-                              "--test-global-setup", "--test-concurrency", "--test-timeout", "--test-shard",
-                              "--loader", "--experimental-loader", "--watch-path"})
+# Node options that take their value as the next word: before the first file that value is not a file to run.
+NODE_VALUE_FLAGS = frozenset({"--test-reporter", "--test-reporter-destination", "--test-name-pattern", "--test-skip-pattern",
+                              "--test-global-setup", "--test-concurrency", "--test-timeout", "--test-shard", "--watch-path",
+                              "--loader", "--experimental-loader", "--import", "--require", "-r", "--env-file",
+                              "--conditions", "-C"})
 
 
 def node_test_file(a: str) -> bool:
-    """What `node --test` may name: a test file, or an acceptance script (*-acceptance.mjs, .cjs, .js, .ts) that is not
-    a verify script and not a glob. For `node --test` only: Node runs exactly the files it is given."""
+    """One explicitly named file for `node --test`: a test file, or an acceptance script (*-acceptance.mjs, .cjs, .js,
+    .ts) that is not a verify script. A glob is never one file."""
+    if any(c in a for c in "*?[{"):
+        return False
     name = a.replace("\\", "/").rsplit("/", 1)[-1]
     return looks_like_test(a) or (bool(re.search(r"-acceptance\.(?:mjs|cjs|js|ts)$", name, re.I))
-                                  and not VERIFY_FILE_RE.match(name) and not any(c in a for c in "*?[{"))
+                                  and not VERIFY_FILE_RE.match(name))
+
+
+def node_test_is_named(args: list[str]) -> bool:
+    """True when `node --test` runs named files only. Node reads options up to the first file; every later word is one
+    more file or glob, also the word after an option, so there nothing is skipped as an option's value."""
+    i = 0
+    while i < len(args) and is_flag(args[i]):
+        i += 2 if args[i] in NODE_VALUE_FLAGS else 1
+    files = args[i:]
+    return bool(files) and all(node_test_file(a) or (is_flag(a) and not any(c in a for c in "*?[{")) for a in files)
 
 
 def script_runtime(b: str, rest: list[str], cwd: str) -> list[tuple]:
     """node / tsx / ts-node / deno: their own test runners, verify scripts and test scripts run by path."""
     plain = skip_flags(rest, {"-r", "--require", "--loader", "--import", "--env-file"})
     if b == "node" and any(a == "--test" or a.startswith("--test=") for a in rest):
-        return [("named-test" if only_files(rest, node_test_file, NODE_TEST_VFLAGS) else "full-test", "node --test", cwd)]
+        return [("named-test" if node_test_is_named(rest) else "full-test", "node --test", cwd)]
     if b == "deno" and plain and plain[0].lower() == "test":
         return [("named-test" if only_files(plain[1:]) else "full-test", "deno test", cwd)]
     if b == "deno" and plain and plain[0].lower() == "run":

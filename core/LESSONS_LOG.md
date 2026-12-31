@@ -1469,3 +1469,6 @@ Facts: the live check told an Antigravity tester to run one Vitest file; the tes
 
 ## 2026-12-31 - the gate's list of test names did not match a project's own (SHORTCOMING)
 Facts: a tester was told to write a *-acceptance.mjs script, the form the project requires, and the gate refused to run it. Root cause: the name list came from common frameworks and was never compared with the projects' test folders. Caught by: the first live run. Rule: before a gate judges files by name, list the names the installed projects really use.
+
+## 2026-12-31 - a shared argument reader judged a program with other rules (FAILURE)
+Facts: two review rounds found four ways to run more than the named file, because `node --test` was read with the option rules of pytest. Root cause: the first fix added exceptions to the shared reader and did not start from how Node reads its command line. Caught by: reviewers and the tester. Rule: when a gate judges a command line, write down how that program splits options from files first, and test a value option before and after the first file.
