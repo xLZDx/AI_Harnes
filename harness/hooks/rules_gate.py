@@ -83,8 +83,11 @@ HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:\"([^\"]+)\"|'([^']+)'|\\?([A-Z
 
 
 class Cwd(str):
-    """A working directory; `.given` is True when it came from a cd / git -C target in the command (not the session cwd)."""
+    """A working directory; `.given` is True when it came from a cd / git -C target in the command (not the session cwd),
+    `.unknown` when that target could not be read (`cd $DIR`, `cd -`). The mark is set where the target is read and is
+    never guessed from the text: a folder really named `$DIR` may exist beside the one the shell goes to."""
     given = False
+    unknown = False
 
 
 class PushDetail(str):
@@ -96,9 +99,10 @@ class PushDetail(str):
         return obj
 
 
-def mk_cwd(path: str, given: bool) -> Cwd:
+def mk_cwd(path: str, given: bool, unknown: bool = False) -> Cwd:
     c = Cwd(path)
     c.given = given
+    c.unknown = unknown
     return c
 
 
@@ -346,7 +350,7 @@ def node_test_file(a: str, cwd: str) -> bool:
     path = re.sub(r"^/([A-Za-z])/", r"\1:/", a) if os.name == "nt" else a  # Git Bash writes D:/x as /d/x
     if os.name == "nt" and path.startswith("/"):  # /tmp and other Git Bash mounts: the real folder is not known here
         return False
-    if not re.match(r"[A-Za-z]:|/", path) and unknown_dir(cwd):
+    if not re.match(r"[A-Za-z]:|/", path) and getattr(cwd, "unknown", False):
         return False  # a relative name after `cd $DIR`
     if os.path.isdir(os.path.join(str(cwd), path)):
         return False
@@ -355,18 +359,9 @@ def node_test_file(a: str, cwd: str) -> bool:
                                   and not VERIFY_FILE_RE.match(name))
 
 
-def unknown_dir(cwd: str) -> bool:
-    """A working folder the gate could not resolve: `cd $DIR`, `cd -`."""
-    c = str(cwd)
-    if c == "-" or c.startswith("-/"):
-        return True
-    # Windows drops `$DIR/..` from a path as text, so a folder reached that way looks real and is still unknown
-    real = os.path.isabs(c) and ".." not in re.split(r"[/\\]", c) and os.path.isdir(c)
-    return bool(re.search(r"[$%`]", c)) and not real
-
-
-def node_options(args: list[str]) -> tuple[list[tuple[str, str | None]], list[str]]:
-    """([(option, its value or None)], every later word). Node reads options up to the first other word or `--`."""
+def node_options(args: list[str]) -> tuple[list[tuple[str, str | None, bool]], list[str]]:
+    """([(option, its value or None, the value is a word of its own)], every later word). Node reads options up to the
+    first other word or `--`."""
     opts, i = [], 0
     while i < len(args) and is_flag(args[i]):
         name, eq, value = args[i].partition("=")
@@ -374,11 +369,10 @@ def node_options(args: list[str]) -> tuple[list[tuple[str, str | None]], list[st
         if name == "--":
             break
         if not eq and name in NODE_VALUE_FLAGS:
-            value = args[i] if i < len(args) else ""
+            opts.append((name, args[i] if i < len(args) else "", True))
             i += 1
-            opts.append((name, value))
         else:
-            opts.append((name, value if eq else None))
+            opts.append((name, value if eq else None, False))
     return opts, args[i:]
 
 
@@ -387,15 +381,15 @@ def node_test_is_named(args: list[str], cwd: str) -> bool:
     word that looks like an option, so each of them must be a named file. An option value the shell changes (an empty
     variable vanishes, PowerShell splits a comma list) moves the words after it, so it names nothing for sure."""
     opts, files = node_options(args)
-    if any(value is not None and (VAR_REF_RE.search(value) or (name in args and re.search(r"^\S*,\S*$", value)))
-           for name, value in opts):
+    if any(value is not None and (VAR_REF_RE.search(value) or (separate and re.search(r"^\S*,\S*$", value)))
+           for _name, value, separate in opts):
         return False
     return bool(files) and all(node_test_file(a, cwd) for a in files)
 
 
 def node_run_script(args: list[str]) -> str | None:
     """The package.json script of `node --run <script>`, or None."""
-    return next((value or "" for name, value in node_options(args)[0] if name == "--run"), None)
+    return next((value or "" for name, value, _separate in node_options(args)[0] if name == "--run"), None)
 
 
 def script_runtime(b: str, rest: list[str], cwd: str) -> list[tuple]:
@@ -475,19 +469,23 @@ def msys_path(s: str) -> str:
 
 
 def resolve_dir(target: str, cur: str) -> Cwd:
-    """The directory a cd / git -C target points to. A target that cannot be expanded keeps its raw text (it will not be a
-    directory, so the push check treats it as an unresolved target)."""
+    """The directory a cd / git -C target points to. A target that cannot be read keeps its raw text and is marked
+    `.unknown`; a relative step from an unknown folder is unknown too, only an absolute target ends that."""
     t = target.strip().strip("\"'")
     home = os.path.expanduser("~")
-    t = re.sub(r"\$\{?(?:env:)?(?:HOME|USERPROFILE)\}?|%USERPROFILE%", lambda m: home.replace("\\", "/"), t, flags=re.I)
-    t = re.sub(r"\$\{?(?:PWD)\}?", str(cur).replace("\\", "/"), t)
+    home_re, pwd_re = r"\$\{?(?:env:)?(?:HOME|USERPROFILE)\}?(?!\w)|%USERPROFILE%", r"\$\{?(?:PWD)\}?(?!\w)"
+    left = re.sub(pwd_re, "", re.sub(home_re, "", t, flags=re.I))  # what the gate cannot expand, before it expands the rest
+    lost = getattr(cur, "unknown", False)
+    unread = bool(re.search(r"[$`%]", left)) or t == "-" or bool(re.match(r"~[^/\\]", t)) or (lost and bool(re.search(pwd_re, t)))
+    t = re.sub(home_re, lambda m: home.replace("\\", "/"), t, flags=re.I)
+    t = re.sub(pwd_re, lambda m: str(cur).replace("\\", "/"), t)
     if t == "~" or t.startswith(("~/", "~\\")):
         t = home + t[1:]
-    if re.search(r"[$`%]", t) or t == "-":
-        return mk_cwd(t, True)  # cannot be resolved
+    if unread:
+        return mk_cwd(t, True, True)
     t = msys_path(t)
-    if unknown_dir(cur) and not os.path.isabs(t):
-        return mk_cwd(f"{cur}/{t}", True)  # a step from an unknown folder is unknown too
+    if lost and not os.path.isabs(t):
+        return mk_cwd(f"{cur}/{t}", True, True)
     return mk_cwd(os.path.normpath(os.path.join(str(cur), t)), True)
 
 
@@ -917,7 +915,7 @@ def find_ledger(cwd: str):
 
 def _safe_find_ledger(cwd: str):
     try:
-        if unknown_dir(cwd) or not _is_kind(str(cwd), stat.S_ISDIR):
+        if getattr(cwd, "unknown", False) or not _is_kind(str(cwd), stat.S_ISDIR):
             return None, "not a git repository"
         return find_ledger(str(cwd))
     except Exception:  # noqa: BLE001 - nothing is known about the repository: the caller denies

@@ -1483,4 +1483,7 @@ Facts: before replacing the gate in three clients the only differing file was co
 
 ## 2026-12-31 - a new way to start scripts was not in the gate (SHORTCOMING)
 Facts: Node has had `--run` for package.json scripts for some versions, and the gate judged only npm, yarn, pnpm and bun. Root cause: the list of script starters was written once and not compared with new releases of the tools. Caught by: a reviewer reading `node --help`. Rule: when a gate lists programs that start scripts, check the current help text of each installed one.
+
+## 2026-12-31 - &#x27;I found no way through&#x27; was taken for &#x27;there is none&#x27; (FAILURE)
+Facts: two reviewers and the tester found no push that the unknown-folder gap lets through, and the change was recorded as a safeguard; the external reviewer named the case in one round (a folder really named `$DIR`), and it passed the gate. Root cause: the state &#x27;unknown&#x27; was guessed from the text and the disk, and nobody asked when the guess is wrong. Caught by: GPT-PM. Rule: when code derives a security state from a string, look for an input where the string and the state differ, or carry the state explicitly.
 </pre></main></body></html>

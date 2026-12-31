@@ -3,6 +3,7 @@
 Expected results come from the task's acceptance criteria. The gate's `decide` is called in process.
 """
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 
@@ -39,7 +40,8 @@ SCRIPTS = ("test", "lint", "typecheck", "verify")
 NOT_REFUSED = ("node --run build", "node app.mjs --run test", "node -e 1")
 # criterion 3
 ONLY_A_VALUE = tuple(f"node --test {option} x.test.mjs" for option in
-                     ("--report-dir", "--report-directory", "--test-isolation", "--inspect-port", "--debug-port"))
+                     ("--report-dir", "--report-directory", "--test-isolation", "--inspect-port", "--debug-port",
+                      "--experimental-test-isolation"))
 ISOLATION_ALLOWED = ("node --test --test-isolation none tests/a.test.mjs",)
 # criterion 4
 PROJECT_ALLOWED = ("node --test tests/a.test.mjs", "cd tests && cd .. && node --test tests/a.test.mjs")
@@ -179,6 +181,81 @@ def test_c8_a_name_pattern_with_a_comma_in_one_word_is_allowed_for_each_test_age
 
 def test_c8_the_same_comma_command_is_refused_for_main_session_and_code_reviewer():
     check(("node --test --test-name-pattern=a,b a.test.mjs",), NOT_TEST_AGENTS, "may be run only by", node_folder())
+
+
+def variable_folders():
+    """A fresh folder T (no repository) holding real folders named exactly like texts the shell would expand: `$DIR`
+    (a git repository with `sub`), `~bob` and `$HOMEDIR`, beside an ordinary repository `plain`. `a.test.mjs` is in
+    every one of them, so a gate that takes the text for the folder finds the file and sees nothing wrong."""
+    t = h.fresh("hk_noderun_var")
+    for name in (".", "$DIR", "$DIR/sub", "plain", "~bob", "$HOMEDIR"):
+        (t / name).mkdir(exist_ok=True)
+        (t / name / "a.test.mjs").write_text("", encoding="utf-8")
+    for name in ("$DIR", "plain"):
+        subprocess.run(["git", "init", "-q", str(t / name)], check=True, capture_output=True)
+    assert subprocess.run(["git", "-C", str(t), "rev-parse", "--git-dir"], capture_output=True).returncode != 0, t
+    return t
+
+
+def test_c9_a_push_from_a_folder_named_like_a_variable_is_refused_for_everyone():
+    t = variable_folders()
+    root = t.as_posix()
+    commands = (f"cd {root}/$DIR && {PUSH}", f"git -C {root}/$DIR push {PUSH_REST}",
+                f"cd {root}/$DIR && cd sub && {PUSH}")
+    bad = []
+    for command in commands:
+        for agent in EVERYONE:
+            reason = decide(command, agent, t)
+            if reason is None or UNRESOLVED not in reason or "$DIR" not in reason:
+                bad.append((agent or "main", command, reason and reason[:240]))
+    assert not bad, bad
+
+
+def test_c9_control_a_push_from_an_ordinary_repository_is_resolved():
+    t = variable_folders()
+    command = f"cd {t.as_posix()}/plain && {PUSH}"
+    bad = []
+    for agent in EVERYONE:
+        reason = decide(command, agent, t)
+        if reason is not None and UNRESOLVED in reason:
+            bad.append((agent or "main", command, reason[:240]))
+    assert not bad, bad
+
+
+def test_c10_node_test_after_a_folder_the_gate_cannot_read_is_refused_for_everyone():
+    t = variable_folders()
+    root = t.as_posix()
+    check((f"cd {root}/$DIR && node --test a.test.mjs",
+           f"cd {root}/$DIR && cd .. && node --test a.test.mjs",
+           f"cd {root}/$DIR && cd $PWD && node --test a.test.mjs",
+           "cd ~bob && node --test a.test.mjs",
+           "cd $HOMEDIR && node --test a.test.mjs"), EVERYONE, SUITE, t)
+
+
+def test_c11_an_absolute_folder_ends_the_unknown_state_for_each_test_agent():
+    t = variable_folders()
+    check((f"cd $X && cd {t.as_posix()} && node --test a.test.mjs",), TEST_AGENTS, None, t)
+
+
+def test_c11_a_session_folder_named_like_a_variable_is_known_for_each_test_agent():
+    real = h.fresh("hk_noderun_real") / "$real"
+    (real / "sub").mkdir(parents=True)
+    for folder in (real, real / "sub"):
+        (folder / "a.test.mjs").write_text("", encoding="utf-8")
+    check(("node --test a.test.mjs", "cd sub && node --test a.test.mjs", "cd $PWD/sub && node --test a.test.mjs"),
+          TEST_AGENTS, None, real)
+
+
+def test_c11_home_is_a_known_folder_for_each_test_agent():
+    check(("cd $HOME && node --test a.test.mjs",), TEST_AGENTS, None, node_folder())
+
+
+def test_c12_a_comma_in_the_one_word_value_beside_a_separate_value_is_allowed_for_each_test_agent():
+    check(("node --test --test-name-pattern=a,b --test-name-pattern c a.test.mjs",), TEST_AGENTS, None, node_folder())
+
+
+def test_c12_a_comma_in_a_separate_value_beside_a_one_word_value_is_refused_for_everyone():
+    check(("node --test --test-name-pattern=a --test-name-pattern b,c a.test.mjs",), EVERYONE, "", node_folder())
 
 
 if __name__ == "__main__":
