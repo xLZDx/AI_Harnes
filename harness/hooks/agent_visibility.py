@@ -628,31 +628,56 @@ def announce_start(data: dict, client: str, model: str = "", effort: str = "", s
         pass
 
 
-def child_entry(agent_id: str) -> dict | None:
-    """The recorded run of the subagent with this ID, live or archived; None when there is none."""
-    if not agent_id:
+def child_entry(conversation: str) -> dict | None:
+    """The newest recorded run of the subagent with this conversation ID, live or archived; None when there is none.
+    Raises when the state cannot be read: the caller must not take that for "not a subagent"."""
+    if not conversation:
         return None
-    for e in load()["agents"]:
-        if e.get("agent_id") == agent_id:
+    for attempt in range(3):
+        try:
+            entries = load()["agents"]
+            break
+        except OSError:  # Windows refuses a read while the file is being replaced
+            if attempt == 2:
+                raise
+            time.sleep(0.05)
+    for e in reversed(entries):
+        if e.get("child") == conversation:
             return e
-    return _history_find(agent_id)[0]
+    found, valid = _history_find(conversation)
+    if not valid:
+        raise ValueError("agent history is invalid")
+    return found
 
 
-def attach_child(tool_use_id: str, agent_id: str, spawn_type: str) -> bool:
+def attach_child(tool_use_id: str, conversation: str, spawn_type: str, cwd: str, agent_id: str = "") -> str:
     """Name the subagent an open start belongs to, for a client that reports the ID only after the spawn (Antigravity).
-    `spawn_type` is the agent type the client was asked for. False when nothing was recorded."""
+    `spawn_type` is the agent type the client was asked for; `cwd` is where the start was measured, so that the end is
+    measured there too. `agent_id` names the run when the conversation already had one. Returns "attached" (also for a
+    repeated event), "unknown" (no such open start, or the ID belongs to another run) or "busy" (state not written)."""
+    agent_id = agent_id or conversation
+    res = {"state": "busy"}
+
     def apply(d: dict):
-        if any(e.get("agent_id") == agent_id for e in d["agents"]):
-            return False
+        res["state"] = "unknown"
+        for e in d["agents"]:
+            if e.get("agent_id") == agent_id:
+                res["state"] = "attached" if e.get("tool_use_id") == tool_use_id else "unknown"
+                return False
         for e in d["agents"]:
             if e.get("tool_use_id") == tool_use_id and not e.get("stop") and not e.get("agent_id"):
-                e["agent_id"], e["spawn_type"], e["activity"] = agent_id, spawn_type, time.time()
+                e.update(agent_id=agent_id, child=conversation, spawn_type=spawn_type, cwd=cwd, activity=time.time())
+                res["state"] = "attached"
                 return True
         return False
-    try:
-        return mutate(apply)
-    except Exception:
-        return False
+    for _ in range(3):
+        try:
+            mutate(apply)
+        except Exception:
+            res["state"] = "busy"
+        if res["state"] != "busy":
+            break
+    return res["state"]
 
 
 def touch(data: dict) -> None:

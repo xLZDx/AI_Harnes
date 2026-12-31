@@ -148,7 +148,7 @@ The adapter checks Antigravity shell calls (`run_command`) with the existing Har
 rules (a command of a subagent is judged by that subagent's role), records subagent starts and ends, and delegates permitted
 calls to Antigravity's permission system. Set up the project
 ledger and authoritative Git push check with `--install-project` if they are not already
-installed. The shared rules specify Gemini 4 Hydrogen Medium and Gemini 4 Neon Low by task.
+installed. The shared rules set Gemini Helium Medium for all work, with a step down to Gemini 4 Hydrogen Medium and up to Gemini 4 Neon Low.
 Antigravity's model selector remains usable without a Harness pre-invocation check.
 If the selected model is unavailable, record `NOT_RUN` without substituting a different
 model. The build and exporter do not open Antigravity or call Gemini; live hook execution has

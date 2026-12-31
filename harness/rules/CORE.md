@@ -76,16 +76,17 @@ Before writing a coder's final report, read its required format in `references/c
   operator explicitly authorizes that run, effort high. In Codex agents run on the latest
   Luna model (`gpt-6-luna`) with reasoning effort medium, nothing else; the `agent_model_gate`
   hook enforces both.
-- Antigravity chooses models for its own agents as follows: Hydrogen at medium effort for typical code and UI, and Neon
-  at low effort for complex logic. Every Antigravity technical review uses Hydrogen at medium effort or Neon at low
-  effort. If the selected model is unavailable, report `NOT_RUN` with the verified provider-unavailable cause; do not
-  silently substitute a different model or provider. This routing rule does not authorize ChatGPT or
+- Antigravity uses one model for everything, its main session, subagents and technical reviews: Helium at medium effort
+  (for a subagent: `inherit` when the main session runs on it). It may step down to Hydrogen at medium effort for
+  simple, mechanical work and step up to Neon at low effort for complex logic or when Helium failed at the task; say in
+  one line why it left Helium. If the selected model is unavailable, report `NOT_RUN` with the verified
+  provider-unavailable cause; do not silently substitute a different model or provider. This routing rule does not authorize ChatGPT or
   Codex to launch Gemini/Antigravity agents, invoke Gemini CLI, or spend Gemini quota; that requires the operator's
   explicit instruction for the invocation.
 - Never use an agent without a role (`general-purpose`) as a reviewer or tester.
 - Agents are chosen once per sprint, at the final task, by `.harness-tools/route.py` from the changed files: 0-4
   reviewers by risk. Choice and reason are written to the ledger. Never launch all agents at once.
-- Every Agent call's description names the agent role. Claude Code, Codex and Antigravity record confirmed starts and ends with their hooks (Antigravity only for a subagent spawned with a defined agent type in `TypeName`), so tests and reviews run in any of the three count in the ledger. Cline's VS Code/JetBrains extensions have no Harness agent-lifecycle adapter: run them in one of the three. `python tools/metrics.py` shows what the installed hooks recorded.
+- Every Agent call's description names the agent role. Claude Code, Codex and Antigravity record confirmed starts and ends with their hooks (Antigravity only for a subagent spawned one per call with a defined agent type in `TypeName`), so tests and reviews run in any of the three count in the ledger. Cline's VS Code/JetBrains extensions have no Harness agent-lifecycle adapter: run them in one of the three. `python tools/metrics.py` shows what the installed hooks recorded.
 - `security-reviewer` is never automatic: only for a trust-boundary change listed in the
   project profile, or on operator request.
 - A reviewer gets the diff file, the changed-file list and the acceptance criteria, not the

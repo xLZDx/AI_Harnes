@@ -1427,3 +1427,6 @@ Facts: all roles found every seeded defect. Root cause: each defect is visible i
 
 ## 2026-12-31 - an installation removed a working fix that lived only in the installed copy (FAILURE)
 Facts: the Antigravity role lookup existed only in the installed adapter; four-client installations of 2026-12-29 and 2026-12-30 replaced it and testers in Antigravity were refused for two days. Root cause: the drift list was read as "stale files" and the differing installed file was not diffed for code the source lacks. Layer that missed it: author, installer, reviewers; found by the operator. Rule: before an installation replaces a differing file, read the diff in both directions and bring code that only the installed copy has into the source first.
+
+## 2026-12-31 - the end of a turn was taken for the end of the work (SHORTCOMING)
+Facts: the first version of the log check accepted any earlier message plus a last answer; a real log shows a tester that pauses like this while its tests run. Root cause: the author looked only at how finished logs end, not at how unfinished ones pause. Caught by: three reviewers. Rule: before a state is read as "finished", look in real logs for unfinished work that looks the same.

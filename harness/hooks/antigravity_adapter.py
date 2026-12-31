@@ -18,6 +18,8 @@ from typing import Any
 
 GENERIC_SUBAGENT_TYPES = frozenset({"self", "research", "browser", "image-generator", "general-purpose"})
 CHILD_ID_RE = re.compile(r'"conversationId"\s*:\s*"([0-9a-fA-F-]{8,64})"')
+TASK_STARTED_RE = re.compile(r"running as a background task with task id: (\S+)")
+TASK_ENDED_RE = re.compile(r'Task id "([^"\s]+)" finished')
 CHILD_LOG_MAX = 32 * 1024 * 1024
 MALFORMED_COMMAND = "Antigravity run_command was blocked because its command or absolute workspace path is missing or invalid."
 GATE_UNAVAILABLE = "Antigravity run_command was blocked because the local harness rules gate could not evaluate it."
@@ -190,8 +192,15 @@ def _record_subagent(event: str, payload: dict[str, Any]) -> None:
             raw_resp = data["tool_response"] if isinstance(data["tool_response"], dict) else {}
             failed = bool(payload.get("error") or raw_resp.get("isError") or raw_resp.get("error"))
             child = _child_conversation(payload) if len(specs) == 1 and not failed else ""
-            if child and agent_visibility.attach_child(tuid, child, _normalize_role(spec.get("TypeName"))):
-                continue
+            if child:
+                state = agent_visibility.attach_child(tuid, child, _normalize_role(spec.get("TypeName")), cwd)
+                if state == "attached":
+                    continue
+                _warn(f"{role}: the subagent was not tied to its run ({state}); its run cannot be confirmed")
+                if state == "busy":
+                    continue  # nothing was written; an open run is not evidence either
+            elif not failed:
+                _warn(f"{role}: the call names no single subagent conversation; its run cannot be confirmed")
             agent_visibility.announce_stop(
                 {
                     "agent_type": role,
@@ -205,7 +214,11 @@ def _record_subagent(event: str, payload: dict[str, Any]) -> None:
             )
 
 
-def _finish_child(entry: dict[str, Any], cwd: str, completed: bool) -> None:
+def _warn(text: str) -> None:
+    print(f"[agent] Antigravity {text}", file=sys.stderr)
+
+
+def _finish_child(entry: dict[str, Any], completed: bool) -> None:
     # Only a defined agent type proves the role: `Role` is free text the parent wrote.
     known = entry.get("spawn_type") == entry.get("type") and entry.get("type") not in GENERIC_SUBAGENT_TYPES
     _visibility().announce_stop(
@@ -214,7 +227,7 @@ def _finish_child(entry: dict[str, Any], cwd: str, completed: bool) -> None:
             "agent_id": entry.get("agent_id"),
             "session_id": entry.get("session"),
             "tool_use_id": entry.get("tool_use_id"),
-            "cwd": cwd,
+            "cwd": entry.get("cwd"),  # where the start was measured, not where the caller is now
         },
         client="antigravity",
         status=("completed" if known else "unconfirmed") if completed else "failed",
@@ -227,41 +240,74 @@ def _stop(payload: Any) -> dict[str, Any]:
     if isinstance(payload, dict) and payload.get("hookEventName") == "Stop" and payload.get("fullyIdle") is True:
         entry = _visibility().child_entry(str(payload.get("conversationId") or ""))
         if entry and not entry.get("stop"):
-            completed = payload.get("terminationReason") == "NO_TOOL_CALL" and not payload.get("error")
-            _finish_child(entry, str(payload.get("cwd") or ""), completed)
+            _finish_child(entry, payload.get("terminationReason") == "NO_TOOL_CALL" and not payload.get("error"))
     return {}
 
 
+def _resume_child(payload: dict[str, Any]) -> None:
+    """A message to a subagent that had finished starts its next run: the work after it is no part of the old one."""
+    data = _normalize(payload)
+    child, call_id, session = str(data["tool_input"].get("Recipient") or ""), data["tool_use_id"], data["session_id"]
+    entry = _visibility().child_entry(child)
+    if not entry or not entry.get("stop") or entry.get("session") != session or not call_id:
+        return
+    tuid = "ag-" + hashlib.sha256(f"{session}:{call_id}:resume".encode("utf-8")).hexdigest()[:40]
+    cwd = str(entry.get("cwd") or "")
+    _visibility().announce_start(
+        {
+            "tool_input": {"subagent_type": entry.get("type"), "prompt": str(data["tool_input"].get("Message") or "")},
+            "cwd": cwd,
+            "session_id": session,
+            "tool_use_id": tuid,
+        },
+        client="antigravity", model="policy", effort="policy", source="pre", confirmed=False,
+    )
+    state = _visibility().attach_child(tuid, child, str(entry.get("spawn_type") or ""), cwd, f"{child}#{tuid[3:11]}")
+    if state != "attached":
+        _warn(f"{entry.get('type')}: the resumed subagent was not tied to its run ({state}); it cannot be confirmed")
+
+
 def _reported_and_ended(log: Path, parent: str) -> bool:
-    """The child's own log ends with a final answer (no tool call) and shows its report sent to the parent."""
+    """The child's own log proves its end: the last row is a final answer (no tool call), its report went to the parent
+    in that same turn, and every background task it started has reported its end."""
     if log.stat().st_size > CHILD_LOG_MAX:
+        raise ValueError("the log is too large")
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").split("\n") if line]
+    if not rows or not all(isinstance(r, dict) for r in rows):
         return False
-    lines = log.read_text(encoding="utf-8").splitlines()
-    last = json.loads(lines[-1]) if lines else {}
+    last = rows[-1]
     if last.get("type") != "PLANNER_RESPONSE" or last.get("status") != "DONE" or last.get("tool_calls"):
         return False
+    text = [str(r.get("content") or "") for r in rows]
+    turn = max((i for i, r in enumerate(rows) if r.get("type") in ("SYSTEM_MESSAGE", "USER_INPUT")), default=0)
     sent = f'Message sent to "{parent}"'
-    rows = (json.loads(line) for line in lines if "Message sent to" in line)
-    return any(r.get("type") == "GENERIC" and r.get("status") == "DONE" and sent in str(r.get("content")) for r in rows)
+    if not any(r.get("type") == "GENERIC" and r.get("status") == "DONE" and sent in t
+               for r, t in zip(rows[turn:], text[turn:])):
+        return False
+    started = {m for r, t in zip(rows, text) if r.get("type") == "GENERIC" for m in TASK_STARTED_RE.findall(t)}
+    ended = {m for r, t in zip(rows, text) if r.get("type") == "SYSTEM_MESSAGE" for m in TASK_ENDED_RE.findall(t)}
+    return started <= ended
 
 
-def _finish_reported_children(payload: dict[str, Any]) -> None:
-    """Second source for a child's end when its Stop event was missed: read before the parent's next command runs.
-    The state is compared with the start, so a product change made in between makes the run no evidence."""
+def _finish_reported_child(payload: dict[str, Any]) -> None:
+    """Second source for a child's end when its Stop event was missed: read before the parent's next command runs, one
+    child per command so that the hook stays inside its time. A product change made in between makes the run no evidence."""
     parent = str(payload.get("conversationId") or "")
     log = str(payload.get("transcriptPath") or "")
     if not parent or parent not in log:
         return
     for entry in _visibility().load()["agents"]:
-        child = str(entry.get("agent_id") or "")
-        if entry.get("stop") or entry.get("session") != parent or not entry.get("spawn_type") or not child:
+        child = str(entry.get("child") or "")
+        if entry.get("stop") or entry.get("session") != parent or not child:
             continue
         try:
             ended = _reported_and_ended(Path(log.replace(parent, child)), parent)
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError) as exc:
+            _warn(f"{entry.get('type')}: the subagent's log was not read ({type(exc).__name__}: {exc})"[:200])
             continue
         if ended:
-            _finish_child(entry, str(payload.get("cwd") or ""), True)
+            _finish_child(entry, True)
+            return
 
 
 def _pre_tool_use(payload: Any) -> dict[str, Any]:
@@ -274,6 +320,12 @@ def _pre_tool_use(payload: Any) -> dict[str, Any]:
     if data["source_tool"] == "invoke_subagent":
         _record_subagent("PreToolUse", payload)
         return {"decision": "allow"}
+    if data["source_tool"] == "send_message":
+        try:
+            _resume_child(payload)
+        except Exception as exc:
+            _warn(f"a resumed subagent was not recorded ({type(exc).__name__})")
+        return {"decision": "allow"}
     if data["source_tool"] != "run_command":
         return _tool_denial(MALFORMED_COMMAND)
 
@@ -284,21 +336,26 @@ def _pre_tool_use(payload: Any) -> dict[str, Any]:
         return _tool_denial(MALFORMED_COMMAND)
 
     gate_input = {"tool_name": data["tool_name"], "tool_input": data["tool_input"], "cwd": cwd}
+    entry = None
     try:
         # Antigravity does not name the agent; the conversation is a subagent's when its creation was recorded.
         entry = _visibility().child_entry(data["session_id"])
         if entry:
             gate_input["agent_type"] = str(entry.get("spawn_type") or "agent")
-        else:
-            _finish_reported_children(payload)
-    except Exception as exc:  # unknown caller: the rules of the main session apply
-        print(f"[agent] Antigravity agent state not read: {type(exc).__name__}", file=sys.stderr)
+    except Exception as exc:  # not known who asks: neither the main session's rights nor a tester's
+        gate_input["agent_type"] = "unknown"
+        _warn(f"agent state not read ({type(exc).__name__}); test commands are refused until it can be")
     try:
         reason = _rules_gate_decision(gate_input)
     except Exception:
         return _tool_denial(GATE_UNAVAILABLE)
     if reason:
         return _tool_denial(str(reason))
+    if entry is None:
+        try:
+            _finish_reported_child(payload)  # after the decision: it can never delay or change a refusal
+        except Exception as exc:
+            _warn(f"the end of a subagent was not checked ({type(exc).__name__})")
     return {"decision": "allow"}
 
 
@@ -367,7 +424,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         payload = json.load(sys.stdin.buffer)
         result = adapt(event, payload, workspace_root, rules_file)
-    except Exception:
+    except Exception as exc:
+        _warn(f"{event} hook failed ({type(exc).__name__})")
         # Shell permission checks fail closed if the payload cannot be read.
         if event == "PreToolUse":
             result = _tool_denial(GATE_UNAVAILABLE)
