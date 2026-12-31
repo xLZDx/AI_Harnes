@@ -1438,4 +1438,7 @@ Facts: the fix that lets a resumed subagent count accepted the log of its earlie
 
 ## 2026-12-31 - tests of time-limited hooks fail on a busy machine (SHORTCOMING)
 Facts: the new test file needs 50-63 s instead of 30 s at 93-99 % CPU load, and more parallel cases lose the start snapshot of a run. Root cause: every case starts several hook processes that measure the repository within 8 s. Layer: test author. Rule: keep the parallelism of hook tests low and read a missing snapshot under load as a refused run, not as a product defect, until an idle run shows otherwise.
+
+## 2026-12-31 - a rewritten rule lost its prohibition (SHORTCOMING)
+Facts: the new sentence about run evidence turned &quot;do not use Cline sessions as evidence&quot; into advice. Root cause: two rules stood in one paragraph and only one was meant to change. Caught by: an existing test and the tester. Rule: when a rule paragraph is rewritten, list its prohibitions first and check that each one still reads as a prohibition.
 </pre></main></body></html>

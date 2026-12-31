@@ -2229,4 +2229,7 @@ All three reviewers showed that a run opened by a message could be closed by the
 
 ## 2026-12-31 HK-AG: tests, third review round accepted
 New file tests/test_hk_antigravity.py (24 cases; 23 fail on the adapter of aba1acc, 4 on c958215). code-reviewer, silent-failure-hunter and python-reviewer ACCEPT at 81e41d2 with two minor notes that stay open: a refused tool call still counts as work of a resumed run, and the log time format needs Python 3.11 or newer (3.14 is installed). Decided: a tester whose run is in the live state may test although history.jsonl is damaged, because its role is known.
+
+## 2026-12-31 HK-AG-2: superseded rule sentences in an existing test
+Changed existing test tests/test_hk_context_rules.py: five base sentences replaced on the operator&#x27;s order (Antigravity models and run evidence) are listed with the sentences that must replace them in all four clients; every other sentence is checked as before (48 of 48 removals of a replacement turn the cases red). The ban on Cline sessions as evidence is again written as a ban in CORE.md.
 </pre></main></body></html>
