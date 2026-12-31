@@ -1481,3 +1481,7 @@ Facts: a commit recorded under a closed sprint of another repository no longer e
 every call there and a finished sprint could not be delivered. Root cause: the history guard assumed that every recorded
 id stays in the object store. Missed by: author, tests (every fixture recorded only existing commits). Rule: code that
 reads commit ids from a long-lived record handles an id git no longer holds, and tests that case.
+
+## 2026-12-31 - the lost commit case has a test that fails without the fix (SUCCESS)
+Facts: the new cases for HK-LOST-1 failed 9 of 13 against the previous ledger and passed against the fix. Why it worked:
+the previous tool was run from a copy through the existing `S54_LEDGER` seam, so no product file was touched.

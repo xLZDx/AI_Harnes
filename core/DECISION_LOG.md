@@ -2295,3 +2295,13 @@ Limit: a commit that was an ancestor of the lost commit can no longer be recogni
 
 Rejected: editing the installed copy with the evidence guard switched off (bypasses a guard); editing the ERP ledger by
 hand (the ledger changes only through its writer); deleting the lost id from the closed sprint (rewrites evidence).
+
+## 2026-12-31 - HK-LOST: functional tests of link-commit with a lost commit (Task: HK-LOST-1)
+
+What: added `tests/test_hk_lost_commit.py`, written from the four acceptance criteria of the task. Each case asks with
+single git calls and with the open process. It covers a lost id (alone, beside present ones, really removed, SHA-256),
+the refusal of an older commit with the lost id before or after the present one, an object that exists but is no commit,
+and a git that fails or damages its answer to the existence question.
+
+Evidence: 13 of 13 pass on `849ad98`; with `tools/ledger.py` of `a44bc3b` (run from a copy through `S54_LEDGER`) 9 of 13
+fail, the criterion 1 case among them.
