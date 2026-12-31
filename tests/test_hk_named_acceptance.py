@@ -41,6 +41,27 @@ UNBOUNDED = ("scripts/e2e", "scripts/e2e/", "scripts/e2e/*-acceptance.mjs", '"sc
              "scripts/verify.mjs", "scripts/verify-all.js")
 
 
+# refused for everyone, test agents included: verify scripts, globs, a reporter module named like a test, near-miss names
+REFUSED_EVERYONE = (
+    "node --test verify-acceptance.mjs",
+    "node verify-acceptance.mjs --test",
+    "node --test a.test.mjs verify-acceptance.mjs",
+    'node --test "**/*{,::}-acceptance.mjs"',
+    "node --test --test-reporter ./json-acceptance.mjs",
+    "node --test --test-reporter ./json.test.mjs",
+    "node --test acceptance.js",
+    "node --test x_acceptance.mjs",
+    "node --test x.acceptance.mjs",
+    "node --test x-acceptance.mts",
+)
+# an option's separate value is not a file to run, and a test file named verify-*.test.mjs is still a test file
+ALLOWED_WITH_VALUES = (
+    "node --test --test-reporter spec scripts/e2e/x-acceptance.cjs",
+    "node --test --test-name-pattern saves scripts/e2e/x-acceptance.mjs",
+    "node --test tests/verify-login.test.mjs",
+)
+
+
 def check(commands, agents, needle):
     """needle None = must be allowed; otherwise refused with that text in the reason ("" = any refusal)."""
     bad = []
@@ -84,6 +105,18 @@ def test_c4_other_runners_still_judge_such_a_file_as_a_whole_suite():
     check(("npx vitest run scripts/e2e/x-acceptance.ts", "vitest run scripts/e2e/x-acceptance.ts",
            "jest scripts/e2e/x-acceptance.ts", "npx jest scripts/e2e/x-acceptance.js",
            "deno test scripts/e2e/x-acceptance.ts"), EVERYONE, SUITE)
+
+
+def test_c5_refused_forms_are_refused_for_everyone():
+    check(REFUSED_EVERYONE, EVERYONE, "")
+
+
+def test_c6_option_values_and_verify_named_test_files_are_allowed_for_each_test_agent():
+    check(ALLOWED_WITH_VALUES, TEST_AGENTS, None)
+
+
+def test_c6_the_same_commands_are_refused_for_main_session_and_other_agents():
+    check(ALLOWED_WITH_VALUES, NOT_TEST_AGENTS, "")
 
 
 if __name__ == "__main__":

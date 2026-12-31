@@ -2263,3 +2263,4 @@ PDCC forbids Vitest and keeps its tests as `scripts/e2e/*-acceptance.mjs` for `n
 
 ## 2026-12-31 HK-NAMED-1: findings of the first review round
 code-reviewer, silent-failure-hunter and the tester: the first version allowed `node --test verify-acceptance.mjs`, a brace glob with `::`, and names wider than *-acceptance (all three fixed); the value of `--test-reporter` counted as the named file (also with *.test.mjs, older than this change; fixed for `node --test`). Not taken: refusing verify*.test.mjs, because it is also the usual name of a unit test for a verify function. Left as before: command substitution with a suffix, preload flags.
+The test file has 10 cases; the added ones cover the refused forms of the first review round and the option values.
