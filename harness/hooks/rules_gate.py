@@ -332,14 +332,21 @@ NODE_VALUE_FLAGS = frozenset("""
     --unhandled-rejections --use-largepages --v8-pool-size --watch-kill-signal --watch-path -C -e -r
 """.split())
 NODE_GLOB_RE = re.compile(r"[*?\[{]|[@!+]\(")
+# A word the shell changes before Node sees it, so the gate cannot tell what it names: a variable, a home folder, a quote
+# left inside the word, or a comma, which PowerShell splits into several arguments.
+NODE_UNREAD_RE = re.compile(r"""[$%`"',]|^~""")
 
 
 def node_test_file(a: str, cwd: str) -> bool:
     """One explicitly named file for `node --test`: a test file, or an acceptance script (*-acceptance.mjs, .cjs, .js,
     .ts) that is not a verify script. A glob is never one file, and neither is a folder with such a name."""
-    if NODE_GLOB_RE.search(a):
+    if NODE_GLOB_RE.search(a) or NODE_UNREAD_RE.search(a):
         return False
     path = re.sub(r"^/([A-Za-z])/", r"\1:/", a) if os.name == "nt" else a  # Git Bash writes D:/x as /d/x
+    if os.name == "nt" and path.startswith("/"):  # /tmp and other Git Bash mounts: the real folder is not known here
+        return False
+    if not re.match(r"[A-Za-z]:|/", path) and (NODE_UNREAD_RE.search(str(cwd)) or str(cwd) == "-"):
+        return False  # a relative name after `cd $DIR`
     if os.path.isdir(os.path.join(str(cwd), path)):
         return False
     name = a.replace("\\", "/").rsplit("/", 1)[-1]

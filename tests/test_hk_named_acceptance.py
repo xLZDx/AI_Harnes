@@ -240,5 +240,43 @@ def test_c13_a_missing_name_of_an_allowed_form_is_allowed_for_each_test_agent():
     check(MISSING, TEST_AGENTS, None, cwd)
 
 
+# the gate cannot read these names as written: commas, variables, a home folder, an unknown folder after cd
+UNREADABLE = (
+    "node --test tests,a.test.mjs",
+    "node --test a.test.mjs,tests/b.test.mjs",
+    'node --test "$PWD/dir.test.mjs"',
+    "node --test ~/proj/x-acceptance.mjs",
+    'node --test "%CD%/x.test.mjs"',
+    'cd "$DIR" && node --test x.test.mjs',
+) + (("node --test /tmp/x.test.mjs",) if os.name == "nt" else ())  # Windows: Node reads /tmp unlike Git Bash
+# spaces and parentheses are read as written
+READABLE_IN_FOLDERS = (
+    'node --test "my dir/a.test.mjs"',
+    'node --test "app/(group)/a.test.ts"',
+    "cd app && node --test x.test.mjs",
+)
+
+
+def in_folders_with_test_files():
+    """A new cwd holding the test files that READABLE_IN_FOLDERS names."""
+    cwd = h.fresh("hk_named_folders")
+    for name in ("my dir/a.test.mjs", "app/(group)/a.test.ts", "app/x.test.mjs"):
+        (cwd / name).parent.mkdir(parents=True, exist_ok=True)
+        (cwd / name).write_text("", encoding="utf-8")
+    return cwd
+
+
+def test_c14_a_name_the_gate_cannot_read_as_written_is_refused_for_everyone_as_a_whole_suite():
+    check(UNREADABLE, EVERYONE, SUITE)
+
+
+def test_c15_files_in_folders_with_spaces_parentheses_or_after_cd_are_allowed_for_each_test_agent():
+    check(READABLE_IN_FOLDERS, TEST_AGENTS, None, in_folders_with_test_files())
+
+
+def test_c15_the_same_commands_are_refused_for_main_session_and_other_agents():
+    check(READABLE_IN_FOLDERS, NOT_TEST_AGENTS, "may be run only by", in_folders_with_test_files())
+
+
 if __name__ == "__main__":
     raise SystemExit(h.run_all(globals()))

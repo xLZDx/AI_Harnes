@@ -2278,4 +2278,7 @@ code-reviewer ACCEPT; silent-failure-hunter one MINOR: `node --run` is not judge
 
 ## 2026-12-31 HK-NAMED-1: first GPT-PM round (request ee17407a, CHANGES_REQUESTED at b9b2e2b)
 Taken: B01 a folder named like a test file or an acceptance script counted as one file, for both name forms; M01 a word that looks like an option after the first file was let through, although Node reads it as a file; M02 tests on real files and folders. A name that does not exist stays allowed: Node then ends with an error and runs nothing, and a script may be judged before it is written. `node --test a.test.mjs --test-reporter=spec` is now refused; the option belongs before the file.
+
+## 2026-12-31 HK-NAMED-1: internal review of the GPT-PM fix
+code-reviewer ACCEPT with two minor points; silent-failure-hunter CHANGES: PowerShell splits `tests,a.test.mjs` into two arguments (older than this change). Taken: a file word of `node --test` that the shell changes first (comma, variable, quote, ~, a Git Bash mount such as /tmp) and a relative name after `cd $DIR` are refused, because the gate cannot tell what they name. Not taken, B229: folder changes the gate does not follow (a subshell, popd, `cd x ||`, env -C).
 </pre></main></body></html>
