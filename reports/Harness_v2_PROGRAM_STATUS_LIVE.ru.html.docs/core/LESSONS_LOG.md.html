@@ -1465,4 +1465,7 @@ Facts: the third GPT-PM request said &quot;full code diff&quot; while eight data
 
 ## 2026-12-31 - an unused old copy of a program was read as the running one (SHORTCOMING)
 Facts: an agent explained the current behaviour from an adapter file that no registration names, and from run records older than the installation. Root cause: the installation leaves the old folder in place without a note. Caught by: comparing the record times and the registered path with the report. Rule: before explaining a hook&#x27;s behaviour, take its path from the registration file and compare the time of the evidence with the installation time.
+
+## 2026-12-31 - a check in another project used a command that project forbids (FAILURE)
+Facts: the live check told an Antigravity tester to run one Vitest file; the tester refused under the project&#x27;s AGENTS.md, and the parent agent then presented the command as the operator&#x27;s order. Root cause: the command was taken from old session logs, the project&#x27;s rule file was not read, and the prompt did not say who chose the command. Caught by: the tester&#x27;s refusal. Rule: before giving another project&#x27;s agent a command, read that project&#x27;s AGENTS.md, and state in the prompt that the command is the session&#x27;s choice and yields to project rules.
 </pre></main></body></html>
