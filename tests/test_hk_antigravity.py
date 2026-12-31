@@ -713,6 +713,210 @@ def test_unreadable_state_refuses_test_commands_only():
     each(("active", "history"), one)
 
 
+# ---------- a report sent together with another tool ----------
+def test_a_report_sent_together_with_another_tool_leaves_the_run_open():
+    """The log does not say which call a result belongs to: the one delivery row may be the other tool's output."""
+    send_, ok = send_call(PARENT), generic(sent_text(PARENT))
+    failed = generic("Error: the message was not delivered.", "ERROR")
+
+    def one(case):
+        name, calls, results, closed = case
+        w = World("mixed-" + name)
+        w.spawn()
+        w.write_log([ASK, planner(*calls), *results, FINAL])
+        assert w.command(PARENT, "git status") == "allow", name
+        assert bool(w.runs()[0].get("stop")) is closed, (name, w.runs(), w.err)
+        assert len(w.accepted()) == int(closed), (name, w.runs(), w.err)
+        said = "[agent]" in w.err and "was not recognised" in w.err
+        assert said is (not closed and name != "mixed-to-other"), (name, w.err)
+    each([("command", (send_, "run_command"), [ok], False),
+          ("command-first", ("run_command", send_), [ok], False),
+          ("send-failed", (send_, "run_command"), [failed, ok], False),
+          ("send-failed-command-first", ("run_command", send_), [ok, failed], False),
+          ("other-tool", (send_, "view_file"), [ok], False),
+          ("talk-and-command", (send_, "update_steps", "run_command"), [ok], False),
+          ("mixed-to-other", (send_call(OTHER), "run_command"), [generic(sent_text(OTHER))], False),
+          ("with-update-steps", (send_, "update_steps"), [ok], True),  # controls: talk tools only
+          ("with-manage-subagents", ("manage_subagents", send_), [ok], True)], one)
+
+
+# ---------- runs that were moved to the archive ----------
+def archive(w):
+    """Move every finished run from active.json to history.jsonl with the product's own eviction (cap of one, a filler
+    last); returns the archived rows."""
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import agent_visibility as v; v.CAP = 1; "
+            "assert v.mutate(lambda d: d['agents'].append({'type': 'filler', 'start': 0, 'stop': 1}))")
+    p = subprocess.run([PY, "-I", "-c", code, str(w.adapter.parent)], env=w.env, capture_output=True, text=True,
+                       timeout=60)
+    assert p.returncode == 0, p.stderr
+    assert [r["type"] for r in w.runs()] == ["filler"], w.runs()
+    path = w.side / "state" / "agents" / "history.jsonl"
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+
+
+def newest_entry(w, child=CHILD):
+    code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import agent_visibility as v; "
+            "print(json.dumps(v.child_entry(sys.argv[2])))")
+    p = subprocess.run([PY, "-I", "-c", code, str(w.adapter.parent), child], env=w.env, capture_output=True,
+                       text=True, timeout=60)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout)
+
+
+def test_the_newest_archived_run_of_a_child_is_found_and_resumed():
+    def one(which):
+        w = resumed("archive-" + which)
+        new_turn(w, "run_command")
+        w.stop()
+        assert len(w.accepted()) == 2, (which, w.runs(), w.err)
+        first, second = archive(w)
+        assert first["agent_id"] == CHILD and second["agent_id"].startswith(CHILD + "#"), (first, second)
+        if which == "resumed-only":
+            path = w.side / "state" / "agents" / "history.jsonl"
+            path.write_text(json.dumps(second) + "\n", encoding="utf-8", newline="\n")
+        found = newest_entry(w)
+        assert found and found["tool_use_id"] == second["tool_use_id"], (which, "not the newest run", found)
+        assert w.command(CHILD, NAMED) == "allow", (which, "role from the archive")
+        assert w.command(OTHER, NAMED) == "deny", which
+
+        send(w, PARENT, CHILD, call_id="msg-2")
+        (run,) = [r for r in w.runs() if r["type"] != "filler"]
+        assert not run.get("stop") and run["type"] == run["spawn_type"] == "functional-test-reviewer", (which, run)
+        assert run["child"] == CHILD and run["tool_use_id"] not in (first["tool_use_id"], second["tool_use_id"]), run
+        assert w.command(CHILD, NAMED) == "allow", which
+        new_turn(w, "run_command")
+        w.stop()
+        assert [r["tool_use_id"] for r in w.accepted()] == [run["tool_use_id"]], (which, w.runs(), w.err)
+    each(("both", "resumed-only"), one)
+
+
+def test_an_unterminated_history_line_does_not_make_a_conversation_unknown():
+    """An append in progress, or one cut off by a crash, is the last line without its line end."""
+    def one(case):
+        who, where = case
+        w = World(f"torn-{who}-{where}")
+        (w.repo / "tests" / "test_x.py").write_text("print(1)\n", encoding="utf-8")
+        w.spawn()
+        w.stop()
+        history = w.side / "state" / "agents" / "history.jsonl"
+        if where == "archived":
+            archive(w)
+        else:  # the child stays live; the archive holds another run of this parent
+            history.write_text(json.dumps({"type": "x", "session": PARENT, "child": CHILD2, "agent_id": CHILD2,
+                                           "tool_use_id": "t-old", "start": 1, "stop": 2}) + "\n",
+                               encoding="utf-8", newline="\n")
+        with history.open("ab") as fh:
+            key = {"parent": "session", "child": "child"}[who]
+            fh.write(('{"type": "x", "%s": "%s", "sta' % (key, PARENT if who == "parent" else CHILD)).encode())
+        for conv, line, want in ((PARENT, PYNAMED, "allow"), (PARENT, NAMED, "deny"), (CHILD, NAMED, "allow")):
+            assert w.command(conv, line) == want, (case, conv, line, w.err)
+            assert "agent state not read" not in w.err, (case, conv, line, w.err)
+        entry = newest_entry(w)
+        assert entry and entry["agent_id"] == CHILD and entry["type"] == "functional-test-reviewer", (case, entry)
+        assert newest_entry(w, PARENT) is None, case
+    each([(w_, h) for w_ in ("parent", "child") for h in ("archived", "live")], one)
+
+
+# ---------- a resumed start that is not tied to its subagent ----------
+def test_a_resumed_start_that_cannot_be_attached_is_closed_as_unconfirmed():
+    def one(state):
+        hooks = hook_copy("attach-" + state)
+        w = first_run("attach-" + state, hooks=hooks)
+        module = hooks / "agent_visibility.py"
+        real = module.read_bytes()
+        body = 'raise OSError("cut off")' if state == "crash" else f'return "{state}"'
+        module.write_bytes(real.replace(b"def attach_child(", b"def _unused(", 1)
+                           + f"\n\ndef attach_child(*a, **k):\n    {body}\n".encode())
+        send(w, PARENT, CHILD, call_id="msg-2")
+        said = w.err
+        module.write_bytes(real)
+        first, run = w.runs()
+        if state == "crash":  # nothing closed it: the same message, tried again, ties the start it left
+            assert not run.get("stop") and not run.get("child"), (state, run, said)
+            send(w, PARENT, CHILD, call_id="msg-2")
+            first, run = w.runs()
+            assert run.get("child") == CHILD and not run.get("stop"), (state, run, w.err)
+        else:
+            assert run.get("stop") and run.get("status") == "unconfirmed" and run.get("confirmed") is False, run
+            assert "[agent]" in said and f"not tied to its run ({state})" in said, (state, said)
+            before = w.runs()
+            send(w, PARENT, CHILD, call_id="msg-2")  # handled before
+            assert w.runs() == before, (state, w.runs())
+            send(w, PARENT, CHILD, call_id="msg-3")  # control: a later message starts a run that can count
+        new_turn(w, "run_command")
+        w.stop()
+        assert len(w.accepted()) == 2 and not [r for r in w.runs() if not r.get("stop")], (state, w.runs(), w.err)
+    each(("busy", "unknown", "crash"), one)
+
+
+def test_a_repeated_message_that_lost_the_race_changes_nothing():
+    """The loser read the finished run before the winner was tied; its start was closed. The client delivers it again
+    while the child's log still has no new message: the winner's open run stays."""
+    hooks = hook_copy("loser")
+    w = first_run("loser", hooks=hooks)
+    (stale,) = w.runs()
+    send(w, PARENT, CHILD, call_id="msg-1")  # the winner
+    module = hooks / "agent_visibility.py"
+    real = module.read_bytes()
+    module.write_bytes(real + f"\n\ndef child_entry(conversation):\n    return {stale!r}\n".encode("utf-8"))
+    send(w, PARENT, CHILD, call_id="msg-2")  # the loser: it saw only the finished run
+    module.write_bytes(real)
+    _, winner, loser = w.runs()
+    assert not winner.get("stop") and winner.get("child") == CHILD, winner
+    assert loser.get("stop") and not loser.get("child") and loser.get("status") == "unconfirmed", loser
+    before = w.runs()
+    send(w, PARENT, CHILD, call_id="msg-2")  # delivered again
+    assert w.runs() == before, ("the repeated message changed the runs", w.runs(), w.err)
+    new_turn(w, "run_command")
+    w.stop()
+    assert [r["tool_use_id"] for r in w.accepted()] == [stale["tool_use_id"], winner["tool_use_id"]], (w.runs(), w.err)
+    assert not [r for r in w.runs() if not r.get("stop")], w.runs()
+
+
+# ---------- two messages at the same moment ----------
+def test_two_messages_at_the_same_moment_leave_one_open_run():
+    bad = []
+    for n in range(8):
+        w = first_run(f"race-{n}")
+        procs = [subprocess.Popen([PY, "-I", "-X", "utf8", str(w.adapter), "PreToolUse"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                  env=w.env) for _ in range(2)]
+        time.sleep(0.5)  # both interpreters are up and wait for their payload
+        for i, p in enumerate(procs):
+            p.stdin.write(json.dumps({**w.base("PreToolUse", PARENT), "toolCall": {
+                "id": f"msg-{i}", "name": "send_message", "args": {"Recipient": CHILD, "Message": "Run again."}}}))
+        for p in procs:
+            p.stdin.close()
+        errs = []
+        for p in procs:
+            out = p.stdout.read()
+            errs.append(p.stderr.read())
+            assert p.wait(timeout=60) == 0 and json.loads(out) == {"decision": "allow"}, (n, out, errs)
+        opened = [r for r in w.runs() if not r.get("stop")]
+        new_turn(w, "run_command")
+        w.stop()
+        left = [r for r in w.runs() if not r.get("stop")]
+        if len(opened) > 1 or len(w.accepted()) != 2 or left:
+            bad.append({"round": n, "open_after_race": len(opened), "accepted": len(w.accepted()),
+                        "open_after_stop": len(left), "stderr": errs})
+    assert not bad, (len(bad), "of 8 rounds", bad)
+
+
+def test_a_run_that_cannot_be_closed_is_not_replaced():
+    w = resumed("held")  # its second run waits for a message that has not arrived
+    before = w.runs()
+    agentio = load("agentio_ag", HOOKS / "_agentio.py")
+    with agentio.file_lock(w.side / "state" / "agents" / "active.json", wait=5.0) as got:  # every write is "busy"
+        assert got
+        send(w, PARENT, CHILD, call_id="msg-2")
+    assert "[agent]" in w.err and "the earlier run could not be closed" in w.err, w.err
+    assert "[agent START]" not in w.err and "not tied to its run" not in w.err, ("a new run was tried", w.err)
+    assert w.runs() == before, w.runs()
+    send(w, PARENT, CHILD, call_id="msg-3")  # control: with the lock free the same message replaces the run
+    runs = w.runs()
+    assert len(runs) == 3 and runs[1].get("stop") and not runs[2].get("stop"), (runs, w.err)
+
+
 # ---------- limits of the log check ----------
 def hook_copy(name):
     """A private copy of the hooks, in the layout of the source tree (they look for tools/route.py beside them). One

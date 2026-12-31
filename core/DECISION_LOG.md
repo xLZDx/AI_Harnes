@@ -2245,3 +2245,6 @@ The tester's new case showed that a client line quoted in another sender's messa
 
 ## 2026-12-31 HK-AG-1: fixes after GPT-PM round 2 (request 0e7a685d, REVISE at 05a5208: 1 blocker, 2 major)
 Taken: B02-R2 the log does not say which call a result belongs to, so a report counts only when its planner response calls nothing but messaging tools (all 651 reports in real logs are sent alone); M01-R2 the archive is searched by conversation and gives the newest run, a resumed run has another agent ID; M02-R2 a conversation has at most one open run, checked under the state lock, and the loser of two simultaneous messages is closed as unconfirmed. Round 1 is closed by GPT-PM, M03 was withdrawn. The changes touch only functions the Antigravity adapter calls.
+
+## 2026-12-31 HK-AG-1: findings of the review of the round 2 fixes; tests
+code-reviewer ACCEPT, silent-failure-hunter and python-reviewer CHANGES at 463497e. Taken: the archive scan parsed a cut-off last line and then judged the main session as unknown (three reviewers; reproduced); a report rejected because it was sent with another tool prints a line; a resumed start that could not be tied is closed; a repeated delivery of a message that lost the race changes nothing. tests/test_hk_antigravity.py has 44 cases: 5 fail on 05a5208, 4 on 463497e.

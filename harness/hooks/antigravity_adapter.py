@@ -293,8 +293,10 @@ def _resume_child(payload: dict[str, Any]) -> None:
     call_id, session = data["tool_use_id"], data["session_id"]
     entry = _visibility().child_entry(child)
     tuid = "ag-" + hashlib.sha256(f"{session}:{call_id}:resume".encode("utf-8")).hexdigest()[:40]
-    if not entry or entry.get("session") != session or not call_id or entry.get("tool_use_id") == tuid:
+    if not entry or entry.get("session") != session or not call_id:
         return
+    if any(e.get("tool_use_id") == tuid and (e.get("stop") or e.get("child")) for e in _visibility().load()["agents"]):
+        return  # this message was handled before; only a start that a crash left untied goes on
     parent_log = str(payload.get("transcriptPath") or "")
     child_log = Path(parent_log.replace(session, child)) if session and session in parent_log else None
     if not entry.get("stop"):
@@ -325,12 +327,12 @@ def _resume_child(payload: dict[str, Any]) -> None:
     )
     state = _visibility().attach_child(tuid, child, str(entry.get("spawn_type") or ""), cwd,
                                        f"{child}#{tuid[3:11]}", mark)
-    if state == "taken":  # another message came at the same moment: its run covers this work too
+    if state != "attached":  # the start is not tied to the subagent, so nothing else could ever end it
         _visibility().announce_stop(
             {"agent_type": entry.get("type"), "session_id": session, "tool_use_id": tuid, "cwd": cwd},
             client="antigravity", status="unconfirmed", confirmed=False)
-    elif state != "attached":
-        _warn(f"{entry.get('type')}: the resumed subagent was not tied to its run ({state}); it cannot be confirmed")
+        if state != "taken":  # taken: another message came at the same moment, its run covers this work too
+            _warn(f"{entry.get('type')}: the resumed subagent was not tied to its run ({state}); it cannot be confirmed")
 
 
 def _is_final(row: Any) -> bool:
@@ -360,9 +362,10 @@ def _reported_and_ended(log: Path, parent: str, entry: dict[str, Any]) -> bool:
             # The log does not say which call a result belongs to, so a report sent together with another tool, whose
             # result could read the same, proves nothing.
             calls = r.get("tool_calls") or []
-            alone = all(c.get("name") in TALK_TOOLS for c in calls)
             recipients = [str((c.get("args") or {}).get("Recipient") or "").strip('" ')
-                          for c in calls if alone and c.get("name") == "send_message"]
+                          for c in calls if c.get("name") == "send_message"]
+            if parent in recipients and not all(c.get("name") in TALK_TOOLS for c in calls):
+                tried, recipients = True, []
         elif r.get("type") == "GENERIC" and r.get("status") == "DONE" and parent in recipients:
             tried = True
             sent = REPORT_SENT_RE.fullmatch(str(r.get("content") or ""))

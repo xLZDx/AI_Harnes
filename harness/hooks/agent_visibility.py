@@ -653,7 +653,8 @@ def child_entry(conversation: str) -> dict | None:
         history = _state_file().with_name("history.jsonl").read_bytes()
     except FileNotFoundError:
         return found
-    for line in history.split(b"\n") if key in history else []:
+    # without the part after the last line end: an append in progress or one that a crash cut off
+    for line in history.split(b"\n")[:-1] if key in history else []:
         if key in line:
             row = json.loads(line)
             if row.get("child") == conversation and (found is None or row["start"] >= found["start"]):

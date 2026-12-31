@@ -1454,3 +1454,6 @@ Facts: a hook blocked the command that wrote add.py, the next command ran an old
 
 ## 2026-12-31 - a second kind of ID was added without checking every lookup (FAILURE)
 Facts: resumed runs got their own agent ID, the archive lookup still searched by the old one, and two simultaneous messages could open two runs. Root cause: the new ID and the check-then-write step were tested only in sequence and only in the live state. Layer that missed it: author, three reviewers, tester; found by GPT-PM. Rule: when an identifier gets a second form, grep every lookup of the first form, live and archived, and put a uniqueness rule inside the lock that writes it.
+
+## 2026-12-31 - a second reader of a file ignored what the first one knew (FAILURE)
+Facts: the archive already had a reader that skips an unfinished last line; the new scan beside it parsed that line and failed. Root cause: a second parser was written instead of extending or copying the rules of the first. Caught by: three reviewers. Rule: before writing a new reader of an existing file, read the existing reader and carry over each of its special cases.
