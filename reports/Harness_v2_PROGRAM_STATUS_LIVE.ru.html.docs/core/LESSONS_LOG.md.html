@@ -1453,4 +1453,7 @@ Facts: commit, test agent and three reviewers were launched in one step; a gate 
 
 ## 2026-12-31 - a stale helper script changed three unrelated test files (SHORTCOMING)
 Facts: a hook blocked the command that wrote add.py, the next command ran an older add.py of the same name from the shared scratch folder. Root cause: writing and running a helper were separate commands with a reused file name. Caught by: git status before the commit. Rule: give every helper script a new name, and look at git status for files the task does not own before each commit.
+
+## 2026-12-31 - a second kind of ID was added without checking every lookup (FAILURE)
+Facts: resumed runs got their own agent ID, the archive lookup still searched by the old one, and two simultaneous messages could open two runs. Root cause: the new ID and the check-then-write step were tested only in sequence and only in the live state. Layer that missed it: author, three reviewers, tester; found by GPT-PM. Rule: when an identifier gets a second form, grep every lookup of the first form, live and archived, and put a uniqueness rule inside the lock that writes it.
 </pre></main></body></html>

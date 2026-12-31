@@ -647,6 +647,17 @@ def child_entry(conversation: str) -> dict | None:
     found, valid = _history_find(conversation)
     if not valid:
         raise ValueError("agent history is invalid")
+    # a resumed run has its own agent_id: take the newest archived run of this conversation
+    key = conversation.encode("utf-8")
+    try:
+        history = _state_file().with_name("history.jsonl").read_bytes()
+    except FileNotFoundError:
+        return found
+    for line in history.split(b"\n") if key in history else []:
+        if key in line:
+            row = json.loads(line)
+            if row.get("child") == conversation and (found is None or row["start"] >= found["start"]):
+                found = row
     return found
 
 
@@ -656,7 +667,8 @@ def attach_child(tool_use_id: str, conversation: str, spawn_type: str, cwd: str,
     `spawn_type` is the agent type the client was asked for; `cwd` is where the start was measured, so that the end is
     measured there too. `agent_id` names the run when the conversation already had one, `log_from` the last
     row of its log before this run (None: not known). Returns "attached" (also for a
-    repeated event), "unknown" (no such open start, or the ID belongs to another run) or "busy" (state not written)."""
+    repeated event), "unknown" (no such open start, or the ID belongs to another run), "taken"
+    (the conversation already has an open run) or "busy" (state not written)."""
     agent_id = agent_id or conversation
     res = {"state": "busy"}
 
@@ -666,6 +678,9 @@ def attach_child(tool_use_id: str, conversation: str, spawn_type: str, cwd: str,
             if e.get("agent_id") == agent_id:
                 res["state"] = "attached" if e.get("tool_use_id") == tool_use_id else "unknown"
                 return False
+        if any(e.get("child") == conversation and not e.get("stop") for e in d["agents"]):
+            res["state"] = "taken"
+            return False
         for e in d["agents"]:
             if e.get("tool_use_id") == tool_use_id and not e.get("stop") and not e.get("agent_id"):
                 e.update(agent_id=agent_id, child=conversation, spawn_type=spawn_type, cwd=cwd, log_from=log_from,

@@ -325,7 +325,11 @@ def _resume_child(payload: dict[str, Any]) -> None:
     )
     state = _visibility().attach_child(tuid, child, str(entry.get("spawn_type") or ""), cwd,
                                        f"{child}#{tuid[3:11]}", mark)
-    if state != "attached":
+    if state == "taken":  # another message came at the same moment: its run covers this work too
+        _visibility().announce_stop(
+            {"agent_type": entry.get("type"), "session_id": session, "tool_use_id": tuid, "cwd": cwd},
+            client="antigravity", status="unconfirmed", confirmed=False)
+    elif state != "attached":
         _warn(f"{entry.get('type')}: the resumed subagent was not tied to its run ({state}); it cannot be confirmed")
 
 
@@ -353,8 +357,12 @@ def _reported_and_ended(log: Path, parent: str, entry: dict[str, Any]) -> bool:
     reported = tried = False
     for r in rows[turn:]:
         if r.get("type") == "PLANNER_RESPONSE":
+            # The log does not say which call a result belongs to, so a report sent together with another tool, whose
+            # result could read the same, proves nothing.
+            calls = r.get("tool_calls") or []
+            alone = all(c.get("name") in TALK_TOOLS for c in calls)
             recipients = [str((c.get("args") or {}).get("Recipient") or "").strip('" ')
-                          for c in r.get("tool_calls") or [] if c.get("name") == "send_message"]
+                          for c in calls if alone and c.get("name") == "send_message"]
         elif r.get("type") == "GENERIC" and r.get("status") == "DONE" and parent in recipients:
             tried = True
             sent = REPORT_SENT_RE.fullmatch(str(r.get("content") or ""))
