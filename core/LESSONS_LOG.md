@@ -1460,3 +1460,6 @@ Facts: the archive already had a reader that skips an unfinished last line; the 
 
 ## 2026-12-31 - the review request called an incomplete diff complete (SHORTCOMING)
 Facts: the third GPT-PM request said "full code diff" while eight data files of the outgoing range were not in it; the ledger refused the approval because their commit belonged to no task. Root cause: the diff was limited to chosen folders and the list of all changed files was not compared with it. Caught by: the ledger. Rule: attach the name list of the whole outgoing range to every sprint review request and name each group that is not attached.
+
+## 2026-12-31 - an unused old copy of a program was read as the running one (SHORTCOMING)
+Facts: an agent explained the current behaviour from an adapter file that no registration names, and from run records older than the installation. Root cause: the installation leaves the old folder in place without a note. Caught by: comparing the record times and the registered path with the report. Rule: before explaining a hook's behaviour, take its path from the registration file and compare the time of the evidence with the installation time.
