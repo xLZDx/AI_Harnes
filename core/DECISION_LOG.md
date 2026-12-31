@@ -2273,3 +2273,6 @@ Both reviewers ACCEPT with minor findings, all taken: the options with a value c
 
 ## 2026-12-31 HK-NAMED-1: final review
 code-reviewer ACCEPT; silent-failure-hunter one MINOR: `node --run` is not judged. It is older than this change and gives no access that was not there, so it goes to the backlog as the next hook fix (B227) and does not hold the release; the missing second option names are B228. Recorded test run at af3b142: test_hk_named_acceptance (16 cases) and test_s49_source_r1 (47 cases) pass.
+
+## 2026-12-31 HK-NAMED-1: first GPT-PM round (request ee17407a, CHANGES_REQUESTED at b9b2e2b)
+Taken: B01 a folder named like a test file or an acceptance script counted as one file, for both name forms; M01 a word that looks like an option after the first file was let through, although Node reads it as a file; M02 tests on real files and folders. A name that does not exist stays allowed: Node then ends with an error and runs nothing, and a script may be judged before it is written. `node --test a.test.mjs --test-reporter=spec` is now refused; the option belongs before the file.

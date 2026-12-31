@@ -3,6 +3,7 @@
 Expected results come from the task's acceptance criteria. The gate's `decide` is called in process.
 """
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -31,7 +32,6 @@ NAMED = (
     'node --test "scripts\\e2e\\x-acceptance.mjs"',
     "node --test scripts\\e2e\\x-acceptance.mjs",
     "node --test --test-reporter=spec scripts/e2e/x-acceptance.mjs",
-    "node --test scripts/e2e/x-acceptance.mjs --test-reporter=spec",
     "node --test scripts/e2e/x-acceptance.mjs scripts/e2e/y-acceptance.cjs",
     "node --test tests/a.test.mjs scripts/e2e/x-acceptance.mjs",
 )
@@ -73,10 +73,14 @@ WIDENING = (
     "node --test --test-reporter a.test.js",  # the file is the reporter's value: no file is left
     "node --test --test-reporter",
     "node --test tests/ tests/a.test.mjs",
+    # after the first file every word is a file for Node, a word that looks like an option included
+    "node --test scripts/e2e/x-acceptance.mjs --test-reporter=spec",
+    "node --test a.test.mjs --test-reporter=spec",
+    "node --test a.test.mjs -x",
+    "node --test -- --x",
 )
 ALLOWED_OPTION_PLACES = (
     "node --test --test-reporter spec a.test.js",
-    "node --test a.test.mjs --test-reporter=spec",
     "node --import tsx --test tests/a.test.ts",
     "node --test tests/a.test.mjs scripts/e2e/x-acceptance.cjs",
 )
@@ -97,16 +101,54 @@ ALLOWED_AFTER_END = (
 )
 
 
-def check(commands, agents, needle):
+def check(commands, agents, needle, cwd=CWD):
     """needle None = must be allowed; otherwise refused with that text in the reason ("" = any refusal)."""
     bad = []
     for command in commands:
         for agent in agents:
-            reason = gate.decide({"tool_name": "Bash", "cwd": str(CWD), "tool_input": {"command": command},
+            reason = gate.decide({"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command},
                                   "agent_type": agent})
             if (reason is not None) if needle is None else (reason is None or needle not in reason):
                 bad.append((agent or "main", command, reason and reason[:160]))
     assert not bad, bad
+
+
+def in_fresh_folder():
+    """A new cwd holding one regular acceptance script and two folders whose names have an allowed form."""
+    cwd = h.fresh("hk_named_fs")
+    (cwd / "real-acceptance.mjs").write_text("", encoding="utf-8")
+    for name in ("dir-acceptance.mjs", "dir.test.mjs"):
+        (cwd / name).mkdir()
+    return cwd
+
+
+def spellings(path):
+    """The absolute forms of a path: with forward slashes and, on Windows, as Git Bash writes it (/d/...)."""
+    full = path.resolve().as_posix()
+    forms = [full]
+    if os.name == "nt":
+        assert full[1:3] == ":/", full
+        forms.append("/" + full[0].lower() + full[2:])
+    return forms
+
+
+def folder_commands(cwd):
+    real = "real-acceptance.mjs"
+    commands = []
+    for name in ("dir-acceptance.mjs", "dir.test.mjs"):
+        for target in [name] + spellings(cwd / name):
+            for t in (target, target + "/"):
+                commands += [f'node --test "{t}"', f'node --test {real} "{t}"', f'node --test "{t}" {real}']
+    return tuple(commands)
+
+
+def regular_commands(cwd):
+    return tuple(f'node --test "{t}"' for t in ["real-acceptance.mjs"] + spellings(cwd / "real-acceptance.mjs"))
+
+
+MISSING = ("node --test missing-acceptance.mjs", "node --test missing.test.mjs",
+           "node --test nowhere/missing-acceptance.mjs",
+           "node --test real-acceptance.mjs missing-acceptance.mjs")
 
 
 def test_c1_named_acceptance_files_are_allowed_for_each_test_agent():
@@ -176,6 +218,26 @@ def test_c10_named_files_after_options_and_end_of_options_are_allowed_for_each_t
 
 def test_c10_the_same_commands_are_refused_for_main_session_and_other_agents():
     check(ALLOWED_AFTER_END, NOT_TEST_AGENTS, "may be run only by")
+
+
+def test_c11_a_regular_acceptance_file_on_disk_is_allowed_for_each_test_agent():
+    cwd = in_fresh_folder()
+    check(regular_commands(cwd), TEST_AGENTS, None, cwd)
+
+
+def test_c11_the_regular_file_is_refused_for_main_session_and_other_agents():
+    cwd = in_fresh_folder()
+    check(regular_commands(cwd), NOT_TEST_AGENTS, "may be run only by", cwd)
+
+
+def test_c12_a_folder_with_an_allowed_name_is_refused_for_everyone_as_a_whole_suite():
+    cwd = in_fresh_folder()
+    check(folder_commands(cwd), EVERYONE, SUITE, cwd)
+
+
+def test_c13_a_missing_name_of_an_allowed_form_is_allowed_for_each_test_agent():
+    cwd = in_fresh_folder()
+    check(MISSING, TEST_AGENTS, None, cwd)
 
 
 if __name__ == "__main__":

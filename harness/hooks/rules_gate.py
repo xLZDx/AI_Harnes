@@ -334,19 +334,22 @@ NODE_VALUE_FLAGS = frozenset("""
 NODE_GLOB_RE = re.compile(r"[*?\[{]|[@!+]\(")
 
 
-def node_test_file(a: str) -> bool:
+def node_test_file(a: str, cwd: str) -> bool:
     """One explicitly named file for `node --test`: a test file, or an acceptance script (*-acceptance.mjs, .cjs, .js,
-    .ts) that is not a verify script. A glob is never one file."""
+    .ts) that is not a verify script. A glob is never one file, and neither is a folder with such a name."""
     if NODE_GLOB_RE.search(a):
+        return False
+    path = re.sub(r"^/([A-Za-z])/", r"\1:/", a) if os.name == "nt" else a  # Git Bash writes D:/x as /d/x
+    if os.path.isdir(os.path.join(str(cwd), path)):
         return False
     name = a.replace("\\", "/").rsplit("/", 1)[-1]
     return looks_like_test(a) or (bool(re.search(r"-acceptance\.(?:mjs|cjs|js|ts)$", name, re.I))
                                   and not VERIFY_FILE_RE.match(name))
 
 
-def node_test_is_named(args: list[str]) -> bool:
+def node_test_is_named(args: list[str], cwd: str) -> bool:
     """True when `node --test` runs named files only. Node reads options up to the first file; every later word is one
-    more file or glob, also the word after an option, so there nothing is skipped as an option's value."""
+    more file or glob, also a word that looks like an option, so each of them must be a named file."""
     i = 0
     while i < len(args) and is_flag(args[i]):
         if args[i] == "--":  # every word after it is a file
@@ -354,14 +357,14 @@ def node_test_is_named(args: list[str]) -> bool:
             break
         i += 2 if args[i] in NODE_VALUE_FLAGS else 1
     files = args[i:]
-    return bool(files) and all(node_test_file(a) or (is_flag(a) and not NODE_GLOB_RE.search(a)) for a in files)
+    return bool(files) and all(node_test_file(a, cwd) for a in files)
 
 
 def script_runtime(b: str, rest: list[str], cwd: str) -> list[tuple]:
     """node / tsx / ts-node / deno: their own test runners, verify scripts and test scripts run by path."""
     plain = skip_flags(rest, {"-r", "--require", "--loader", "--import", "--env-file"})
     if b == "node" and any(a == "--test" or a.startswith("--test=") for a in rest):
-        return [("named-test" if node_test_is_named(rest) else "full-test", "node --test", cwd)]
+        return [("named-test" if node_test_is_named(rest, cwd) else "full-test", "node --test", cwd)]
     if b == "deno" and plain and plain[0].lower() == "test":
         return [("named-test" if only_files(plain[1:]) else "full-test", "deno test", cwd)]
     if b == "deno" and plain and plain[0].lower() == "run":
