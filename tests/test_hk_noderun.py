@@ -136,5 +136,50 @@ def test_c5_the_same_command_is_refused_for_main_session_and_code_reviewer():
     check(PATTERN_ALLOWED, NOT_TEST_AGENTS, "may be run only by")
 
 
+# a push from a folder the gate cannot resolve
+PUSH_REST = f"--no-follow-tags --recurse-submodules=no https://github.com/a/b.git {'a' * 40}:refs/heads/x"
+PUSH = f"git push {PUSH_REST}"
+UNRESOLVED_PUSHES = (
+    f"cd $DIR && cd .. && {PUSH}",
+    f"cd - && cd .. && {PUSH}",
+    f"git -C $DIR -C .. push {PUSH_REST}",
+    f"git -C $X/.. push {PUSH_REST}",
+)
+UNRESOLVED = "cannot be resolved to a git repository"
+
+
+def node_folder():
+    """A fresh folder, one level below another, where `a.test.mjs` exists in both: a gate that drops `$X/..` as text
+    would find the file and see nothing wrong."""
+    outer = h.fresh("hk_noderun_node")
+    inner = outer / "work"
+    inner.mkdir()
+    for folder in (outer, inner):
+        (folder / "a.test.mjs").write_text("", encoding="utf-8")
+    return inner
+
+
+def test_c6_a_push_from_an_unresolved_folder_is_refused_for_everyone():
+    check(UNRESOLVED_PUSHES, EVERYONE, UNRESOLVED, h.fresh("hk_noderun_norepo"))
+
+
+def test_c7_node_test_after_an_absolute_folder_and_an_unknown_one_is_refused_for_everyone():
+    folder = node_folder()
+    command = f'cd "{folder.as_posix()}" && cd $X && cd .. && node --test a.test.mjs'
+    check((command,), EVERYONE, "", folder)
+
+
+def test_c8_a_name_pattern_from_a_variable_in_one_word_is_refused_for_everyone():
+    check(("node --test --test-name-pattern=$P a.test.mjs",), EVERYONE, "", node_folder())
+
+
+def test_c8_a_name_pattern_with_a_comma_in_one_word_is_allowed_for_each_test_agent():
+    check(("node --test --test-name-pattern=a,b a.test.mjs",), TEST_AGENTS, None, node_folder())
+
+
+def test_c8_the_same_comma_command_is_refused_for_main_session_and_code_reviewer():
+    check(("node --test --test-name-pattern=a,b a.test.mjs",), NOT_TEST_AGENTS, "may be run only by", node_folder())
+
+
 if __name__ == "__main__":
     raise SystemExit(h.run_all(globals()))

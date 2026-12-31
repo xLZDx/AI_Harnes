@@ -358,7 +358,11 @@ def node_test_file(a: str, cwd: str) -> bool:
 def unknown_dir(cwd: str) -> bool:
     """A working folder the gate could not resolve: `cd $DIR`, `cd -`."""
     c = str(cwd)
-    return c == "-" or c.startswith("-/") or bool(re.search(r"[$%`]", c) and not (os.path.isabs(c) and os.path.isdir(c)))
+    if c == "-" or c.startswith("-/"):
+        return True
+    # Windows drops `$DIR/..` from a path as text, so a folder reached that way looks real and is still unknown
+    real = os.path.isabs(c) and ".." not in re.split(r"[/\\]", c) and os.path.isdir(c)
+    return bool(re.search(r"[$%`]", c)) and not real
 
 
 def node_options(args: list[str]) -> tuple[list[tuple[str, str | None]], list[str]]:
@@ -383,7 +387,7 @@ def node_test_is_named(args: list[str], cwd: str) -> bool:
     word that looks like an option, so each of them must be a named file. An option value the shell changes (an empty
     variable vanishes, PowerShell splits a comma list) moves the words after it, so it names nothing for sure."""
     opts, files = node_options(args)
-    if any(name in args and value is not None and (VAR_REF_RE.search(value) or re.search(r"^\S*,\S*$", value))
+    if any(value is not None and (VAR_REF_RE.search(value) or (name in args and re.search(r"^\S*,\S*$", value)))
            for name, value in opts):
         return False
     return bool(files) and all(node_test_file(a, cwd) for a in files)
@@ -913,7 +917,7 @@ def find_ledger(cwd: str):
 
 def _safe_find_ledger(cwd: str):
     try:
-        if not _is_kind(str(cwd), stat.S_ISDIR):
+        if unknown_dir(cwd) or not _is_kind(str(cwd), stat.S_ISDIR):
             return None, "not a git repository"
         return find_ledger(str(cwd))
     except Exception:  # noqa: BLE001 - nothing is known about the repository: the caller denies
