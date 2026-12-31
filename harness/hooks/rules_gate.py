@@ -469,8 +469,8 @@ def msys_path(s: str) -> str:
 
 
 def resolve_dir(target: str, cur: str) -> Cwd:
-    """The directory a cd / git -C target points to. A target that cannot be read keeps its raw text and is marked
-    `.unknown`; a relative step from an unknown folder is unknown too, only an absolute target ends that."""
+    """The directory a cd / git -C target points to, marked `.unknown` when the target cannot be read as written; a
+    relative step from an unknown folder is unknown too, only a full absolute target ends that."""
     t = target.strip().strip("\"'")
     home = os.path.expanduser("~")
     # only the plain forms: `${PWD##*}` or `${HOME:-x}` is not the folder. The closing brace may be cut off by then.
@@ -483,13 +483,10 @@ def resolve_dir(target: str, cur: str) -> Cwd:
     t = re.sub(pwd_re, lambda m: str(cur).replace("\\", "/"), t)
     if t == "~" or t.startswith(("~/", "~\\")):
         t = home + t[1:]
-    if t == "-" or re.search(r"[$`%]", left):
-        return mk_cwd(t, True, True)
     t = msys_path(t)
-    if lost and not os.path.isabs(t):
-        return mk_cwd(f"{cur}/{t}", True, True)
-    # a glob or `~bob` keeps its place in the path: evidence_guard matches protected folders by it
-    return mk_cwd(os.path.normpath(os.path.join(str(cur), t)), True, unread)
+    # The path is always built from the current folder: evidence_guard finds protected folders by it, also behind a part
+    # nobody can read. Whether the folder is known is said by the mark alone.
+    return mk_cwd(os.path.normpath(os.path.join(str(cur), t)), True, unread or (lost and not os.path.isabs(t)))
 
 
 def script_kind(name: str) -> str:

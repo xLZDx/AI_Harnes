@@ -2302,4 +2302,7 @@ tests/test_hk_noderun.py has 57 cases; 15 of them fail at 42250e8. The evidence 
 
 ## 2026-12-31 HK-NODERUN-1: the literal-target rule loosened the evidence guard, fixed
 code-reviewer (CHANGES at 8ee0182): the evidence guard uses the same resolve_dir and matches protected folders by the full path; a glob target now came back without its base folder, so `cd .claude/hook* &amp;&amp; rm rules_gate.py` passed. Measured by calling decide() of the installed and the new hooks on 4368 commands: 52 commands refused before were allowed by the evidence guard at 8ee0182, none after the fix; the test gate loosened nothing either time. Such a target keeps its place in the path and carries the unknown mark. silent-failure-hunter: ACCEPT; its older points go to B229.
+
+## 2026-12-31 HK-NODERUN-1: the folder path and the unknown mark are now separate
+code-reviewer ACCEPT at 92820a8, silent-failure-hunter CHANGES: after an unreadable folder a rooted path without a drive letter (`cd $D; cd \Users\...`) was glued to it and the evidence guard no longer recognised the protected folder. A comparison with chains of two cd steps showed 20 commands of this kind. The special cases for raw text are gone: the path is always built from the current folder, and only the mark says whether it is known. Installed hooks against this tree on 6888 calls: nothing refused before is allowed now, in either hook. The recorded test run at 92820a8 was rightly revoked, because this change was made while it ran.
 </pre></main></body></html>

@@ -1487,3 +1487,6 @@ Facts: two reviewers and the tester found no push that the unknown-folder gap le
 
 ## 2026-12-31 - a shared helper was changed for one caller only (FAILURE)
 Facts: resolve_dir serves two hooks; the change was judged by the needs of the test gate and removed the base folder the evidence guard relies on. Its two test files passed, because no case used a glob in a cd target. Root cause: the other callers were not listed before the change. Caught by: code-reviewer. Rule: before changing a shared function of the hooks, list its callers, and compare the decisions of the installed and the new version of each over a generated set of commands; a command that was refused and is now allowed needs a reason.
+
+## 2026-12-31 - the work tree was edited while a recorded test run used it (FAILURE)
+Facts: a review finding was fixed at once, the recorded run of the same tree was still going, and the ledger revoked it. Root cause: the state of the running test agent was not checked before the edit. Caught by: the ledger. Rule: while a recorded run is open, prepare a fix in a separate copy of the tree and apply it after the run has ended or was stopped.

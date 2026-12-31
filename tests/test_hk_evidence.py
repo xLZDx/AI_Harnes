@@ -389,5 +389,26 @@ def test_e2_a_cd_into_the_installed_hooks_by_a_glob_is_denied():
     assert not wrong, f"{len(wrong)} of {2 * len(commands)} wrong"
 
 
+def test_e2_a_cd_into_the_installed_hooks_after_an_unreadable_cd_is_denied():
+    # HOME is the session folder and lies on the same drive as both hook folders, so a rooted target without a drive
+    # letter names the temporary home
+    rooted = posix(os.path.splitdrive(str(HOME))[1])
+    cases = [(bash, f"cd $D; cd {rooted}/.claude/hooks; rm rules_gate.py"),
+             (bash, "cd $(echo a); cd ../.claude/hooks; rm rules_gate.py"),
+             (bash, f"cd ${{PWD:-x}}; cd {rooted}/.claude/hooks; rm rules_gate.py"),
+             (bash, "cd x*; cd ~/.claude/hooks; rm rules_gate.py")]
+    if os.name == "nt":
+        back = rooted.replace("/", "\\")
+        cases.append((ps, f"cd $D; cd {back}\\.claude\\hooks; Remove-Item rules_gate.py"))
+    wrong = []
+    for process_cwd in (HOME, REPO):
+        for run, c in cases:
+            reason = run(c, cwd=HOME, process_cwd=process_cwd)
+            if not ("rules_gate.py" in reason and "installer" in reason):
+                wrong.append(c)
+                print(f"  ALLOWED but must be denied (hook folder {process_cwd.name}): {c}  (reason: {reason!r})")
+    assert not wrong, f"{len(wrong)} of {2 * len(cases)} wrong"
+
+
 if __name__ == "__main__":
     sys.exit(h.run_all(globals()))
