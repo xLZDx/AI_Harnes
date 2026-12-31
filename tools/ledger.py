@@ -1070,9 +1070,10 @@ def _within_recorded(sha: str, recorded: str, sprint: str, unchecked: list[str])
     except GitError:
         if not _commit_is_lost(recorded):
             raise
-        unchecked.append(f"{sprint}:{recorded}")
-        print(f"ledger: note: closed sprint {sprint} records commit {recorded[:12]}, which this repository does not "
-              "hold; no ancestry check against it", file=sys.stderr)
+        if f"{sprint}:{recorded}" not in unchecked:
+            unchecked.append(f"{sprint}:{recorded}")
+            print(f"ledger: note: closed sprint {sprint} records commit {recorded[:12]}, which this repository does not "
+                  "hold; no ancestry check against it", file=sys.stderr)
         return False
 
 
@@ -1092,7 +1093,12 @@ def c_link_commit(a, d):
         sys.exit(f"ledger: commit {sha[:12]} is not after sprint {s['id']} baseline {s['base'][:12]}")
     ap_rec = d.get("approval") or {}
     last_closed_ap = ap_rec.get("head") if ap_rec.get("sprint") != s.get("id") else None
-    if last_closed_ap and is_ancestor(sha, last_closed_ap):
+    unchecked: list[str] = []
+    # sprint-close copies the approval head into its sprint: that one may be lost like any other recorded id
+    closed_by = next((x["id"] for x in d.get("sprints", []) if x.get("state") == "closed"
+                      and x.get("closed_approval_head") == last_closed_ap), None) if last_closed_ap else None
+    if last_closed_ap and (_within_recorded(sha, last_closed_ap, closed_by, unchecked) if closed_by
+                           else is_ancestor(sha, last_closed_ap)):
         # A widened baseline (sprint-set) records commits up to the old one that an approval of no sprint once covered
         # but that were never published. Nothing else is exempt.
         backfill = (s.get("widened_from") and not ap_rec.get("sprint") and is_ancestor(sha, s["widened_from"])
@@ -1101,7 +1107,6 @@ def c_link_commit(a, d):
         backfill = True
     if not backfill:
         sys.exit(f"ledger: commit {sha[:12]} predates or equals prior approved head {last_closed_ap[:12]}")
-    unchecked: list[str] = []
     for other_s in d.get("sprints", []):
         if other_s.get("id") != s.get("id") and any(sha in ot.get("commits", []) for ot in other_s.get("tasks", [])):
             sys.exit(f"ledger: commit {sha[:12]} already belongs to sprint {other_s['id']}")

@@ -1494,3 +1494,9 @@ id the loop asks git about. Rule: when fixing a crash on one stored value, list 
 ## 2026-12-31 - each rule of the lost-commit skip has a case that fails without it (SUCCESS)
 Facts: six one-rule mutations of the ledger each turned the test file red. Why it worked: every refusal case has a
 control link in the same repository, so a failure comes from the missing id and not from the fixture.
+
+## 2026-12-31 - the tests built a ledger state that the product never writes (FAILURE)
+Facts: the lost approval head was tested with only the sprint field set; a real `sprint-close` also keeps the approval
+record, and that path still crashed. Root cause: the fixture was written by hand from one field. Missed by: author,
+two test runs, the first review round. Rule: build the fixture for a stored state through the command that writes it, or
+copy every field that command sets.

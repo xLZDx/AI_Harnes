@@ -2334,3 +2334,13 @@ argument each; no existing assertion changed.
 Evidence: 22 of 22 pass on `057fe45`. Six temporary copies of `tools/ledger.py`, each with one rule removed (shallow
 guard, event key, key only when something was skipped, approval head check, approval head skip, fail on a git error),
 each turned at least one case red.
+
+## 2026-12-31 - HK-LOST: closing review (Task: HK-LOST-1)
+
+The approval record keeps the head `sprint-close` copied into the closed sprint, and `link-commit` asked about it before
+the new handling. It now goes through the same lost-object rule when a closed sprint records that head; any other
+approval head still fails closed.
+
+Limit, accepted: git's `missing` shows only that this repository holds no object. A full clone that never fetched the
+recorded commit answers the same, so fetch first when the commit may exist on a remote. The skip is printed and stored
+in the event under `unchecked`.
