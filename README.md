@@ -84,7 +84,7 @@ client-specific because each client exposes different lifecycle events:
 | Claude Code | Yes | Full generated hook set | Start/stop hooks |
 | Codex | Yes | Full generated hook set | Start/stop hooks; hooks must be trusted in Codex settings |
 | Antigravity | Yes | Session rules, shell policy, subagent and stop hooks | Start at `invoke_subagent`, end at the subagent's own `Stop` event (or its log); confirmed only for an agent type in `TypeName` |
-| Cline VS Code/JetBrains extension | Yes | Project Git hooks and Cline rules/skills; Cline plugins are not supported by these extensions | No Harness lifecycle hook in this adapter; use Claude Code or Codex to run required testers/reviewers and record their evidence |
+| Cline VS Code/JetBrains extension | Yes | Project Git hooks and Cline rules/skills; Cline plugins are not supported by these extensions | No Harness lifecycle hook in this adapter; use Claude Code, Codex or Antigravity to run required testers/reviewers and record their evidence |
 
 The Cline CLI, SDK and Kanban support plugins, but the current Harness Cline
 installer only installs shared rules and skills; it does not install a Cline

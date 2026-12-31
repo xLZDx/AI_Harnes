@@ -1439,3 +1439,6 @@ Facts: the new test file needs 50-63 s instead of 30 s at 93-99 % CPU load, and 
 
 ## 2026-12-31 - a rewritten rule lost its prohibition (SHORTCOMING)
 Facts: the new sentence about run evidence turned "do not use Cline sessions as evidence" into advice. Root cause: two rules stood in one paragraph and only one was meant to change. Caught by: an existing test and the tester. Rule: when a rule paragraph is rewritten, list its prohibitions first and check that each one still reads as a prohibition.
+
+## 2026-12-31 - real client logs settled what the documentation left open (SUCCESS)
+Facts: about 320 recorded calls and 300 subagent logs showed the true argument form, the message that carries the child ID and how a run ends and resumes. Why it worked: the checks were counted over all logs before the code was written or changed. Rule: before writing an adapter for a client, count the forms in its own logs, then read its documentation.

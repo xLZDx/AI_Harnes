@@ -2230,3 +2230,6 @@ New file tests/test_hk_antigravity.py (24 cases; 23 fail on the adapter of aba1a
 
 ## 2026-12-31 HK-AG-2: superseded rule sentences in an existing test
 Changed existing test tests/test_hk_context_rules.py: five base sentences replaced on the operator's order (Antigravity models and run evidence) are listed with the sentences that must replace them in all four clients; every other sentence is checked as before (48 of 48 removals of a replacement turn the cases red). The ban on Cline sessions as evidence is again written as a ban in CORE.md.
+
+## 2026-12-31 HK-AG: regression green, open points in the backlog
+22 named test files pass at ebea9fd. README names Antigravity among the clients whose runs are evidence (code-reviewer). Open points are B219 (live check) and B220 (three minor gaps).
