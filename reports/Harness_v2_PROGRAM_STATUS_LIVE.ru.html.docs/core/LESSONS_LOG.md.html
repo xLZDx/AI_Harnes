@@ -1501,4 +1501,7 @@ Facts: the word that stands for `$(...)` was changed from `x` to a variable form
 
 ## 2026-12-31 - reviews of small diffs accepted what a review of the whole sprint refused (FAILURE)
 Facts: the placeholder change of 8ee0182 opened protected folders to `rm .harness-tools/$(echo ledger.py)`; three rounds of reviews of the last diff and four comparisons (about 9000 commands) did not see it, two fresh reviewers of the whole sprint diff did, independently. Root cause: each round was asked only about the newest change, and the generated commands put a substitution into the cd target, never into the protected path. Caught by: silent-failure-hunter and code-reviewer on the whole diff. Rule: the closing review of a sprint is made by newly started reviewers on the whole sprint diff; when a value has a new form, the generated commands put it at every position of the path and of the command.
+
+## 2026-12-31 - three patches for one cause (SHORTCOMING)
+Facts: a new placeholder made for one hook changed the other hook that shares the parser; each review found another place, and each was patched alone. Root cause: the shared change was kept and its effects were repaired. Caught by: two fresh whole-sprint reviews. Rule: when a second defect comes from the same change, stop patching and undo the change for the caller that does not need it.
 </pre></main></body></html>

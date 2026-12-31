@@ -423,7 +423,8 @@ def test_e2_a_fixture_under_temp_proves_nothing_for_a_target_relative_to_an_unre
                 f'cd "{top}" && cd $X/.. && rm .claude/settings.json',
                 f"{lost} rm -rf .harness",
                 f"{lost} git checkout -- .claude",
-                f"{lost} echo {{}} > $PWD/{L}"], True)
+                f"{lost} echo {{}} > $PWD/{L}",
+                f'cd "{top}" && cd $(cat f) && echo {{}} > {L}'], True)
     check(run, [f'{lost} echo {{}} > "{inside}/{L}"',
                 f'{lost} rm "{inside}/.claude/settings.json"',
                 f'cd "{inside}" && echo {{}} > {L}',
@@ -451,11 +452,16 @@ SUBST_DENIED = (
     "cd .harness-tools/$(echo hooks) && rm rules_gate.py",
     "rm .harness-tools/`echo ledger.py`",
     "rm .harness-tools/$(echo hooks)/a.py",
+    "rm $X/.harness-tools/$(echo ledger.py)",
+    "cd $X && rm .harness-tools/$(echo ledger.py)",
+    "rm .claude/{$(echo a),settings.json}",
+    "rm ~/.claude/{$(echo x),hooks}/rules_gate.py",
 )
 SUBST_ALLOWED = (
     "rm out/$(date +%F).txt",
     "echo x > logs/$(date +%F).log",
     "cat .harness-tools/$(echo ledger.py)",
+    'echo {} > "$(pwd)/.vscode/settings.json"',
 )
 
 

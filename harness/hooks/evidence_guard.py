@@ -391,12 +391,10 @@ class Guard:
         return path
 
     def _check_path(self, path: str, parent: bool) -> tuple[str, str] | None:
-        from rules_gate import SUBST
         for form in _forms(path):
-            category = self._unresolved(form) if _unresolved_at(form.split("/")) >= 0 else None
-            # a substitution is some word of the path: with any word in its place a protected folder before it still counts
-            form = form.replace(_norm(SUBST), "x")
-            if not category and _unresolved_at(form.split("/")) < 0:
+            if _unresolved_at(form.split("/")) >= 0:
+                category = self._unresolved(form)
+            else:
                 category = self._direct(form)
                 if not category and parent:
                     category = self._parent(form)
@@ -827,7 +825,7 @@ def _git(guard: Guard, args: list[str], cwd: str):
 
 def analyze(guard: Guard, command: str, cwd: str, ps: bool, depth: int = 0):
     """(category, path) of the first protected write in the command, else None. Follows cd like rules_gate.analyze."""
-    from rules_gate import (WRAPPERS, base, clean_tokens, extract_subst, is_flag, split_segments,
+    from rules_gate import (SUBST, WRAPPERS, base, clean_tokens, extract_subst, is_flag, mk_cwd, split_segments,
                             strip_heredocs, strip_wrapper, tokenize)
     if depth > MAX_DEPTH:
         log({"verdict": "deny", "where": "nesting limit"})
@@ -846,6 +844,8 @@ def analyze(guard: Guard, command: str, cwd: str, ps: bool, depth: int = 0):
     for seg in split_segments(outer):
         try:
             guard.ps = ps
+            # here a substitution is some ordinary word: a protected folder written around it still counts
+            read, seg = SUBST not in seg, seg.replace(SUBST, "x")
             seg, redirected = _redirects(seg)
             for target in redirected:
                 hit = guard.check(target, cur)
@@ -870,6 +870,8 @@ def analyze(guard: Guard, command: str, cwd: str, ps: bool, depth: int = 0):
                     vals = vals[1:]
                 if vals:
                     cur = _cd(vals[0], cur)
+                    if not read:  # the folder itself stays unknown
+                        cur = mk_cwd(cur, True, True)
                 continue
             if name in SHELL_NAMES:
                 inner_ps = name in ("pwsh", "powershell")
