@@ -1475,3 +1475,9 @@ Facts: two review rounds found four ways to run more than the named file, becaus
 
 ## 2026-12-31 - a gate judged a path by its spelling only (FAILURE)
 Facts: four internal rounds tested command strings; none asked whether the named path is a file, and a folder with the right suffix passed. Root cause: the criteria said 'a directory is refused' and the tests used only folders with ordinary names. Caught by: GPT-PM. Rule: when a rule separates files from folders, test it on real ones that carry the allowed name.
+
+## 2026-12-31 - one lost commit in a closed sprint stopped every link-commit (FAILURE)
+Facts: a commit recorded under a closed sprint of another repository no longer exists anywhere; `link-commit` crashed on
+every call there and a finished sprint could not be delivered. Root cause: the history guard assumed that every recorded
+id stays in the object store. Missed by: author, tests (every fixture recorded only existing commits). Rule: code that
+reads commit ids from a long-lived record handles an id git no longer holds, and tests that case.

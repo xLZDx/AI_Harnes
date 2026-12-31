@@ -1050,6 +1050,17 @@ def _sort_commits_chronological(commits: list[str]) -> list[str]:
     return sorted(commits, key=lambda c: rank[c])
 
 
+def _commit_is_lost(sha: str) -> bool:
+    """True only when git itself says the repository holds no object of this full id. A git failure or any other
+    answer is False, so the ancestry question is still asked and fails closed."""
+    if not _full(sha):
+        return False
+    repo = _repo()
+    if repo and repo.commit(sha):
+        return False
+    return _git_bytes(["cat-file", "--batch-check"], sha + "\n") == f"{sha} missing\n".encode("ascii")
+
+
 def c_link_commit(a, d):
     """Attach an existing git commit to an open-sprint task (e.g. a multi-task sprint commit)."""
     s, t = find_task(d, a.id)
@@ -1084,7 +1095,12 @@ def c_link_commit(a, d):
                 sys.exit(f"ledger: commit {sha[:12]} predates closed sprint {other_s['id']} approval {closed_ap[:12]}")
             for ot in other_s.get("tasks", []):
                 for osha in ot.get("commits", []):
-                    if sha != osha and is_ancestor(sha, osha):
+                    if sha == osha:
+                        continue
+                    if _commit_is_lost(osha):
+                        print(f"ledger: note: closed sprint {other_s['id']} records commit {osha[:12]}, which this "
+                              "repository does not hold; no ancestry check against it", file=sys.stderr)
+                    elif is_ancestor(sha, osha):
                         sys.exit(f"ledger: commit {sha[:12]} predates closed sprint {other_s['id']} ({osha[:12]})")
     if sha not in t["commits"]:
         t["commits"].append(sha)

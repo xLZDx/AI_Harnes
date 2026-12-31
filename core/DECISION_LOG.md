@@ -2279,3 +2279,19 @@ Taken: B01 a folder named like a test file or an acceptance script counted as on
 
 ## 2026-12-31 HK-NAMED-1: internal review of the GPT-PM fix
 code-reviewer ACCEPT with two minor points; silent-failure-hunter CHANGES: PowerShell splits `tests,a.test.mjs` into two arguments (older than this change). Taken: a file word of `node --test` that the shell changes first (comma, variable, quote, ~, a Git Bash mount such as /tmp) and a relative name after `cd $DIR` are refused, because the gate cannot tell what they name. Not taken, B229: folder changes the gate does not follow (a subshell, popd, `cd x ||`, env -C).
+
+## 2026-12-31 - HK-LOST: link-commit skips the ancestry check against a lost commit (Task: HK-LOST-1)
+
+What: `ledger.py link-commit` asked git whether the new commit is an ancestor of every commit recorded by closed
+sprints. In the ERP repository closed sprint P019 records `24941ed5cb91`, a commit no local repository and no remote
+holds, so git answered with an error and every `link-commit` call crashed. That blocked the delivery of ERP sprint A2A,
+whose outgoing range holds a commit belonging to no task.
+
+Decision: when git itself says the object is missing (`cat-file --batch-check` answers `<id> missing`), skip that one
+comparison and print a note naming the sprint and the id. Any other answer or a git failure still runs the check, which
+fails closed. The exact-commit ownership check and the closed sprint approval head check are unchanged.
+
+Limit: a commit that was an ancestor of the lost commit can no longer be recognised through it.
+
+Rejected: editing the installed copy with the evidence guard switched off (bypasses a guard); editing the ERP ledger by
+hand (the ledger changes only through its writer); deleting the lost id from the closed sprint (rewrites evidence).
