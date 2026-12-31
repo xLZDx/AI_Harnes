@@ -141,6 +141,8 @@ def parse(text: str) -> dict:
                 k, v = lines[i].split(":", 1)
                 meta[k.strip()] = re.sub(r"\s+#.*$", "", v).strip().strip("\"'")
             i += 1
+        if i >= len(lines):
+            raise ValueError("the front matter of the plan is not closed")  # it would swallow every sprint section
         i += 1
     announced = _roadmap(lines)
     sprints: list[dict] = []

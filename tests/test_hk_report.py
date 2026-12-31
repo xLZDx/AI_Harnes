@@ -14,6 +14,7 @@ PY = "C:/Python314/python.exe"
 REPORT = "reports/HookProj_PROGRAM_STATUS_LIVE.ru.html"
 LIMIT = 2_000_000  # acceptance criterion 2
 TOO_BIG = "файл больше допустимого размера"
+PLAN_NOT_USED = "план не использован"
 _TMPS = []
 FAILS = []
 
@@ -131,11 +132,35 @@ def t_plan_without_sections_renders_without_stage():
     assert staged(d) == []
 
 
+def t_plan_without_sections_is_said_on_the_page_and_stderr():
+    for args in (("--stage",), ()):
+        d = repo()
+        write(d, "PROJECT_PLAN.md", PLAN_NO_SECTIONS)
+        r = report(d, *args)
+        assert r.returncode == 0, (args, r.stderr)
+        assert "PROJECT_PLAN.md has no '## Sprint' sections" in r.stderr, (args, r.stderr)
+        assert "only the ledger was used" in r.stderr, (args, r.stderr)
+        assert PLAN_NOT_USED in (d / REPORT).read_text(encoding="utf-8"), args
+
+
+def t_used_or_absent_plan_is_not_reported_as_unused():
+    used = "---\nproject: HookProj\n---\n## Sprint S2 - a\n\n| Task | Title | Status |\n|---|---|---|\n| P-1 | a | NOT_STARTED |\n"
+    for label, text in (("plan with sections", used), ("no plan file", None)):
+        d = repo()
+        if text is not None:
+            write(d, "PROJECT_PLAN.md", text)
+        r = report(d, "--stage")
+        assert r.returncode == 0, (label, r.stderr)
+        assert "only the ledger was used" not in r.stderr, (label, r.stderr)
+        assert PLAN_NOT_USED not in (d / REPORT).read_text(encoding="utf-8"), label
+
+
 def _assert_read_error(d, *args, label=""):
     before, idx = tree(d), index(d)
     r = report(d, *args)
     assert r.returncode == 1, (label, r.returncode, r.stdout, r.stderr)
     assert "not readable" in r.stderr, (label, r.stderr)
+    assert "an existing one was left as it is" in r.stderr, (label, r.stderr)
     assert tree(d) == before, (label, sorted(set(tree(d)) ^ set(before)))
     assert index(d) == idx, (label, index(d))
 
@@ -164,6 +189,20 @@ def t_sprint_section_with_no_tasks_stays_read_error():
     _assert_read_error(d, "--stage")
 
 
+PLAN_OPEN_FRONT_MATTER = ("---\nproject: HookProj\n# Plan\n\n## Sprint S2 - a\n\n| Task | Title | Status |\n|---|---|---|\n"
+                          "| P-1 | a | NOT_STARTED |\n")
+
+
+def t_unclosed_front_matter_is_read_error():
+    for label, text in (("with sprint sections", PLAN_OPEN_FRONT_MATTER), ("without sections", "---\nproject: HookProj\n"),
+                        ("only the opening line", "---\n")):
+        for args in (("--stage",), ()):
+            d = repo()
+            write(d, "PROJECT_PLAN.md", text)
+            _assert_read_error(d, *args, label=f"{label} {args}")
+            assert "front matter" in report(d, *args).stderr, (label, args)
+
+
 # ---------- criterion 2 ----------
 def _catalog(d, required, available):
     data = {"required_documents": [{"kind": k, "source": s} for k, s in required],
@@ -190,6 +229,7 @@ def t_stage_oversized_source_is_error_on_its_own_row_only():
         assert r.returncode == 0, (section, r.stdout, r.stderr)
         page = (d / REPORT).read_text(encoding="utf-8")
         assert page.count(TOO_BIG) == 1, (section, page.count(TOO_BIG))
+        assert f"{TOO_BIG}: docs/BIG.md" in page, section  # the row names the file
         copies = REPORT + ".docs/docs/"
         assert not (d / (copies + "BIG.md.html")).exists(), section
         assert "EXACT_MARKER" in (d / (copies + "EXACT.md.html")).read_text(encoding="utf-8"), section
@@ -224,9 +264,12 @@ def _break(d, how):
         write(d, "PROJECT_PLAN.md", PLAN_BAD_STATUS)
     elif how == "plan bad utf-8":
         write(d, "PROJECT_PLAN.md", b"## Sprint S1\n\xff\xfe\n")
+    elif how == "plan open front matter":
+        write(d, "PROJECT_PLAN.md", PLAN_OPEN_FRONT_MATTER)
 
 
-BREAKS = ("ledger bad json", "ledger bad utf-8", "ledger is a directory", "plan unknown status", "plan bad utf-8")
+BREAKS = ("ledger bad json", "ledger bad utf-8", "ledger is a directory", "plan unknown status", "plan bad utf-8",
+          "plan open front matter")
 
 
 def t_unreadable_input_without_report_writes_and_stages_nothing():

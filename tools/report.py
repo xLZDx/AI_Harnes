@@ -1318,7 +1318,7 @@ def indexed_document_catalog(root: Path) -> tuple[dict | None, str]:
                 if source_raw is None:
                     raise ValueError(f"источник каталога отсутствует в Git index: {canonical}")
                 if len(source_raw) > DOC_MAX_BYTES:
-                    error, path = "файл больше допустимого размера", None  # this row only, not the whole catalog
+                    error, path = f"файл больше допустимого размера: {canonical}", None  # this row only, not the whole catalog
                 else:
                     content = source_raw.decode("utf-8-sig", errors="replace")
             row = {"kind": kind, "label": DOC_LABELS.get(kind, kind), "source": canonical, "path": path, "error": error}
@@ -1437,13 +1437,17 @@ def run(a) -> int:
             except plan_ledger.NoSprintSections:
                 if not any(sp.get("tasks") for sp in d.get("sprints", [])):
                     raise  # neither the plan nor the ledger has a task
+                # said on the page too: the hook shows stderr only when the run fails
+                note = "в PROJECT_PLAN.md нет разделов «## Sprint», план не использован"
+                print("report: PROJECT_PLAN.md has no '## Sprint' sections; only the ledger was used", file=sys.stderr)
+                d = {**d, "source": f"{d.get('source') or '.harness/ledger.json'}; {note}"}
             else:
                 if not any(sp.get("tasks") for sp in pd.get("sprints", [])):
                     raise ValueError("PROJECT_PLAN.md parses to 0 tasks")  # a plan that yields nothing is a read error, never an empty report
                 d = merge_plan_and_ledger(pd, d)
     except (OSError, ValueError, ImportError) as e:
         # Nothing is written or staged: without the data even the project name, and so the report path, is unknown.
-        print(f"report: ledger not readable ({e}); no report file was written or changed", file=sys.stderr)
+        print(f"report: ledger not readable ({e}); no report file was written or changed, an existing one was left as it is", file=sys.stderr)
         return 1
     out = Path(a.out) if a.out else default_out(d, root)
     if not out.is_absolute():
