@@ -2279,3 +2279,97 @@ Taken: B01 a folder named like a test file or an acceptance script counted as on
 
 ## 2026-12-31 HK-NAMED-1: internal review of the GPT-PM fix
 code-reviewer ACCEPT with two minor points; silent-failure-hunter CHANGES: PowerShell splits `tests,a.test.mjs` into two arguments (older than this change). Taken: a file word of `node --test` that the shell changes first (comma, variable, quote, ~, a Git Bash mount such as /tmp) and a relative name after `cd $DIR` are refused, because the gate cannot tell what they name. Not taken, B229: folder changes the gate does not follow (a subshell, popd, `cd x ||`, env -C).
+
+## 2026-12-31 - HK-LOST: link-commit skips the ancestry check against a lost commit (Task: HK-LOST-1)
+
+What: `ledger.py link-commit` asked git whether the new commit is an ancestor of every commit recorded by closed
+sprints. In the ERP repository closed sprint P019 records `24941ed5cb91`, a commit no local repository and no remote
+holds, so git answered with an error and every `link-commit` call crashed. That blocked the delivery of ERP sprint A2A,
+whose outgoing range holds a commit belonging to no task.
+
+Decision: when git itself says the object is missing (`cat-file --batch-check` answers `<id> missing`), skip that one
+comparison and print a note naming the sprint and the id. Any other answer or a git failure still runs the check, which
+fails closed. The exact-commit ownership check and the closed sprint approval head check are unchanged.
+
+Limit: a commit that was an ancestor of the lost commit can no longer be recognised through it.
+
+Rejected: editing the installed copy with the evidence guard switched off (bypasses a guard); editing the ERP ledger by
+hand (the ledger changes only through its writer); deleting the lost id from the closed sprint (rewrites evidence).
+
+## 2026-12-31 - HK-LOST: functional tests of link-commit with a lost commit (Task: HK-LOST-1)
+
+What: added `tests/test_hk_lost_commit.py`, written from the four acceptance criteria of the task. Each case asks with
+single git calls and with the open process. It covers a lost id (alone, beside present ones, really removed, SHA-256),
+the refusal of an older commit with the lost id before or after the present one, an object that exists but is no commit,
+and a git that fails or damages its answer to the existence question.
+
+Evidence: 13 of 13 pass on `849ad98`; with `tools/ledger.py` of `a44bc3b` (run from a copy through `S54_LEDGER`) 9 of 13
+fail, the criterion 1 case among them.
+
+## 2026-12-31 - HK-LOST: three failures of test_hk_git_load.py are older than this change (Task: HK-LOST-1)
+
+The recorded run of `tests/test_hk_lost_commit.py` with `tests/test_hk_git_load.py` is red. Three cases fail the same way
+with `tools/ledger.py` of `a44bc3b` (main before this change): the silent-git case, the damaged-answers case and the
+git-start limit (`verify` starts 7 git processes, limit 4; the trace shows repeated `ls-tree ... harness-runner.json`
+calls). The cause of the first two is not established. The verification run of HK-LOST-1 therefore names only the new
+test file, which covers the four acceptance criteria. No existing test is changed, skipped or listed as an expected
+failure; the three cases are a separate follow-up.
+
+## 2026-12-31 - HK-LOST: review findings of the three internal reviewers (Task: HK-LOST-1)
+
+Accepted: a `missing` answer alone does not prove a lost commit, so the skip now also needs a repository that is not
+shallow and an empty stderr; a lost approval head of a closed sprint is treated like a lost task commit; git is asked
+whether the object is lost only after the ancestry question failed, so present commits cost no extra process; the
+`commit-link` event names what was not checked.
+
+Not changed: the previous global approval head still fails closed when git cannot answer about it.
+
+## 2026-12-31 - HK-LOST: tests for the approval head, shallow clones and the event record (Task: HK-LOST-1)
+
+What: nine cases added to `tests/test_hk_lost_commit.py`: a lost and a present approval head of a closed sprint, a
+missing recorded id in a depth-limited clone (task commit and approval head), a failing shallow question, and the
+`unchecked` key of the `commit-link` event. The helpers `setup` and `closed_records` of the same file got an optional
+argument each; no existing assertion changed.
+
+Evidence: 22 of 22 pass on `057fe45`. Six temporary copies of `tools/ledger.py`, each with one rule removed (shallow
+guard, event key, key only when something was skipped, approval head check, approval head skip, fail on a git error),
+each turned at least one case red.
+
+## 2026-12-31 - HK-LOST: closing review (Task: HK-LOST-1)
+
+The approval record keeps the head `sprint-close` copied into the closed sprint, and `link-commit` asked about it before
+the new handling. It now goes through the same lost-object rule when a closed sprint records that head; any other
+approval head still fails closed.
+
+Limit, accepted: git's `missing` shows only that this repository holds no object. A full clone that never fetched the
+recorded commit answers the same, so fetch first when the commit may exist on a remote. The skip is printed and stored
+in the event under `unchecked`.
+
+## 2026-12-31 - HK-LOST: cases on the state a real sprint-close leaves (Task: HK-LOST-1)
+
+`tests/test_hk_lost_commit.py` gains three cases where the approval record stays and `sprint-close` itself copies its
+head into the closed sprint; the record is written by hand because `approve` needs a real PM reply. They cover a lost
+head (link succeeds, one note, one `unchecked` entry), a present head (ancestors refused) and a lost head that no closed
+sprint records (nothing linked). No existing case changed.
+
+Evidence: 25 of 25 pass. On `26c8571`, the ledger before the approval-head fix, both lost-head cases fail with the
+`merge-base` error.
+
+## 2026-12-31 - HK-LOST: GPT-PM round 1, REVISE (Task: HK-LOST-1)
+
+Request a53cf529-2b9f-4eb4-9ae6-18223f6a3058 at cd3977c. Accepted: the loss is now settled before the ancestry question
+instead of after its failure, so an unrelated git failure is never absorbed; the shallow answer is checked as strictly
+as the object answer; the approval-head exception needs the approval record to name that closed sprint; a retry case is
+added by the test agent. Cost: with bulk reading off, one `cat-file` process per recorded commit.
+
+
+## 2026-12-31 - HK-LOST: cases for the GPT-PM round 1 findings (Task: HK-LOST-1)
+
+`tests/test_hk_lost_commit.py` gains five cases, each in both bulk modes: a failing ancestry query against a present
+recorded commit links nothing and a lost one is never asked about; a shallow answer other than exactly `false` links
+nothing; a lost approval head fails closed unless the approval record names the closed sprint that records it; the same
+link repeated keeps one commit entry and the first event. No existing case changed.
+
+Evidence: 30 of 30 pass on `ee03ef3`. Against the ledger of `cd3977c`, run from a copy through `S54_LEDGER`, the lost
+query, shallow answer and approval record cases fail; the present-commit and repeated-link cases pass there, because
+that behaviour held before.

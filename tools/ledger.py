@@ -1050,6 +1050,39 @@ def _sort_commits_chronological(commits: list[str]) -> list[str]:
     return sorted(commits, key=lambda c: rank[c])
 
 
+def _git_exact(args: list[str], want: bytes, stdin: str | None = None) -> bool:
+    """git ran, succeeded, printed exactly `want` and nothing on stderr."""
+    try:
+        r = subprocess.run(["git", *args], capture_output=True, input=None if stdin is None else stdin.encode("ascii"))
+    except OSError:
+        return False
+    return r.returncode == 0 and r.stdout == want and not r.stderr
+
+
+def _commit_is_lost(sha: str) -> bool:
+    """True only when git says that the repository holds no object of this full id, and that it is not shallow.
+    Every other answer and every failure is False."""
+    if not _full(sha):
+        return False
+    repo = _repo()
+    if repo and repo.commit(sha):
+        return False
+    return (_git_exact(["cat-file", "--batch-check"], f"{sha} missing\n".encode("ascii"), f"{sha}\n")
+            and _git_exact(["rev-parse", "--is-shallow-repository"], b"false\n"))
+
+
+def _within_recorded(sha: str, recorded: str, sprint: str, unchecked: list[str]) -> bool:
+    """sha is an ancestor of an id a closed sprint recorded. Whether the repository lost that id is settled first; a
+    lost one cannot be asked about and is noted in `unchecked`. For any other id a git failure is raised."""
+    if not _commit_is_lost(recorded):
+        return is_ancestor(sha, recorded)
+    if f"{sprint}:{recorded}" not in unchecked:
+        unchecked.append(f"{sprint}:{recorded}")
+        print(f"ledger: note: closed sprint {sprint} records commit {recorded[:12]}, which this repository does not "
+              "hold; no ancestry check against it", file=sys.stderr)
+    return False
+
+
 def c_link_commit(a, d):
     """Attach an existing git commit to an open-sprint task (e.g. a multi-task sprint commit)."""
     s, t = find_task(d, a.id)
@@ -1066,7 +1099,13 @@ def c_link_commit(a, d):
         sys.exit(f"ledger: commit {sha[:12]} is not after sprint {s['id']} baseline {s['base'][:12]}")
     ap_rec = d.get("approval") or {}
     last_closed_ap = ap_rec.get("head") if ap_rec.get("sprint") != s.get("id") else None
-    if last_closed_ap and is_ancestor(sha, last_closed_ap):
+    unchecked: list[str] = []
+    # sprint-close copies the approval head into its sprint: that one may be lost like any other recorded id
+    closed_by = next((x["id"] for x in d.get("sprints", []) if x.get("state") == "closed"
+                      and x.get("id") == ap_rec.get("sprint")
+                      and x.get("closed_approval_head") == last_closed_ap), None) if last_closed_ap else None
+    if last_closed_ap and (_within_recorded(sha, last_closed_ap, closed_by, unchecked) if closed_by
+                           else is_ancestor(sha, last_closed_ap)):
         # A widened baseline (sprint-set) records commits up to the old one that an approval of no sprint once covered
         # but that were never published. Nothing else is exempt.
         backfill = (s.get("widened_from") and not ap_rec.get("sprint") and is_ancestor(sha, s["widened_from"])
@@ -1080,17 +1119,17 @@ def c_link_commit(a, d):
             sys.exit(f"ledger: commit {sha[:12]} already belongs to sprint {other_s['id']}")
         if other_s.get("state") == "closed":
             closed_ap = other_s.get("closed_approval_head")
-            if closed_ap and is_ancestor(sha, closed_ap):
+            if closed_ap and _within_recorded(sha, closed_ap, other_s["id"], unchecked):
                 sys.exit(f"ledger: commit {sha[:12]} predates closed sprint {other_s['id']} approval {closed_ap[:12]}")
             for ot in other_s.get("tasks", []):
                 for osha in ot.get("commits", []):
-                    if sha != osha and is_ancestor(sha, osha):
+                    if sha != osha and _within_recorded(sha, osha, other_s["id"], unchecked):
                         sys.exit(f"ledger: commit {sha[:12]} predates closed sprint {other_s['id']} ({osha[:12]})")
     if sha not in t["commits"]:
         t["commits"].append(sha)
         t["commits"] = _sort_commits_chronological(t["commits"])
     recompute(t)
-    event(d, "commit-link", task=a.id, sha=sha)
+    event(d, "commit-link", task=a.id, sha=sha, **({"unchecked": unchecked} if unchecked else {}))
     print(f"ledger: {a.id} <- {sha[:7]} ({t['state']})")
 
 
