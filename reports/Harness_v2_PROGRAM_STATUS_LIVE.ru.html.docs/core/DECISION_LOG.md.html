@@ -2281,4 +2281,7 @@ Taken: B01 a folder named like a test file or an acceptance script counted as on
 
 ## 2026-12-31 HK-NAMED-1: internal review of the GPT-PM fix
 code-reviewer ACCEPT with two minor points; silent-failure-hunter CHANGES: PowerShell splits `tests,a.test.mjs` into two arguments (older than this change). Taken: a file word of `node --test` that the shell changes first (comma, variable, quote, ~, a Git Bash mount such as /tmp) and a relative name after `cd $DIR` are refused, because the gate cannot tell what they name. Not taken, B229: folder changes the gate does not follow (a subshell, popd, `cd x ||`, env -C).
+
+## 2026-12-31 HK-NAMED delivered and installed
+PR 51 merged at approved head 3c21ee5d (GPT-PM request bd541f47 APPROVE; ee17407a asked for changes), merge commit a44bc3b6. Regression at that head: ten named files exit 0; 26 old failures in four other files stay open (B108, B120, B187). Before the installation only rules_gate.py differed and each installed copy equalled the old source. Installed into Claude Code, Codex and Antigravity (runtime v-1798718005-67372; snapshots D:/Backup/harness-snap-20261231-named-*); Cline has no hooks and was current. The installed gate was called with PDCC&#x27;s command: allowed for the test agent, refused for the main session, for the folder and for Vitest.
 </pre></main></body></html>

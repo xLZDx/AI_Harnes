@@ -1475,3 +1475,6 @@ Facts: two review rounds found four ways to run more than the named file, becaus
 
 ## 2026-12-31 - a gate judged a path by its spelling only (FAILURE)
 Facts: four internal rounds tested command strings; none asked whether the named path is a file, and a folder with the right suffix passed. Root cause: the criteria said 'a directory is refused' and the tests used only folders with ordinary names. Caught by: GPT-PM. Rule: when a rule separates files from folders, test it on real ones that carry the allowed name.
+
+## 2026-12-31 - installation checked against the old source first (SUCCESS)
+Facts: before replacing the gate in three clients the only differing file was compared with the old source and was equal, so no hand fix was lost. Why it worked: the check was made a fixed step after the loss of 2026-12-29. Rule: compare every differing installed file with the old source before each installation.
