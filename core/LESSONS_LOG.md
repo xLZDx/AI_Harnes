@@ -1457,3 +1457,6 @@ Facts: resumed runs got their own agent ID, the archive lookup still searched by
 
 ## 2026-12-31 - a second reader of a file ignored what the first one knew (FAILURE)
 Facts: the archive already had a reader that skips an unfinished last line; the new scan beside it parsed that line and failed. Root cause: a second parser was written instead of extending or copying the rules of the first. Caught by: three reviewers. Rule: before writing a new reader of an existing file, read the existing reader and carry over each of its special cases.
+
+## 2026-12-31 - the review request called an incomplete diff complete (SHORTCOMING)
+Facts: the third GPT-PM request said "full code diff" while eight data files of the outgoing range were not in it; the ledger refused the approval because their commit belonged to no task. Root cause: the diff was limited to chosen folders and the list of all changed files was not compared with it. Caught by: the ledger. Rule: attach the name list of the whole outgoing range to every sprint review request and name each group that is not attached.
