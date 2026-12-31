@@ -4,6 +4,8 @@ Plain Python, no pytest: `python -u tests/test_hk_lost_commit.py [name-filter]`.
 calls (HARNESS_LEDGER_BULK=off) and with the default open process.
 """
 import importlib.util
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -355,6 +357,148 @@ def test_a_lost_approval_head_that_no_closed_sprint_records_fails_the_command():
         b.write(data)
         for sha in (older, newer):
             nothing_linked(b, sha)
+
+
+# ---- a failing ancestry query ------------------------------------------------------------------------------------
+
+# How each mode is brought to `git merge-base --is-ancestor`: with bulk reading on, the open process is refused and the
+# history read is emptied, so that the graph cannot answer and the single call is the fallback.
+ASKING = (("off", {"HARNESS_LEDGER_BULK": "off"}, ""), ("bulk", {}, "refused:empty@rev-list"))
+PLACES = ("task commit", "closed approval head", "approval record")
+
+
+def record_at(box, place, sha):
+    """The three places a closed sprint's commit id is compared from."""
+    data = box.data()
+    data["approval"] = None
+    box.write(data)
+    if place == "task commit":
+        closed_records(box, sha)
+    elif place == "closed approval head":
+        closed_records(box, approval=sha)
+    else:
+        closed_by_the_command(box, sha)
+
+
+def linked_with_a_failing_call(box, sha, recorded, env, mangle, fail):
+    """(result, stored commits, the merge-base calls that name `recorded`) of one link-commit."""
+    log = box.parent / "ancestry.log"
+    log.write_text("")
+    r, stored = ask(box, sha, {**env, **c.fake_env(log, fail=fail, mangle=mangle)})
+    calls = [x for x in log.read_text().splitlines() if x.startswith("merge-base --is-ancestor") and recorded in x]
+    return r, stored, calls
+
+
+def test_a_failing_ancestry_query_against_a_present_recorded_commit_fails_the_command():
+    b, older, newer = setup("anc_present")
+    for place in PLACES:
+        record_at(b, place, older)
+        for mode, env, mangle in ASKING:
+            r, stored, calls = linked_with_a_failing_call(b, newer, older, env, mangle, fail="")
+            assert r.rc == 0 and stored == [newer] and calls, (place, mode, r.all, calls)  # control: it is asked
+            r, stored, calls = linked_with_a_failing_call(b, newer, older, env, mangle, fail=older)
+            assert calls, (place, mode, "the failing call was never made", r.all)
+            assert r.rc != 0 and stored == [], (place, mode, r.rc, stored, r.all)
+
+
+def test_a_lost_recorded_commit_is_linked_without_an_ancestry_query_for_it():
+    b, older, newer = setup("anc_lost")
+    for place in PLACES:
+        record_at(b, place, LOST)
+        for mode, env, mangle in ASKING:
+            r, stored, calls = linked_with_a_failing_call(b, newer, LOST, env, mangle, fail=LOST)
+            assert r.rc == 0 and stored == [newer], (place, mode, r.rc, stored, r.all)
+            assert not calls, (place, mode, calls)
+
+
+# ---- the shallow question is accepted only as exactly `false` ------------------------------------------------------
+
+def shallow_answering_git(folder):
+    """A git.exe that answers `--is-shallow-repository` as SHALLOW_ANSWER says and forwards everything else."""
+    (folder / "git.cs").write_text(r'''
+using System; using System.Diagnostics; using System.IO;
+class P { static int Main(string[] args) {
+  if (Array.IndexOf(args, "--is-shallow-repository") >= 0) {
+    var how = Environment.GetEnvironmentVariable("SHALLOW_ANSWER");
+    File.AppendAllText(Environment.GetEnvironmentVariable("FAKE_GIT_LOG"), "SHALLOW " + how + "\n");
+    var text = "false\n";
+    if (how == "twice") text = "false\nfalse\n";
+    if (how == "blank-line") text = "false\n\n";
+    if (how == "trailing-space") text = "false \n";
+    if (how == "text-after") text = "false\nnote\n";
+    if (how == "text-before") text = "note\nfalse\n";
+    Console.Out.Write(text); Console.Out.Flush();
+    if (how == "stderr") Console.Error.Write("warning: something\n");
+    return how == "exit-1" ? 1 : how == "exit-128" ? 128 : 0; }
+  var line = Environment.CommandLine;
+  int i = line.StartsWith("\"") ? line.IndexOf('"', 1) + 1 : (line.IndexOf(' ') < 0 ? line.Length : line.IndexOf(' '));
+  var s = new ProcessStartInfo(Environment.GetEnvironmentVariable("REAL_GIT"), line.Substring(i).TrimStart());
+  s.UseShellExecute = false;
+  var q = Process.Start(s); q.WaitForExit(); return q.ExitCode; } }
+''', encoding="utf-8")
+    csc = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    subprocess.run([str(csc), "/nologo", f"/out:{folder / 'git.exe'}", str(folder / "git.cs")], check=True,
+                   capture_output=True)
+    return folder
+
+
+def test_a_shallow_answer_that_is_not_exactly_false_links_nothing():
+    b, older, newer = setup("sh_answer")
+    closed_records(b, LOST)
+    folder = shallow_answering_git(h.fresh("sh_git"))
+    log = b.parent / "answer.log"
+
+    def fake(how):
+        log.write_text("")
+        env = c.fake_env(log)
+        return {**env, "PATH": str(folder) + os.pathsep + os.environ["PATH"], "SHALLOW_ANSWER": how}
+
+    accepted(b, older, LOST, extra=fake("exact"))  # control: the stand-in git itself changes nothing
+    assert "SHALLOW exact" in log.read_text(), "the stand-in was never asked"
+    for how in ("stderr", "twice", "blank-line", "trailing-space", "text-after", "text-before", "exit-1", "exit-128"):
+        nothing_linked(b, older, fake(how))
+        assert f"SHALLOW {how}" in log.read_text(), (how, "the question was never asked")
+
+
+# ---- the approval record must name the closed sprint that records the head -----------------------------------------
+
+def test_a_lost_approval_head_with_another_or_no_sprint_in_the_approval_record_fails_the_command():
+    b, older, newer = setup("ap_other")
+    closed_by_the_command(b, LOST)
+    data = b.data()
+    data["sprints"].insert(0, {**data["sprints"][0], "id": "S0", "tasks": [], "closed_approval_head": None})
+    b.write(data)
+    for sha in (older, newer):
+        accepted(b, sha, LOST)  # control: the record names S1, which records the head
+    absent = object()
+    for named in ("S0", "S9", "", None, absent):
+        data = b.data()
+        data["approval"].pop("sprint", None)
+        if named is not absent:
+            data["approval"]["sprint"] = named
+        b.write(data)
+        for sha in (older, newer):
+            nothing_linked(b, sha)
+
+
+# ---- the same link again ------------------------------------------------------------------------------------------
+
+def test_the_same_link_again_keeps_one_commit_entry_and_the_first_event():
+    b, older, newer = setup("retry")
+    for place in PLACES:
+        record_at(b, place, LOST)
+        start = b.ledger_file.read_bytes()
+        for mode, env in MODES:
+            b.ok("link-commit", "S2-T1", "--head", newer, env=env)
+            first = [e for e in b.data()["events"] if e["kind"] == "commit-link"]
+            assert len(first) == 1 and len(first[0]["unchecked"]) == 1, (place, mode, first)
+            assert LOST in first[0]["unchecked"][0] and "S1" in first[0]["unchecked"][0], (place, mode, first)
+            r = b.run("link-commit", "S2-T1", "--head", newer, env=env)
+            assert r.rc == 0, (place, mode, r.all)
+            assert b.task("S2-T1")["commits"] == [newer], (place, mode, b.task("S2-T1")["commits"])
+            events = [e for e in b.data()["events"] if e["kind"] == "commit-link"]
+            assert events[0] == first[0], (place, mode, first[0], events[0])
+            b.ledger_file.write_bytes(start)
 
 
 if __name__ == "__main__":

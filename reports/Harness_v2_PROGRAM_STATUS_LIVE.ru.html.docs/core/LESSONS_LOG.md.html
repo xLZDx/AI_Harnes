@@ -1512,4 +1512,9 @@ Rule: run the command that writes a stored state, and write by hand only the par
 Facts: internal reviewers suggested asking whether a commit is lost only after the ancestry check failed; GPT-PM showed
 that this absorbs any unrelated failure for a lost commit. Root cause: a performance finding was taken without re-reading
 the criterion. Rule: when a review fix reorders a guard, check it again against the fail-closed criterion.
+
+## 2026-12-31 - the round 1 cases were checked against the ledger before the fix (SUCCESS)
+Facts: three of the five new cases fail on the ledger of `cd3977c` and all pass on `ee03ef3`. Why it worked: each
+refusal has a control run in the same stand that links when nothing is damaged. Rule: give every fail-closed case a
+control that succeeds through the same stand-in git, so a refusal can only come from the damaged answer.
 </pre></main></body></html>

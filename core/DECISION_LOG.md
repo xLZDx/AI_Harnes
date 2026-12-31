@@ -2361,3 +2361,15 @@ Request a53cf529-2b9f-4eb4-9ae6-18223f6a3058 at cd3977c. Accepted: the loss is n
 instead of after its failure, so an unrelated git failure is never absorbed; the shallow answer is checked as strictly
 as the object answer; the approval-head exception needs the approval record to name that closed sprint; a retry case is
 added by the test agent. Cost: with bulk reading off, one `cat-file` process per recorded commit.
+
+
+## 2026-12-31 - HK-LOST: cases for the GPT-PM round 1 findings (Task: HK-LOST-1)
+
+`tests/test_hk_lost_commit.py` gains five cases, each in both bulk modes: a failing ancestry query against a present
+recorded commit links nothing and a lost one is never asked about; a shallow answer other than exactly `false` links
+nothing; a lost approval head fails closed unless the approval record names the closed sprint that records it; the same
+link repeated keeps one commit entry and the first event. No existing case changed.
+
+Evidence: 30 of 30 pass on `ee03ef3`. Against the ledger of `cd3977c`, run from a copy through `S54_LEDGER`, the lost
+query, shallow answer and approval record cases fail; the present-commit and repeated-link cases pass there, because
+that behaviour held before.
