@@ -1490,3 +1490,7 @@ the previous tool was run from a copy through the existing `S54_LEDGER` seam, so
 Facts: reviewers found that a lost approval head of a closed sprint still stopped `link-commit`, and that a `missing`
 answer was trusted in a shallow clone. Root cause: the fix followed the one traceback instead of listing every recorded
 id the loop asks git about. Rule: when fixing a crash on one stored value, list all stored values that reach the same call.
+
+## 2026-12-31 - each rule of the lost-commit skip has a case that fails without it (SUCCESS)
+Facts: six one-rule mutations of the ledger each turned the test file red. Why it worked: every refusal case has a
+control link in the same repository, so a failure comes from the missing id and not from the fixture.

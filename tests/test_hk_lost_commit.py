@@ -26,11 +26,14 @@ def two_sprints(box):
     assert box.task("S2-T1")["commits"] == []
 
 
-def setup(name):
-    """(box, older, newer): two commits of the open sprint S2, `older` the parent of `newer`."""
+def setup(name, pre=False):
+    """(box, older, newer): two commits of the open sprint S2, `older` the parent of `newer`. With `pre`, one more commit
+    is made before S2 opens, so that a shallow clone can cut the first commit and still hold the baseline of S2."""
     b = Box(name)
     b.ok("sprint-add", "--id", "S1", "--title", "t")
     b.ok("task-add", "--title", "t")
+    if pre:
+        commit(b.repo, "pre.py", "p = 1\n", "pre")
     two_sprints(b)
     older = commit(b.repo, "a.py", "a = 1\n", "one")
     newer = commit(b.repo, "b.py", "b = 1\n", "two")
@@ -39,9 +42,13 @@ def setup(name):
     return b, older, newer
 
 
-def closed_records(box, *ids):
+def closed_records(box, *ids, approval=None):
+    """What the closed sprint S1 recorded: the commits of its task and, when given, its approval head."""
     data = box.data()
     data["sprints"][0]["tasks"][0]["commits"] = list(ids)
+    data["sprints"][0].pop("closed_approval_head", None)
+    if approval:
+        data["sprints"][0]["closed_approval_head"] = approval
     box.write(data)
 
 
@@ -171,6 +178,124 @@ def test_a_cut_answer_to_the_existence_question_fails_the_command():
 
 def test_an_answer_with_extra_text_fails_the_command():
     unanswered("lost_garbage", mangle="garbage")
+
+
+# ---- the approval head of a closed sprint -------------------------------------------------------------------------
+
+def test_a_lost_approval_head_of_a_closed_sprint_is_noted_and_the_link_succeeds():
+    b, older, newer = setup("ap_lost")
+    closed_records(b, approval=LOST)
+    accepted(b, older, LOST)
+
+
+def test_a_lost_approval_head_does_not_hide_a_present_recorded_commit():
+    b, older, newer = setup("ap_lost_refuse")
+    closed_records(b, newer, approval=LOST)
+    refused_as_older(b, older, newer)
+
+
+def test_a_present_approval_head_refuses_its_ancestors_and_itself():
+    b, older, newer = setup("ap_present")
+    for records in ((), (LOST,)):  # a lost task commit beside it changes nothing
+        closed_records(b, *records, approval=newer)
+        for sha in (older, newer):
+            for mode, env in MODES:
+                r, stored = ask(b, sha, env)
+                assert r.rc != 0 and stored == [], (mode, r.rc, stored, r.all)
+                assert f"predates closed sprint S1 approval {newer[:12]}" in r.err, (mode, r.err)
+
+
+def test_a_present_approval_head_allows_a_later_commit():
+    b, older, newer = setup("ap_later")
+    closed_records(b, approval=older)
+    accepted(b, newer)
+
+
+# ---- shallow clone: a missing id is not taken as lost ------------------------------------------------------------
+
+def shallow(name):
+    """(full box, box of a depth-3 clone with the same ledger, older, newer, a commit the clone does not hold)."""
+    b, older, newer = setup(name, pre=True)
+    cut = git(b.repo, "rev-list", "--max-parents=0", "HEAD")
+    parent = h.fresh(name + "_clone")
+    git(b.repo, "clone", "-q", "--depth", "3", b.repo.as_uri(), str(parent / "proj"))
+    s = Box(name, parent=parent)
+    assert git(s.repo, "rev-parse", "--is-shallow-repository") == "true"
+    assert h.git(s.repo, "cat-file", "-e", cut).rc != 0, "the clone holds the commit that should be cut"
+    s.write(b.data())
+    return b, s, older, newer, cut
+
+
+def nothing_linked(box, sha, extra=None):
+    saved = box.ledger_file.read_bytes()
+    for mode, env in MODES:
+        r = box.run("link-commit", "S2-T1", "--head", sha, env={**env, **(extra or {})})
+        assert r.rc != 0, (mode, r.all)
+        assert box.ledger_file.read_bytes() == saved, (mode, "the ledger changed", box.task("S2-T1")["commits"])
+
+
+def check_shallow(name, field):
+    b, s, older, newer, cut = shallow(name)
+    closed_records(s, older)
+    accepted(s, newer)  # the clone itself links, so the failures below come from the missing id
+    for gone in (cut, LOST):
+        if field == "approval":
+            closed_records(s, approval=gone)
+        else:
+            closed_records(s, gone)
+        nothing_linked(s, newer)
+
+
+def test_in_a_shallow_clone_a_missing_recorded_commit_fails_the_command():
+    check_shallow("sh_task", "commit")
+
+
+def test_in_a_shallow_clone_a_missing_approval_head_fails_the_command():
+    check_shallow("sh_ap", "approval")
+
+
+def test_a_failing_shallow_question_fails_the_command():
+    b, older, newer = setup("sh_fail")
+    closed_records(b, LOST)
+    accepted(b, older, LOST)
+    log = b.parent / "shallow.log"
+    log.write_text("")
+    nothing_linked(b, older, c.fake_env(log, fail="--is-shallow-repository"))
+    assert "--is-shallow-repository" in log.read_text(), "the question was never asked"
+
+
+# ---- the commit-link event names what was not checked ------------------------------------------------------------
+
+def link_event(box, sha, env):
+    """The commit-link event one successful link writes; the ledger is restored."""
+    saved = box.ledger_file.read_bytes()
+    r = box.run("link-commit", "S2-T1", "--head", sha, env=env)
+    assert r.rc == 0, r.all
+    events = [e for e in box.data()["events"] if e["kind"] == "commit-link"]
+    box.ledger_file.write_bytes(saved)
+    assert len(events) == 1, events
+    return events[0]
+
+
+def test_the_link_event_names_the_sprint_and_every_skipped_id():
+    b, older, newer = setup("ev_skipped")
+    for records, approval in (((LOST,), None), ((), LOST), ((LOST, older), LOST2)):
+        closed_records(b, *records, approval=approval)
+        gone = [x for x in (*records, approval) if x in (LOST, LOST2)]
+        for mode, env in MODES:
+            unchecked = link_event(b, newer, env).get("unchecked")
+            assert isinstance(unchecked, list) and len(unchecked) == len(gone), (mode, unchecked)
+            for sha in gone:
+                assert [u for u in unchecked if "S1" in str(u) and sha in str(u)], (mode, sha, unchecked)
+
+
+def test_the_link_event_has_no_unchecked_key_when_nothing_was_skipped():
+    b, older, newer = setup("ev_none")
+    for records, approval in (((), None), ((older,), None), ((older,), older)):
+        closed_records(b, *records, approval=approval)
+        for mode, env in MODES:
+            event = link_event(b, newer, env)
+            assert "unchecked" not in event, (mode, records, approval, event)
 
 
 if __name__ == "__main__":

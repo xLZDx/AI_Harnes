@@ -2323,3 +2323,14 @@ whether the object is lost only after the ancestry question failed, so present c
 `commit-link` event names what was not checked.
 
 Not changed: the previous global approval head still fails closed when git cannot answer about it.
+
+## 2026-12-31 - HK-LOST: tests for the approval head, shallow clones and the event record (Task: HK-LOST-1)
+
+What: nine cases added to `tests/test_hk_lost_commit.py`: a lost and a present approval head of a closed sprint, a
+missing recorded id in a depth-limited clone (task commit and approval head), a failing shallow question, and the
+`unchecked` key of the `commit-link` event. The helpers `setup` and `closed_records` of the same file got an optional
+argument each; no existing assertion changed.
+
+Evidence: 22 of 22 pass on `057fe45`. Six temporary copies of `tools/ledger.py`, each with one rule removed (shallow
+guard, event key, key only when something was skipped, approval head check, approval head skip, fail on a git error),
+each turned at least one case red.
