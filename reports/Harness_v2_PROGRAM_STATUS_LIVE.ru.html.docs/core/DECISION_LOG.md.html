@@ -2447,4 +2447,15 @@ Second pair of reviews after the repeated `--run` fix (new runs of both roles): 
 ## 2026-12-31 — HK-NODERUN: main merged into the sprint branch
 
 While the sprint regression ran at f041086 (19 files, exit 0), another session merged PR #52 (HK-LOST, main at 67370920). It changes tools/ledger.py, a new test file and the logs; this sprint changes harness/hooks/rules_gate.py. No code conflict. Both logs keep the entries of both sides, main&#x27;s first; the program report and its copies are generated again. The integrated head gets a recorded run of the sprint&#x27;s files together with the ledger tests before the GPT-PM review.
+
+## 2026-12-31 — HK-NODERUN-2: GPT-PM round 3, the whole remote answer is checked
+
+Request 80ba361e-f63a-4a5d-9ad5-9fb38eb078e8 at b6c404a: CHANGES_REQUESTED. Both round 2 findings are closed and HK-NODERUN-1 needs no further general review. B01-R3 (blocker): the combined `ls-remote --symref` answer was filtered before it was checked, so a malformed line, a second HEAD symref or a HEAD id that contradicts its branch was ignored. Confirmed from the source and fixed: remote_refs() accepts only `&lt;id&gt; &lt;ref&gt;` and `ref: &lt;target&gt; &lt;name&gt;` lines and no name twice; HEAD&#x27;s id must equal the id of the main/master branch it names. M01-R3: the cases are tests now.
+Not taken: refusing when only one of main and master exists and HEAD names a third branch. main accepts this today; a repository with the default branch `dev` and a protected `main` is legitimate, and nothing in its answer is contradictory.
+m01-R3 (the test proves the configured budget, not the elapsed time): test_c4 of test_s50_reviewer_fixes already runs a decision against a really used-up budget; the client&#x27;s own limit is not simulated.
+The regression at b6c404a was green (20 files); the change after it is confined to the push check.
+
+Reviews of this fix before its commit: code-reviewer APPROVE without findings; silent-failure-hunter APPROVE with two small gaps, both closed at once: an answer that does not end with a newline is refused (its last name may be cut off; main refused that case), and a HEAD symref that names main or master needs HEAD&#x27;s id in the answer. Checked with real git: GitHub&#x27;s answer passes, and a repository whose HEAD names a missing branch prints no HEAD line. Both roles then reviewed the final version again.
+
+Final version (rules_gate.py blob 78e936bc): both roles APPROVE without open findings; test_hk_push_remote 13, test_s46_source_rules_gate 16, test_s40_push_gate_branch 23, test_s33_outgoing_ref 10 cases, exit 0 each. On b6c404a 15 of the 17 refused answers were allowed. One case with a fake clock lets the deadline pass during the remote call. Open in B240: a good answer that arrives after the deadline is refused with the merge-base text.
 </pre></main></body></html>

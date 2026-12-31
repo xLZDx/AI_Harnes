@@ -1574,4 +1574,12 @@ Facts: seven commits and five review rounds of this sprint repaired effects of a
 - Root cause: two sprints of one repository were delivered on the same evening and neither session announced it.
 - Layer that missed it: author; the ledger&#x27;s delivery-scope command caught it.
 - Rule: read the remote target right before a long regression and again after it; if it moved, merge first and run the regression on the integrated head.
+
+## 2026-12-31 — HK-NODERUN-2: an answer used as evidence was filtered instead of validated (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: two calls became one, and the parser of the combined answer dropped every line it did not know. Two internal reviewers approved it; GPT-PM found it.
+- Root cause: the change was treated as a speed fix, so the new shape of the answer (three kinds of lines instead of one) got no contract of its own.
+- Layer that missed it: author, tests (no case with a valid line beside a broken one) and both internal reviewers.
+- Rule: when a remote answer decides an authorization, parse it strictly first (known line forms, no duplicates, no contradictions) and select afterwards; test a valid line together with each kind of broken one.
 </pre></main></body></html>

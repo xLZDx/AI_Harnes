@@ -1087,6 +1087,22 @@ def push_problems(cwd: str, fallback: str = "", args: tuple[str, ...] | None = N
         return ["ledger unreadable or malformed"]
 
 
+def remote_refs(text: str) -> tuple[dict[str, str], dict[str, str]] | None:
+    """The answer of `git ls-remote --symref` as ({ref: commit id}, {symbolic ref: its target}); None when a line is
+    neither of the two or a name is given twice, because then the whole answer cannot be trusted."""
+    tips: dict[str, str] = {}
+    links: dict[str, str] = {}
+    if text and not text.endswith("\n"):
+        return None  # cut off: the last name may be only the beginning of one
+    for line in text.splitlines():
+        m = re.fullmatch(r"(?:([0-9a-f]{40}|[0-9a-f]{64})|ref:[ \t]+(\S+))[ \t]+(\S+)", line)
+        known = links if m and m[2] else tips
+        if not m or m[3] in known:
+            return None
+        known[m[3]] = m[1] or m[2]
+    return tips, links
+
+
 def _outgoing_ledger_problems(cwd: str, led: Path, args: tuple[str, ...]) -> list[str]:
     resolved, error = _resolve_outgoing_push(cwd, args)
     if error:
@@ -1127,23 +1143,29 @@ def _outgoing_ledger_problems(cwd: str, led: Path, args: tuple[str, ...]) -> lis
         live = _git(["ls-remote", "--symref", remote, "HEAD", "refs/heads/main", "refs/heads/master"], cwd=cwd)
         if live.returncode == 124:
             return ["the push decision ran out of time while reading the remote's main/master tip; try again"]
-        answer = [line.split() for line in live.stdout.splitlines()]
-        rows = [row for row in answer if len(row) == 2 and row[1] in ("refs/heads/main", "refs/heads/master")]
-        if not live.returncode and len(rows) == 2:
+        unread = ["the remote's main/master tip cannot be read as exactly one ref"]
+        answer = None if live.returncode else remote_refs(live.stdout)
+        if answer is None:
+            return unread
+        tips, links = answer
+        primary = [ref for ref in ("refs/heads/main", "refs/heads/master") if ref in tips]
+        default = links.get("HEAD", "")
+        if default in ("refs/heads/main", "refs/heads/master") and tips.get("HEAD", "") != tips.get(default):
+            return unread  # HEAD and the branch it names are read in one answer, so they must agree
+        if len(primary) == 2:
             # Both main and master exist (a stale one left behind): the target is the remote's default branch,
             # read from its HEAD symref; anything else than exactly main or master fails closed.
-            ref = next((row[1] for row in answer if len(row) == 3 and row[0] == "ref:" and row[2] == "HEAD"), "")
-            if ref not in ("refs/heads/main", "refs/heads/master"):
+            if default not in primary:
                 return ["the remote has both main and master and its default branch cannot be read as one of them"]
-            rows = [row for row in rows if row[1] == ref]
-        if live.returncode or len(rows) != 1 or not re.fullmatch(r"[0-9a-f]{40,64}", rows[0][0]):
-            return ["the remote's main/master tip cannot be read as exactly one ref"]
-        tip = rows[0][0].lower()
+            primary = [default]
+        if len(primary) != 1:
+            return unread
+        live_ref, tip = primary[0], tips[primary[0]]
         if tip != lines["target"]:
-            return [f"approved TARGET {lines['target'][:12]} is not the live {rows[0][1]} tip {tip[:12]}: re-review the sprint"]
+            return [f"approved TARGET {lines['target'][:12]} is not the live {live_ref} tip {tip[:12]}: re-review the sprint"]
         mb = _git(["merge-base", sha, tip], cwd=cwd)
         if mb.returncode or not mb.stdout.strip():
-            return [f"merge-base with the remote {rows[0][1]} tip cannot be computed (fetch it first)"]
+            return [f"merge-base with the remote {live_ref} tip cannot be computed (fetch it first)"]
         if mb.stdout.strip().lower() != lines["base"]:
             return [f"approved BASE {lines['base'][:12]} is not the merge-base {mb.stdout.strip()[:12]} with the live tip"]
     if active is None:
