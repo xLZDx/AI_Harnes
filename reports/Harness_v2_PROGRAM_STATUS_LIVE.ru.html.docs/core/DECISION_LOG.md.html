@@ -2307,4 +2307,13 @@ and a git that fails or damages its answer to the existence question.
 
 Evidence: 13 of 13 pass on `849ad98`; with `tools/ledger.py` of `a44bc3b` (run from a copy through `S54_LEDGER`) 9 of 13
 fail, the criterion 1 case among them.
+
+## 2026-12-31 - HK-LOST: three failures of test_hk_git_load.py are older than this change (Task: HK-LOST-1)
+
+The recorded run of `tests/test_hk_lost_commit.py` with `tests/test_hk_git_load.py` is red. Three cases fail the same way
+with `tools/ledger.py` of `a44bc3b` (main before this change): the silent-git case, the damaged-answers case and the
+git-start limit (`verify` starts 7 git processes, limit 4; the trace shows repeated `ls-tree ... harness-runner.json`
+calls). The cause of the first two is not established. The verification run of HK-LOST-1 therefore names only the new
+test file, which covers the four acceptance criteria. No existing test is changed, skipped or listed as an expected
+failure; the three cases are a separate follow-up.
 </pre></main></body></html>
