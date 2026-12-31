@@ -1,0 +1,90 @@
+"""HK-NAMED-1: a test agent may run named `*-acceptance` scripts with `node --test` (gate harness/hooks/rules_gate.py).
+
+Expected results come from the task's acceptance criteria. The gate's `decide` is called in process.
+"""
+import importlib.util
+import sys
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location("hv2", Path(__file__).resolve().parent / "hv2.py")
+h = importlib.util.module_from_spec(_spec)
+sys.modules["hv2"] = h
+_spec.loader.exec_module(h)
+
+GATE = h.SRC / "harness" / "hooks" / "rules_gate.py"
+_gate_spec = importlib.util.spec_from_file_location("rules_gate_hk", GATE)
+gate = importlib.util.module_from_spec(_gate_spec)
+_gate_spec.loader.exec_module(gate)
+
+TEST_AGENTS = ("functional-test-reviewer", "tdd-guide", "e2e-runner")
+NOT_TEST_AGENTS = ("", "code-reviewer", "implementation-engineer")
+EVERYONE = TEST_AGENTS + NOT_TEST_AGENTS
+CWD = h.fresh("hk_named_cwd")
+SUITE = "would run a whole test suite"
+
+NAMED = (
+    "node --test scripts/e2e/x-acceptance.mjs",
+    "node --test scripts/e2e/x-acceptance.js",
+    "node --test scripts/e2e/x-acceptance.cjs",
+    "node --test scripts/e2e/x-acceptance.ts",
+    "node --test x-acceptance.mjs",
+    'node --test "scripts\\e2e\\x-acceptance.mjs"',
+    "node --test scripts\\e2e\\x-acceptance.mjs",
+    "node --test --test-reporter=spec scripts/e2e/x-acceptance.mjs",
+    "node --test scripts/e2e/x-acceptance.mjs --test-reporter=spec",
+    "node --test scripts/e2e/x-acceptance.mjs scripts/e2e/y-acceptance.cjs",
+    "node --test tests/a.test.mjs scripts/e2e/x-acceptance.mjs",
+)
+# not a named test file: each alone, and each beside a named acceptance file
+UNBOUNDED = ("scripts/e2e", "scripts/e2e/", "scripts/e2e/*-acceptance.mjs", '"scripts/**/*-acceptance.mjs"',
+             "scripts/my-acceptance-helper.mjs", "scripts/unacceptance.mjs", "scripts/acceptance/run.mjs",
+             "scripts/verify.mjs", "scripts/verify-all.js")
+
+
+def check(commands, agents, needle):
+    """needle None = must be allowed; otherwise refused with that text in the reason ("" = any refusal)."""
+    bad = []
+    for command in commands:
+        for agent in agents:
+            reason = gate.decide({"tool_name": "Bash", "cwd": str(CWD), "tool_input": {"command": command},
+                                  "agent_type": agent})
+            if (reason is not None) if needle is None else (reason is None or needle not in reason):
+                bad.append((agent or "main", command, reason and reason[:160]))
+    assert not bad, bad
+
+
+def test_c1_named_acceptance_files_are_allowed_for_each_test_agent():
+    check(NAMED, TEST_AGENTS, None)
+
+
+def test_c2_the_same_commands_are_refused_for_main_session_and_other_agents():
+    check(NAMED, NOT_TEST_AGENTS, "")
+
+
+def test_c3_bare_node_test_is_refused_for_everyone():
+    check(("node --test", "node --test --test-reporter=spec"), EVERYONE, "")
+
+
+def test_c3_unbounded_target_alone_is_refused_for_everyone():
+    check(tuple(f"node --test {t}" for t in UNBOUNDED), EVERYONE, "")
+
+
+def test_c3_unbounded_target_beside_a_named_file_is_refused_for_everyone():
+    named = "scripts/e2e/x-acceptance.mjs"
+    check(tuple(f"node --test {named} {t}" for t in UNBOUNDED), EVERYONE, "")
+    check(tuple(f"node --test {t} {named}" for t in UNBOUNDED), EVERYONE, "")
+
+
+def test_c3_verify_script_whose_name_ends_in_acceptance_is_refused_for_everyone():
+    check(("node --test scripts/verify-acceptance.mjs",
+           "node --test scripts/e2e/x-acceptance.mjs scripts/verify-acceptance.mjs"), EVERYONE, "")
+
+
+def test_c4_other_runners_still_judge_such_a_file_as_a_whole_suite():
+    check(("npx vitest run scripts/e2e/x-acceptance.ts", "vitest run scripts/e2e/x-acceptance.ts",
+           "jest scripts/e2e/x-acceptance.ts", "npx jest scripts/e2e/x-acceptance.js",
+           "deno test scripts/e2e/x-acceptance.ts"), EVERYONE, SUITE)
+
+
+if __name__ == "__main__":
+    raise SystemExit(h.run_all(globals()))

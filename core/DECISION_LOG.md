@@ -2260,3 +2260,6 @@ The operator allowed the quota. One conversation on Gemini Helium Medium started
 
 ## 2026-12-31 HK-NAMED-1: a named acceptance script is a named test
 PDCC forbids Vitest and keeps its tests as `scripts/e2e/*-acceptance.mjs` for `node --test` (44 files). The test gate knew only *.test.*, *.spec.*, test_* and tests/ and refused one named file as a whole suite. `node --test` now also accepts a file whose name ends in acceptance.(m|c)js or .ts; the change is limited to this runner, because Node runs exactly the files it is given. Rejected: any script file (a script that starts others would pass) and widening the shared name check (it also judges Vitest, jest and direct runs).
+
+## 2026-12-31 HK-NAMED-1: findings of the first review round
+code-reviewer, silent-failure-hunter and the tester: the first version allowed `node --test verify-acceptance.mjs`, a brace glob with `::`, and names wider than *-acceptance (all three fixed); the value of `--test-reporter` counted as the named file (also with *.test.mjs, older than this change; fixed for `node --test`). Not taken: refusing verify*.test.mjs, because it is also the usual name of a unit test for a verify function. Left as before: command substitution with a suffix, preload flags.
