@@ -52,10 +52,10 @@ def env(extra=None):
     return e
 
 
-def decide(tool, ti, client="claude", extra=None, hook=HOOK, cwd=REPO):
-    """Deny reason, or '' when the call is allowed."""
+def decide(tool, ti, client="claude", extra=None, hook=HOOK, cwd=REPO, process_cwd=None):
+    """Deny reason, or '' when the call is allowed. `process_cwd`: the hook's own folder, when it is not `cwd`."""
     data = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": ti, "cwd": str(cwd)}
-    r = h.inside(hook, [f"--harness-client={client}"], cwd, env(extra), json.dumps(data))
+    r = h.inside(hook, [f"--harness-client={client}"], process_cwd or cwd, env(extra), json.dumps(data))
     assert r.rc == 0 and "Traceback" not in r.all, (tool, ti, r.all)
     if not r.out.strip():
         return ""
@@ -371,6 +371,22 @@ def test_e1_real_process_denies_with_exit_zero():
     r = subprocess.run([h.PY, "-I", str(HOOK), "--harness-client=claude"], input=json.dumps(data), cwd=str(REPO),
                        env=env(), capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0 and json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny", r
+
+
+def test_e2_a_cd_into_the_installed_hooks_by_a_glob_is_denied():
+    commands = ["cd .claude/hook* && rm rules_gate.py", "cd .claude/hook[s]; rm rules_gate.py",
+                "cd .claude/hook? && echo x > rules_gate.py", "cd .claude/{hooks,x} && rm rules_gate.py",
+                "cd ~/.claude/hook* && rm rules_gate.py", "cd .claude/hooks && rm rules_gate.py"]
+    wrong = []
+    # the hook's own folder must not matter: in the second round a relative cd target cannot be found by accident
+    for process_cwd in (HOME, REPO):
+        for c in commands:
+            reason = bash(c, cwd=HOME, process_cwd=process_cwd)
+            if not ("rules_gate.py" in reason and "installer" in reason):
+                wrong.append(c)
+                print(f"  ALLOWED but must be denied (hook folder {process_cwd.name}): {c}  (reason: {reason!r})")
+        check(lambda c: bash(c, cwd=HOME, process_cwd=process_cwd), ["cd sub && rm other.txt"], False)
+    assert not wrong, f"{len(wrong)} of {2 * len(commands)} wrong"
 
 
 if __name__ == "__main__":

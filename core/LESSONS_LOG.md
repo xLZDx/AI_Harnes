@@ -1484,3 +1484,6 @@ Facts: Node has had `--run` for package.json scripts for some versions, and the 
 
 ## 2026-12-31 - 'I found no way through' was taken for 'there is none' (FAILURE)
 Facts: two reviewers and the tester found no push that the unknown-folder gap lets through, and the change was recorded as a safeguard; the external reviewer named the case in one round (a folder really named `$DIR`), and it passed the gate. Root cause: the state 'unknown' was guessed from the text and the disk, and nobody asked when the guess is wrong. Caught by: GPT-PM. Rule: when code derives a security state from a string, look for an input where the string and the state differ, or carry the state explicitly.
+
+## 2026-12-31 - a shared helper was changed for one caller only (FAILURE)
+Facts: resolve_dir serves two hooks; the change was judged by the needs of the test gate and removed the base folder the evidence guard relies on. Its two test files passed, because no case used a glob in a cd target. Root cause: the other callers were not listed before the change. Caught by: code-reviewer. Rule: before changing a shared function of the hooks, list its callers, and compare the decisions of the installed and the new version of each over a generated set of commands; a command that was refused and is now allowed needs a reason.
