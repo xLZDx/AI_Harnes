@@ -314,11 +314,64 @@ def path_like_test(a: str, cwd) -> bool:
     return looks_like_test(a) and ("/" in a or "\\" in a or os.path.isfile(os.path.join(str(cwd), a)))
 
 
+# Node options that take their value as the next word (`node --help` of Node 24 plus older names): before the first file
+# that value is not a file to run.
+NODE_VALUE_FLAGS = frozenset("""
+    --allow-fs-read --allow-fs-write --build-snapshot-config --conditions --cpu-prof-dir --cpu-prof-interval
+    --cpu-prof-name --diagnostic-dir --disable-proto --disable-warning --dns-result-order --env-file
+    --env-file-if-exists --eval --experimental-config-file --experimental-loader --experimental-sea-config
+    --heap-prof-dir --heap-prof-interval --heap-prof-name
+    --heapsnapshot-near-heap-limit --heapsnapshot-signal --icu-data-dir --import --input-type
+    --inspect-publish-uid --loader --localstorage-file --max-http-header-size --max-old-space-size-percentage
+    --network-family-autoselection-attempt-timeout --openssl-config --redirect-warnings --report-filename
+    --report-signal --require --run --secure-heap --secure-heap-min --snapshot-blob --test-concurrency
+    --test-coverage-branches --test-coverage-exclude --test-coverage-functions --test-coverage-include
+    --test-coverage-lines --test-global-setup --test-name-pattern --test-reporter
+    --test-reporter-destination --test-rerun-failures --test-shard --test-skip-pattern --test-timeout --title
+    --tls-cipher-list --tls-keylog --trace-event-categories --trace-event-file-pattern --trace-require-module
+    --unhandled-rejections --use-largepages --v8-pool-size --watch-kill-signal --watch-path -C -e -r
+""".split())
+NODE_GLOB_RE = re.compile(r"[*?\[{]|[@!+]\(")
+# A word the shell changes before Node sees it, so the gate cannot tell what it names: a variable, a home folder, a quote
+# left inside the word, or a comma, which PowerShell splits into several arguments.
+NODE_UNREAD_RE = re.compile(r"""[$%`"',]|^~""")
+
+
+def node_test_file(a: str, cwd: str) -> bool:
+    """One explicitly named file for `node --test`: a test file, or an acceptance script (*-acceptance.mjs, .cjs, .js,
+    .ts) that is not a verify script. A glob is never one file, and neither is a folder with such a name."""
+    if NODE_GLOB_RE.search(a) or NODE_UNREAD_RE.search(a):
+        return False
+    path = re.sub(r"^/([A-Za-z])/", r"\1:/", a) if os.name == "nt" else a  # Git Bash writes D:/x as /d/x
+    if os.name == "nt" and path.startswith("/"):  # /tmp and other Git Bash mounts: the real folder is not known here
+        return False
+    if not re.match(r"[A-Za-z]:|/", path) and (NODE_UNREAD_RE.search(str(cwd)) or str(cwd) == "-"):
+        return False  # a relative name after `cd $DIR`
+    if os.path.isdir(os.path.join(str(cwd), path)):
+        return False
+    name = a.replace("\\", "/").rsplit("/", 1)[-1]
+    return looks_like_test(a) or (bool(re.search(r"-acceptance\.(?:mjs|cjs|js|ts)$", name, re.I))
+                                  and not VERIFY_FILE_RE.match(name))
+
+
+def node_test_is_named(args: list[str], cwd: str) -> bool:
+    """True when `node --test` runs named files only. Node reads options up to the first file; every later word is one
+    more file or glob, also a word that looks like an option, so each of them must be a named file."""
+    i = 0
+    while i < len(args) and is_flag(args[i]):
+        if args[i] == "--":  # every word after it is a file
+            i += 1
+            break
+        i += 2 if args[i] in NODE_VALUE_FLAGS else 1
+    files = args[i:]
+    return bool(files) and all(node_test_file(a, cwd) for a in files)
+
+
 def script_runtime(b: str, rest: list[str], cwd: str) -> list[tuple]:
     """node / tsx / ts-node / deno: their own test runners, verify scripts and test scripts run by path."""
     plain = skip_flags(rest, {"-r", "--require", "--loader", "--import", "--env-file"})
     if b == "node" and any(a == "--test" or a.startswith("--test=") for a in rest):
-        return [("named-test" if only_files(rest) else "full-test", "node --test", cwd)]
+        return [("named-test" if node_test_is_named(rest, cwd) else "full-test", "node --test", cwd)]
     if b == "deno" and plain and plain[0].lower() == "test":
         return [("named-test" if only_files(plain[1:]) else "full-test", "deno test", cwd)]
     if b == "deno" and plain and plain[0].lower() == "run":

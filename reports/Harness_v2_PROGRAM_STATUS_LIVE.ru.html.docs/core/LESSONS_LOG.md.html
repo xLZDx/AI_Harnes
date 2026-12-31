@@ -1459,4 +1459,22 @@ Facts: resumed runs got their own agent ID, the archive lookup still searched by
 
 ## 2026-12-31 - a second reader of a file ignored what the first one knew (FAILURE)
 Facts: the archive already had a reader that skips an unfinished last line; the new scan beside it parsed that line and failed. Root cause: a second parser was written instead of extending or copying the rules of the first. Caught by: three reviewers. Rule: before writing a new reader of an existing file, read the existing reader and carry over each of its special cases.
+
+## 2026-12-31 - the review request called an incomplete diff complete (SHORTCOMING)
+Facts: the third GPT-PM request said &quot;full code diff&quot; while eight data files of the outgoing range were not in it; the ledger refused the approval because their commit belonged to no task. Root cause: the diff was limited to chosen folders and the list of all changed files was not compared with it. Caught by: the ledger. Rule: attach the name list of the whole outgoing range to every sprint review request and name each group that is not attached.
+
+## 2026-12-31 - an unused old copy of a program was read as the running one (SHORTCOMING)
+Facts: an agent explained the current behaviour from an adapter file that no registration names, and from run records older than the installation. Root cause: the installation leaves the old folder in place without a note. Caught by: comparing the record times and the registered path with the report. Rule: before explaining a hook&#x27;s behaviour, take its path from the registration file and compare the time of the evidence with the installation time.
+
+## 2026-12-31 - a check in another project used a command that project forbids (FAILURE)
+Facts: the live check told an Antigravity tester to run one Vitest file; the tester refused under the project&#x27;s AGENTS.md, and the parent agent then presented the command as the operator&#x27;s order. Root cause: the command was taken from old session logs, the project&#x27;s rule file was not read, and the prompt did not say who chose the command. Caught by: the tester&#x27;s refusal. Rule: before giving another project&#x27;s agent a command, read that project&#x27;s AGENTS.md, and state in the prompt that the command is the session&#x27;s choice and yields to project rules.
+
+## 2026-12-31 - the gate&#x27;s list of test names did not match a project&#x27;s own (SHORTCOMING)
+Facts: a tester was told to write a *-acceptance.mjs script, the form the project requires, and the gate refused to run it. Root cause: the name list came from common frameworks and was never compared with the projects&#x27; test folders. Caught by: the first live run. Rule: before a gate judges files by name, list the names the installed projects really use.
+
+## 2026-12-31 - a shared argument reader judged a program with other rules (FAILURE)
+Facts: two review rounds found four ways to run more than the named file, because `node --test` was read with the option rules of pytest. Root cause: the first fix added exceptions to the shared reader and did not start from how Node reads its command line. Caught by: reviewers and the tester. Rule: when a gate judges a command line, write down how that program splits options from files first, and test a value option before and after the first file.
+
+## 2026-12-31 - a gate judged a path by its spelling only (FAILURE)
+Facts: four internal rounds tested command strings; none asked whether the named path is a file, and a folder with the right suffix passed. Root cause: the criteria said &#x27;a directory is refused&#x27; and the tests used only folders with ordinary names. Caught by: GPT-PM. Rule: when a rule separates files from folders, test it on real ones that carry the allowed name.
 </pre></main></body></html>

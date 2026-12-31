@@ -2250,4 +2250,35 @@ Taken: B02-R2 the log does not say which call a result belongs to, so a report c
 
 ## 2026-12-31 HK-AG-1: findings of the review of the round 2 fixes; tests
 code-reviewer ACCEPT, silent-failure-hunter and python-reviewer CHANGES at 463497e. Taken: the archive scan parsed a cut-off last line and then judged the main session as unknown (three reviewers; reproduced); a report rejected because it was sent with another tool prints a line; a resumed start that could not be tied is closed; a repeated delivery of a message that lost the race changes nothing. tests/test_hk_antigravity.py has 44 cases: 5 fail on 05a5208, 4 on 463497e.
+
+## 2026-12-31 HK-AG delivered and installed
+PR 50 merged at approved head 0bddc820 (GPT-PM requests 669f5d1c and 1ea4f929; the second one because the first did not name eight data files of the range), merge commit fcbf207c. GPT-PM asked for changes twice (60b2b7d5, 0e7a685d); 2 + 1 blockers and 4 + 2 majors were fixed or, for one, answered with the operator&#x27;s rule. Before the installation every differing installed file was found equal to the old source, so nothing was lost this time. Installed into Claude Code, Codex, Cline and Antigravity (snapshots D:/Backup/harness-snap-20261231-ag-*); the two hand-kept rule copies of Antigravity were updated. The installed adapter was run with recorded payload forms in a temporary state folder. Not done: a live Antigravity session (B219); the project copies of ledger.py keep the old wording of one message, their behaviour is the same; PDCC was not touched (operator).
+
+## 2026-12-31 HK-AG: a second Antigravity report judged against the installed state
+The report said that Antigravity runs can never be confirmed. Checked: its records are of 2026-12-29, the new adapter was installed on 2026-12-31 04:01, Antigravity was restarted at 11:09 and no subagent has been started there since, so no record of the new adapter exists yet. The file it read is the unused old copy (B223). Its proposal, to confirm only a real end from `Stop` or the child&#x27;s log and never from PostToolUse, is what PR 50 already does. No code change; B219 (live check) stays open.
+
+## 2026-12-31 HK-AG: live check in Antigravity (B219)
+The operator allowed the quota. One conversation on Gemini Helium Medium started code-reviewer and functional-test-reviewer, one per call, in PDCC at dfef498b, read-only. All four runs (two first, two resumed by a message) are recorded with confirmed true, the right role, the child conversation and the head; the hook let the tester run one named test file (9 of 9 passed). No PDCC file changed. The Vitest command was chosen by this session, not by the operator, and the tester first refused it under the project&#x27;s rules; it is evidence for the hook only, not for the PDCC sprint. The reviewer found an undeclared name in PDCC&#x27;s persistMilestone; the operator decided that the PDCC agent fixes it.
+
+## 2026-12-31 HK-NAMED-1: a named acceptance script is a named test
+PDCC forbids Vitest and keeps its tests as `scripts/e2e/*-acceptance.mjs` for `node --test` (44 files). The test gate knew only *.test.*, *.spec.*, test_* and tests/ and refused one named file as a whole suite. `node --test` now also accepts a file whose name ends in acceptance.(m|c)js or .ts; the change is limited to this runner, because Node runs exactly the files it is given. Rejected: any script file (a script that starts others would pass) and widening the shared name check (it also judges Vitest, jest and direct runs).
+
+## 2026-12-31 HK-NAMED-1: findings of the first review round
+code-reviewer, silent-failure-hunter and the tester: the first version allowed `node --test verify-acceptance.mjs`, a brace glob with `::`, and names wider than *-acceptance (all three fixed); the value of `--test-reporter` counted as the named file (also with *.test.mjs, older than this change; fixed for `node --test`). Not taken: refusing verify*.test.mjs, because it is also the usual name of a unit test for a verify function. Left as before: command substitution with a suffix, preload flags.
+The test file has 10 cases; the added ones cover the refused forms of the first review round and the option values.
+
+## 2026-12-31 HK-NAMED-1: findings of the second review round
+silent-failure-hunter: after the first file Node takes every word as a file or glob, so skipping an option&#x27;s value there hid `src` or `**/*.js`; and a glob with `::` under tests/ still passed (older than this change). `node --test` now has its own argument reading (options up to the first file, then files only, globs never) instead of the pytest-shaped shared one. code-reviewer: ACCEPT. Left: `node --test tests/verify-x.mjs` counts as a test file, as before.
+
+## 2026-12-31 HK-NAMED-1: findings of the third review round
+Both reviewers ACCEPT with minor findings, all taken: the options with a value come from `node --help` of Node 24 instead of memory (a missing one, for example --test-coverage-exclude, let its value pose as the named file); `--` ends the options; `!(...)`, `@(...)`, `+(...)` are globs. An option that is not in the list and takes a value in the next word is refused, which is the safe side.
+
+## 2026-12-31 HK-NAMED-1: final review
+code-reviewer ACCEPT; silent-failure-hunter one MINOR: `node --run` is not judged. It is older than this change and gives no access that was not there, so it goes to the backlog as the next hook fix (B227) and does not hold the release; the missing second option names are B228. Recorded test run at af3b142: test_hk_named_acceptance (16 cases) and test_s49_source_r1 (47 cases) pass.
+
+## 2026-12-31 HK-NAMED-1: first GPT-PM round (request ee17407a, CHANGES_REQUESTED at b9b2e2b)
+Taken: B01 a folder named like a test file or an acceptance script counted as one file, for both name forms; M01 a word that looks like an option after the first file was let through, although Node reads it as a file; M02 tests on real files and folders. A name that does not exist stays allowed: Node then ends with an error and runs nothing, and a script may be judged before it is written. `node --test a.test.mjs --test-reporter=spec` is now refused; the option belongs before the file.
+
+## 2026-12-31 HK-NAMED-1: internal review of the GPT-PM fix
+code-reviewer ACCEPT with two minor points; silent-failure-hunter CHANGES: PowerShell splits `tests,a.test.mjs` into two arguments (older than this change). Taken: a file word of `node --test` that the shell changes first (comma, variable, quote, ~, a Git Bash mount such as /tmp) and a relative name after `cd $DIR` are refused, because the gate cannot tell what they name. Not taken, B229: folder changes the gate does not follow (a subshell, popd, `cd x ||`, env -C).
 </pre></main></body></html>
