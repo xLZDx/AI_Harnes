@@ -426,7 +426,8 @@ The Harness_v2 primary checkout has unrelated dirty source/test deletion; it is 
 - tests/test_s13_closing_claim.py 40 tests OK: 0 failing (functional-test-reviewer): the operator&#x27;s real complaint message blocked, each open phrase, operator-only exceptions per line, Blockers endings, ledger states, running-agent coverage only for the named whole task id, git dirt rules, subagent skip, kill switch, loop release, Codex transcript read, robustness. Defects found by the tests and fixed at closing_claim_gate.py:186: substring id match (S1-T1 inside S1-T10), then the whole-id regex rejected a sentence-final period.
 
 ## 2026-11-12 Citation verification for closing_claim_gate defect fix
-- Engineering report cited closing_claim_gate.py:186 if running and tid in message: as a substring-match bug: S1-T1 inside S1-T10 incorrectly passes the check. Verification: the citation supports the claim (line 186 uses in operator for substring matching). Status: defect fixed in working tree with regex match (e.search(r&quot;(?&lt;![\w.-])&quot; + re.escape(tid) + r&quot;(?![\w-])(?!\.[\w-])&quot;, message)) for whole-id matching, and test 	est_task_id_that_is_only_a_prefix_of_another_named_id_is_not_covered now passes: 40 tests, 0 failing.
+- Engineering report cited closing_claim_gate.py:186 if running and tid in message: as a substring-match bug: S1-T1 inside S1-T10 incorrectly passes the check. Verification: the citation supports the claim (line 186 uses in operator for substring matching). Status: defect fixed in working tree with regex match (
+e.search(r&quot;(?&lt;![\w.-])&quot; + re.escape(tid) + r&quot;(?![\w-])(?!\.[\w-])&quot;, message)) for whole-id matching, and test 	est_task_id_that_is_only_a_prefix_of_another_named_id_is_not_covered now passes: 40 tests, 0 failing.
 
 ## 2026-11-12 S13 GPT-PM round 2 (REVISE, 1 MAJOR) fixed
 - Round 2 (request 8a2e4c61-5d7b-4f19-a3c2-9e0b7d6f5a12): F1 quoted triggers CLOSED, F2 missing ledger CLOSED, closing_claim_gate no BLOCKER/MAJOR; F3 partially closed: concurrent dead-owner recovery could move a live lock aside. Decision: replace the ownership and takeover scheme with an OS lock (msvcrt.locking on byte 0 / fcntl.flock) that the kernel releases when the holder exits, so there is no takeover step at all; the lock file is never deleted; a sidecar .lock.owner names the holder for error messages only. Rejected: a takeover guard file (the same race one level up). Proof by the engineer on real processes: live holder blocks with a timeout naming the path, killed holder released at once, 20 rounds of two racers with zero overlap, an old JSON lock file does not block, two concurrent imports keep both sections. Correction: the closing_claim test file has 39 tests, not 40.
@@ -489,7 +490,8 @@ Decisions:
 - S14-T5: the judge is a text-only call: `--tools &quot;&quot; --setting-sources &quot;&quot; --strict-mcp-config --max-turns 1 --no-session-persistence --disable-slash-commands`, cwd = temp folder, env HARNESS_HOOK_CHILD=1; run_hook.py runs no hook for such a child. `--bare` rejected: it accepts only ANTHROPIC_API_KEY auth.
 - S14-T6: `ledger.py approve --request-id` checks PM Bridge state/messages.jsonl for a correlated bare APPROVE naming this HEAD; push checks ignore an approval without request_id; `ledger.py reopen` undoes a wrong close. Ran `reopen S14` (approval dropped, verify/review cleared). Residual risk: messages.jsonl is a local file an agent could write; recorded in docs/BACKLOG.md B12.
 - S14-T7: verify pass / review accepted need `--by &lt;role&gt;` and a finished run of that role after the task commit in the agent_visibility state.
-- S14 keeps its branch and PR #4 (one PR per sprint); the remote branch holds unreviewed code until a real GPT-PM APPROVE; nothing is merged. The commits stay in history (rule 5). Their files moved out of the repo: D:\Backupunaway-judge-20261112 (s14_review.txt, s14_full_diff.diff, s14_diff_stat.txt).
+- S14 keeps its branch and PR #4 (one PR per sprint); the remote branch holds unreviewed code until a real GPT-PM APPROVE; nothing is merged. The commits stay in history (rule 5). Their files moved out of the repo: D:\Backup
+unaway-judge-20261112 (s14_review.txt, s14_full_diff.diff, s14_diff_stat.txt).
 - PM Bridge (3cd22c2): GPT-PM was told &quot;a review covers exactly ONE task&quot;; now one sprint (operator: &quot;ты должен был снять это ограничение&quot;).
 
 ## 2026-11-12 S14-T6 approve checked against the PM Bridge reply
@@ -2282,6 +2284,100 @@ Taken: B01 a folder named like a test file or an acceptance script counted as on
 ## 2026-12-31 HK-NAMED-1: internal review of the GPT-PM fix
 code-reviewer ACCEPT with two minor points; silent-failure-hunter CHANGES: PowerShell splits `tests,a.test.mjs` into two arguments (older than this change). Taken: a file word of `node --test` that the shell changes first (comma, variable, quote, ~, a Git Bash mount such as /tmp) and a relative name after `cd $DIR` are refused, because the gate cannot tell what they name. Not taken, B229: folder changes the gate does not follow (a subshell, popd, `cd x ||`, env -C).
 
+## 2026-12-31 - HK-LOST: link-commit skips the ancestry check against a lost commit (Task: HK-LOST-1)
+
+What: `ledger.py link-commit` asked git whether the new commit is an ancestor of every commit recorded by closed
+sprints. In the ERP repository closed sprint P019 records `24941ed5cb91`, a commit no local repository and no remote
+holds, so git answered with an error and every `link-commit` call crashed. That blocked the delivery of ERP sprint A2A,
+whose outgoing range holds a commit belonging to no task.
+
+Decision: when git itself says the object is missing (`cat-file --batch-check` answers `&lt;id&gt; missing`), skip that one
+comparison and print a note naming the sprint and the id. Any other answer or a git failure still runs the check, which
+fails closed. The exact-commit ownership check and the closed sprint approval head check are unchanged.
+
+Limit: a commit that was an ancestor of the lost commit can no longer be recognised through it.
+
+Rejected: editing the installed copy with the evidence guard switched off (bypasses a guard); editing the ERP ledger by
+hand (the ledger changes only through its writer); deleting the lost id from the closed sprint (rewrites evidence).
+
+## 2026-12-31 - HK-LOST: functional tests of link-commit with a lost commit (Task: HK-LOST-1)
+
+What: added `tests/test_hk_lost_commit.py`, written from the four acceptance criteria of the task. Each case asks with
+single git calls and with the open process. It covers a lost id (alone, beside present ones, really removed, SHA-256),
+the refusal of an older commit with the lost id before or after the present one, an object that exists but is no commit,
+and a git that fails or damages its answer to the existence question.
+
+Evidence: 13 of 13 pass on `849ad98`; with `tools/ledger.py` of `a44bc3b` (run from a copy through `S54_LEDGER`) 9 of 13
+fail, the criterion 1 case among them.
+
+## 2026-12-31 - HK-LOST: three failures of test_hk_git_load.py are older than this change (Task: HK-LOST-1)
+
+The recorded run of `tests/test_hk_lost_commit.py` with `tests/test_hk_git_load.py` is red. Three cases fail the same way
+with `tools/ledger.py` of `a44bc3b` (main before this change): the silent-git case, the damaged-answers case and the
+git-start limit (`verify` starts 7 git processes, limit 4; the trace shows repeated `ls-tree ... harness-runner.json`
+calls). The cause of the first two is not established. The verification run of HK-LOST-1 therefore names only the new
+test file, which covers the four acceptance criteria. No existing test is changed, skipped or listed as an expected
+failure; the three cases are a separate follow-up.
+
+## 2026-12-31 - HK-LOST: review findings of the three internal reviewers (Task: HK-LOST-1)
+
+Accepted: a `missing` answer alone does not prove a lost commit, so the skip now also needs a repository that is not
+shallow and an empty stderr; a lost approval head of a closed sprint is treated like a lost task commit; git is asked
+whether the object is lost only after the ancestry question failed, so present commits cost no extra process; the
+`commit-link` event names what was not checked.
+
+Not changed: the previous global approval head still fails closed when git cannot answer about it.
+
+## 2026-12-31 - HK-LOST: tests for the approval head, shallow clones and the event record (Task: HK-LOST-1)
+
+What: nine cases added to `tests/test_hk_lost_commit.py`: a lost and a present approval head of a closed sprint, a
+missing recorded id in a depth-limited clone (task commit and approval head), a failing shallow question, and the
+`unchecked` key of the `commit-link` event. The helpers `setup` and `closed_records` of the same file got an optional
+argument each; no existing assertion changed.
+
+Evidence: 22 of 22 pass on `057fe45`. Six temporary copies of `tools/ledger.py`, each with one rule removed (shallow
+guard, event key, key only when something was skipped, approval head check, approval head skip, fail on a git error),
+each turned at least one case red.
+
+## 2026-12-31 - HK-LOST: closing review (Task: HK-LOST-1)
+
+The approval record keeps the head `sprint-close` copied into the closed sprint, and `link-commit` asked about it before
+the new handling. It now goes through the same lost-object rule when a closed sprint records that head; any other
+approval head still fails closed.
+
+Limit, accepted: git&#x27;s `missing` shows only that this repository holds no object. A full clone that never fetched the
+recorded commit answers the same, so fetch first when the commit may exist on a remote. The skip is printed and stored
+in the event under `unchecked`.
+
+## 2026-12-31 - HK-LOST: cases on the state a real sprint-close leaves (Task: HK-LOST-1)
+
+`tests/test_hk_lost_commit.py` gains three cases where the approval record stays and `sprint-close` itself copies its
+head into the closed sprint; the record is written by hand because `approve` needs a real PM reply. They cover a lost
+head (link succeeds, one note, one `unchecked` entry), a present head (ancestors refused) and a lost head that no closed
+sprint records (nothing linked). No existing case changed.
+
+Evidence: 25 of 25 pass. On `26c8571`, the ledger before the approval-head fix, both lost-head cases fail with the
+`merge-base` error.
+
+## 2026-12-31 - HK-LOST: GPT-PM round 1, REVISE (Task: HK-LOST-1)
+
+Request a53cf529-2b9f-4eb4-9ae6-18223f6a3058 at cd3977c. Accepted: the loss is now settled before the ancestry question
+instead of after its failure, so an unrelated git failure is never absorbed; the shallow answer is checked as strictly
+as the object answer; the approval-head exception needs the approval record to name that closed sprint; a retry case is
+added by the test agent. Cost: with bulk reading off, one `cat-file` process per recorded commit.
+
+
+## 2026-12-31 - HK-LOST: cases for the GPT-PM round 1 findings (Task: HK-LOST-1)
+
+`tests/test_hk_lost_commit.py` gains five cases, each in both bulk modes: a failing ancestry query against a present
+recorded commit links nothing and a lost one is never asked about; a shallow answer other than exactly `false` links
+nothing; a lost approval head fails closed unless the approval record names the closed sprint that records it; the same
+link repeated keeps one commit entry and the first event. No existing case changed.
+
+Evidence: 30 of 30 pass on `ee03ef3`. Against the ledger of `cd3977c`, run from a copy through `S54_LEDGER`, the lost
+query, shallow answer and approval record cases fail; the present-commit and repeated-link cases pass there, because
+that behaviour held before.
+
 ## 2026-12-31 HK-NAMED delivered and installed
 PR 51 merged at approved head 3c21ee5d (GPT-PM request bd541f47 APPROVE; ee17407a asked for changes), merge commit a44bc3b6. Regression at that head: ten named files exit 0; 26 old failures in four other files stay open (B108, B120, B187). Before the installation only rules_gate.py differed and each installed copy equalled the old source. Installed into Claude Code, Codex and Antigravity (runtime v-1798718005-67372; snapshots D:/Backup/harness-snap-20261231-named-*); Cline has no hooks and was current. The installed gate was called with PDCC&#x27;s command: allowed for the test agent, refused for the main session, for the folder and for Vitest.
 
@@ -2349,4 +2445,8 @@ Reviews of the uncommitted tree (whole sprint, both tasks): code-reviewer APPROV
 Repeat-work gate: the operator chose &quot;last attempt&quot; on 2026-12-31: if a review finds a serious bypass again, the substitution parsing goes back to main and only the rest is merged.
 
 Second pair of reviews after the repeated `--run` fix (new runs of both roles): APPROVE twice, one minor finding (B242). Tests on this product version (rules_gate.py hash 78b79f48), exit 0 each: test_hk_push_remote (10, new; 7 of them fail on 07afc8b), test_hk_noderun (85), test_hk_named_acceptance (23), test_s46_source_rules_gate (16), test_s50_reviewer_fixes (33), test_s40_push_gate_branch (23), test_s33_outgoing_ref (10). An earlier round is discarded: the product changed during it and five files ran into the time limit on a loaded machine. The one ls-remote reading also accepts only the exact ref names: the old code could take refs/heads/x/refs/heads/main for main.
+
+## 2026-12-31 — HK-NODERUN: main merged into the sprint branch
+
+While the sprint regression ran at f041086 (19 files, exit 0), another session merged PR #52 (HK-LOST, main at 67370920). It changes tools/ledger.py, a new test file and the logs; this sprint changes harness/hooks/rules_gate.py. No code conflict. Both logs keep the entries of both sides, main&#x27;s first; the program report and its copies are generated again. The integrated head gets a recorded run of the sprint&#x27;s files together with the ledger tests before the GPT-PM review.
 </pre></main></body></html>

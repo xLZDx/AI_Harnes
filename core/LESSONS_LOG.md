@@ -1476,6 +1476,46 @@ Facts: two review rounds found four ways to run more than the named file, becaus
 ## 2026-12-31 - a gate judged a path by its spelling only (FAILURE)
 Facts: four internal rounds tested command strings; none asked whether the named path is a file, and a folder with the right suffix passed. Root cause: the criteria said 'a directory is refused' and the tests used only folders with ordinary names. Caught by: GPT-PM. Rule: when a rule separates files from folders, test it on real ones that carry the allowed name.
 
+## 2026-12-31 - one lost commit in a closed sprint stopped every link-commit (FAILURE)
+Facts: a commit recorded under a closed sprint of another repository no longer exists anywhere; `link-commit` crashed on
+every call there and a finished sprint could not be delivered. Root cause: the history guard assumed that every recorded
+id stays in the object store. Missed by: author, tests (every fixture recorded only existing commits). Rule: code that
+reads commit ids from a long-lived record handles an id git no longer holds, and tests that case.
+
+## 2026-12-31 - the lost commit case has a test that fails without the fix (SUCCESS)
+Facts: the new cases for HK-LOST-1 failed 9 of 13 against the previous ledger and passed against the fix. Why it worked:
+the previous tool was run from a copy through the existing `S54_LEDGER` seam, so no product file was touched.
+
+## 2026-12-31 - the first lost-commit fix covered one of two recorded fields (SHORTCOMING)
+Facts: reviewers found that a lost approval head of a closed sprint still stopped `link-commit`, and that a `missing`
+answer was trusted in a shallow clone. Root cause: the fix followed the one traceback instead of listing every recorded
+id the loop asks git about. Rule: when fixing a crash on one stored value, list all stored values that reach the same call.
+
+## 2026-12-31 - each rule of the lost-commit skip has a case that fails without it (SUCCESS)
+Facts: six one-rule mutations of the ledger each turned the test file red. Why it worked: every refusal case has a
+control link in the same repository, so a failure comes from the missing id and not from the fixture.
+
+## 2026-12-31 - the tests built a ledger state that the product never writes (FAILURE)
+Facts: the lost approval head was tested with only the sprint field set; a real `sprint-close` also keeps the approval
+record, and that path still crashed. Root cause: the fixture was written by hand from one field. Missed by: author,
+two test runs, the first review round. Rule: build the fixture for a stored state through the command that writes it, or
+copy every field that command sets.
+
+## 2026-12-31 - the sprint-close state is now built by sprint-close (SUCCESS)
+Facts: the new cases run the real closing command on the ledger's approval record, and the lost-head ones fail on the
+ledger before the fix. Why it worked: the closing command, not the test, decides which fields a closed sprint holds.
+Rule: run the command that writes a stored state, and write by hand only the part that needs an outside service.
+
+## 2026-12-31 - a cheaper check order weakened a fail-closed guard (SHORTCOMING)
+Facts: internal reviewers suggested asking whether a commit is lost only after the ancestry check failed; GPT-PM showed
+that this absorbs any unrelated failure for a lost commit. Root cause: a performance finding was taken without re-reading
+the criterion. Rule: when a review fix reorders a guard, check it again against the fail-closed criterion.
+
+## 2026-12-31 - the round 1 cases were checked against the ledger before the fix (SUCCESS)
+Facts: three of the five new cases fail on the ledger of `cd3977c` and all pass on `ee03ef3`. Why it worked: each
+refusal has a control run in the same stand that links when nothing is damaged. Rule: give every fail-closed case a
+control that succeeds through the same stand-in git, so a refusal can only come from the damaged answer.
+
 ## 2026-12-31 - installation checked against the old source first (SUCCESS)
 Facts: before replacing the gate in three clients the only differing file was compared with the old source and was equal, so no hand fix was lost. Why it worked: the check was made a fixed step after the loss of 2026-12-29. Rule: compare every differing installed file with the old source before each installation.
 
@@ -1524,3 +1564,11 @@ Facts: seven commits and five review rounds of this sprint repaired effects of a
 - Root cause: the result code 124 of a used-up budget was handled like any other failed answer, and the check asked the same remote twice.
 - Layer that missed it: author and tests (they checked that a slow push is refused, not what the refusal says).
 - Rule: a refusal caused by a time limit names the time limit. Before an installation compare every installed hook with its old source; a difference is somebody's work, find its author and reason before overwriting it.
+
+## 2026-12-31 — HK-NODERUN: the target moved during a 30 minute regression (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the target branch was read before the regression and had moved when the review request was ready, so the integrated head needs its own run.
+- Root cause: two sprints of one repository were delivered on the same evening and neither session announced it.
+- Layer that missed it: author; the ledger's delivery-scope command caught it.
+- Rule: read the remote target right before a long regression and again after it; if it moved, merge first and run the regression on the integrated head.
