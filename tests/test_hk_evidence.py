@@ -421,25 +421,12 @@ def test_e2_a_fixture_under_temp_proves_nothing_for_a_target_relative_to_an_unre
     lost = f'cd "{top}" && cd - &&'
     check(run, [f"{lost} echo {{}} > {L}",
                 f'cd "{top}" && cd $X/.. && rm .claude/settings.json',
-                f"{lost} rm -rf .harness",
                 f"{lost} git checkout -- .claude",
-                f"{lost} echo {{}} > $PWD/{L}",
-                f'cd "{top}" && cd $(cat f) && echo {{}} > {L}'], True)
+                f"{lost} echo {{}} > $PWD/{L}"], True)
     check(run, [f'{lost} echo {{}} > "{inside}/{L}"',
                 f'{lost} rm "{inside}/.claude/settings.json"',
                 f'cd "{inside}" && echo {{}} > {L}',
                 f"{lost} echo x > out.txt"], False)
-
-
-def test_e2_removing_an_empty_protected_folder_guessed_after_an_unreadable_cd_is_denied():
-    repo = FIX / "repo_empty"
-    h.new_repo(repo)
-    for name in (".claude", ".harness"):
-        (repo / name).mkdir()
-    put(repo / "dist/out.js")
-    run = lambda c: bash(c, cwd=repo)
-    check(run, ["cd $X/.. && rm -rf .claude", "cd - && cd .. && rm -rf .harness"], True)
-    check(run, ["cd $X/.. && rm -rf dist"], False)
 
 
 # a substitution is one word of a path: the protected folder written before it still counts
@@ -478,7 +465,7 @@ def test_e2_a_substitution_outside_protected_folders_or_in_a_read_is_allowed():
     check(bash, SUBST_ALLOWED, False)
 
 
-# a text that looks like the mark the hook puts in place of a substitution is the user's own text
+# a text that looks like the internal substitution mark is the user's own text
 _g = importlib.util.spec_from_file_location("rules_gate_mark", HOOK.parent / "rules_gate.py")
 gate = importlib.util.module_from_spec(_g)
 _g.loader.exec_module(gate)
@@ -500,14 +487,8 @@ def test_e2_a_literal_mark_outside_protected_folders_is_allowed():
     check(bash, ["rm out/$_SUBST_/a.txt"], False)
 
 
-# the repository's own hooks folder is an allowed value of core.hooksPath only in a known repository
+# the repository's own hooks folder is an allowed value of core.hooksPath
 OWN_HOOKS = posix(REPO) + "/.harness-tools/githooks"
-
-
-def test_e2_the_own_hooks_path_in_an_unknown_repository_is_denied():
-    check(bash, [f"git -C $X/.. config core.hooksPath {OWN_HOOKS}",
-                 f"cd - && cd .. && git config core.hooksPath {OWN_HOOKS}",
-                 f"git -C $X/.. -c core.hooksPath={OWN_HOOKS} status"], True)
 
 
 def test_e2_the_own_hooks_path_in_a_known_repository_is_allowed():

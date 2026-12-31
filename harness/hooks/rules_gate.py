@@ -342,8 +342,12 @@ NODE_VALUE_FLAGS = frozenset("""
     --test-reporter-destination --test-rerun-failures --test-shard --test-skip-pattern --test-timeout --title
     --tls-cipher-list --tls-keylog --trace-event-categories --trace-event-file-pattern --trace-require-module
     --unhandled-rejections --use-largepages --v8-pool-size --watch-kill-signal --watch-path -C -e -r
+""".split())
+# Their value is never a pattern, so a glob there is one the shell expands: the words after the first match become files.
+NODE_PLAIN_VALUE_FLAGS = frozenset("""
     --debug-port --inspect-port --report-dir --report-directory --test-isolation --experimental-test-isolation
 """.split())
+NODE_VALUE_FLAGS |= NODE_PLAIN_VALUE_FLAGS
 NODE_GLOB_RE = re.compile(r"[*?\[{]|[@!+]\(")
 # A word the shell changes before Node sees it, so the gate cannot tell what it names: a variable, a home folder, a quote
 # left inside the word, or a comma, which PowerShell splits into several arguments.
@@ -389,8 +393,9 @@ def node_test_is_named(args: list[str], cwd: str) -> bool:
     word that looks like an option, so each of them must be a named file. An option value the shell changes (an empty
     variable vanishes, PowerShell splits a comma list) moves the words after it, so it names nothing for sure."""
     opts, files = node_options(args)
-    if any(value is not None and (VAR_REF_RE.search(value) or (separate and re.search(r"^\S*,\S*$", value)))
-           for _name, value, separate in opts):
+    if any(value is not None and (VAR_REF_RE.search(value) or (separate and re.search(r"^\S*,\S*$", value))
+                                 or (name in NODE_PLAIN_VALUE_FLAGS and NODE_GLOB_RE.search(value)))
+           for name, value, separate in opts):
         return False
     return bool(files) and all(node_test_file(a, cwd) for a in files)
 
@@ -477,6 +482,21 @@ def msys_path(s: str) -> str:
 
 
 def resolve_dir(target: str, cur: str) -> Cwd:
+    """The directory a cd / git -C target points to. A target that cannot be expanded keeps its raw text (it will not be a
+    directory). Used by evidence_guard, which judges paths by this text; the gate itself reads folders with read_dir."""
+    t = target.strip().strip("\"'")
+    home = os.path.expanduser("~")
+    t = re.sub(r"\$\{?(?:env:)?(?:HOME|USERPROFILE)\}?|%USERPROFILE%", lambda m: home.replace("\\", "/"), t, flags=re.I)
+    t = re.sub(r"\$\{?(?:PWD)\}?", str(cur).replace("\\", "/"), t)
+    if t == "~" or t.startswith(("~/", "~\\")):
+        t = home + t[1:]
+    if re.search(r"[$`%]", t) or t == "-":
+        return mk_cwd(t, True)  # cannot be resolved
+    t = msys_path(t)
+    return mk_cwd(os.path.normpath(os.path.join(str(cur), t)), True)
+
+
+def read_dir(target: str, cur: str) -> Cwd:
     """The directory a cd / git -C target points to, marked `.unknown` when the target cannot be read as written; a
     relative step from an unknown folder is unknown too, only a full absolute target ends that."""
     t = target.strip().strip("\"'")
@@ -492,8 +512,7 @@ def resolve_dir(target: str, cur: str) -> Cwd:
     if t == "~" or t.startswith(("~/", "~\\")):
         t = home + t[1:]
     t = msys_path(t)
-    # The path is always built from the current folder: evidence_guard finds protected folders by it, also behind a part
-    # nobody can read. Whether the folder is known is said by the mark alone.
+    # The path is always built from the current folder; whether the folder is known is said by the mark alone.
     return mk_cwd(os.path.normpath(os.path.join(str(cur), t)), True, unread or (lost and not os.path.isabs(t)))
 
 
@@ -611,10 +630,10 @@ def classify_plain(tokens: list[str], cwd: str, depth: int = 0, command_env: boo
         while i < len(rest):
             a = rest[i]
             if a == "-C" and i + 1 < len(rest):
-                gcwd = resolve_dir(rest[i + 1], gcwd)
+                gcwd = read_dir(rest[i + 1], gcwd)
                 i += 2
             elif a.startswith("-C") and len(a) > 2:
-                gcwd = resolve_dir(a[2:], gcwd)
+                gcwd = read_dir(a[2:], gcwd)
                 i += 1
             elif a in ("-c", "--config-env") and i + 1 < len(rest):
                 config_override = True
@@ -686,9 +705,9 @@ def classify_plain(tokens: list[str], cwd: str, depth: int = 0, command_env: boo
 
     # `ledger.py run-tests` runs the named test files, so it is judged like running them. A path or an interpreter held
     # in a variable or given by a substitution cannot be read, so `run-tests` right after it is judged the same way.
-    held = toks[0] == SUBST or bool(VAR_REF_RE.search(toks[0]))
+    held = toks[0] in (SUBST, "x") or bool(VAR_REF_RE.search(toks[0]))
     words = [toks[0] if held else b, *rest] if held or b == "ledger.py" else rest if b in PY_BASES else []
-    if any(base(w).rsplit(".", 1)[-1] == "ledger" or base(w) == "ledger.py" or VAR_REF_RE.search(w) or w == SUBST
+    if any(base(w).rsplit(".", 1)[-1] == "ledger" or base(w) == "ledger.py" or VAR_REF_RE.search(w) or w in (SUBST, "x")
            for w, n in zip(words, words[1:]) if n == "run-tests"):
         return [("named-test", "ledger.py run-tests", cwd)]
 
@@ -772,7 +791,7 @@ def own_marks(command: str) -> str:
     return command.replace("\x01", "\x02")
 
 
-def extract_subst(cmd: str) -> tuple[str, list[str]]:
+def extract_subst(cmd: str, mark: str = "x") -> tuple[str, list[str]]:
     """Command substitutions $(...) and `...` (active outside single quotes, also inside double quotes): return the command
     with each replaced by a placeholder, and the inner command texts to analyse on their own."""
     out: list[str] = []
@@ -794,7 +813,7 @@ def extract_subst(cmd: str) -> tuple[str, list[str]]:
                 depth += (cmd[j] == "(") - (cmd[j] == ")")
                 j += 1
             inners.append(cmd[i + 2:j - 1 if depth == 0 else j])
-            out.append(SUBST)
+            out.append(mark)
             i = j
             continue
         elif not sq and ch == "`":
@@ -802,7 +821,7 @@ def extract_subst(cmd: str) -> tuple[str, list[str]]:
             while j < n and cmd[j] != "`":
                 j += 2 if cmd[j] == "\\" else 1
             inners.append(cmd[i + 1:j])
-            out.append(SUBST)
+            out.append(mark)
             i = j + 1
             continue
         out.append(ch)
@@ -823,7 +842,7 @@ def strip_case(toks: list[str]) -> list[str]:
 
 
 PS_COMMON_RE = re.compile(r"-(?:ea|wa|ev|wv|(?:error|warning|information|progress)(?:action|variable))", re.I)
-CD_WORDS = ("cd", "pushd", "popd", "set-location", "push-location", "pop-location", "sl", "chdir")
+CD_WORDS = ("cd", "pushd", "popd", "set-location", "pop-location", "sl", "chdir")
 
 
 def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -> list[tuple]:
@@ -833,7 +852,7 @@ def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -
         command = own_marks(command)
     found: list[tuple] = []
     cur = cwd
-    outer, inners = extract_subst(strip_heredocs(command))
+    outer, inners = extract_subst(strip_heredocs(command), SUBST)
     segments = split_segments(outer)
     scoped_env = command_env or len(segments) > 1
     # a substitution runs where the shell is by then; after a `cd` in the same command that is not followed here
@@ -852,10 +871,15 @@ def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -
                     and not PS_COMMON_RE.fullmatch(toks[k])]  # not the value of -ErrorAction
             if len(vals) > 1 and vals[0].lower() == "/d":  # cmd.exe `cd /d D:\x`
                 vals = vals[1:]
-            # no target is the home folder or none at all, and two are an error in most shells: neither is known
-            cur = resolve_dir(vals[0], cur) if len(vals) == 1 else mk_cwd(str(cur), True, True)
+            # no target is the home folder or none at all, two are an error in most shells, and popd goes to a folder
+            # not written here: none of them is known
+            known = len(vals) == 1 and b not in ("popd", "pop-location")
+            cur = read_dir(vals[0], cur) if known else mk_cwd(str(cur), True, True)
             continue
         found.extend(classify(toks, cur, depth, scoped_env))
+        if any(SUBST in t for t in toks):  # it may also be an ordinary word (`npm $(echo exec) eslint`): either reading refuses
+            word = classify([t.replace(SUBST, "x") for t in toks], cur, depth, scoped_env)
+            found.extend(f for f in word if f not in found)
     return found
 
 

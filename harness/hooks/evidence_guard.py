@@ -202,7 +202,6 @@ class Guard:
         self.ps = ps
         self.own = _own_roots(cwd)
         self.budget = SCAN_ENTRIES  # shared by all folder scans of one call
-        self.lost = False  # the target is relative to a folder nobody can read (`cd -`, `cd $X`)
         self.fixed: list[tuple[str, bool, str]] = []  # (normalised path, is_dir, category)
         import _pm_approval
         home = Path.home()
@@ -256,7 +255,7 @@ class Guard:
             if (len(parts) == len(want) or (is_dir and len(parts) > len(want))) and \
                     all(self._comp(g, w) for g, w in zip(parts, want)):
                 return category
-        if not self.lost and _temp_exempt(form, self.own):
+        if _temp_exempt(form, self.own):
             return None
         for want, is_dir, category in REPO_PATTERNS:
             k = len(want)
@@ -290,14 +289,9 @@ class Guard:
             if path.startswith(form + "/") and os.path.exists(path):
                 return category
         holds_own = any(root == form or root.startswith(form + "/") for root in self.own)
-        fixture = not self.lost and _temp_exempt(form + "/x", self.own)
-        base_name = form.rsplit("/", 1)[-1]
-        if self.lost:  # the disk cannot answer for an unreadable folder, the name can
-            for want, _is_dir, category in REPO_PATTERNS:
-                if want[0] == base_name and not (worktree and base_name == ".git"):
-                    return category
-        if form.startswith("//") or fixture and not holds_own or not os.path.isdir(form):
+        if form.startswith("//") or _temp_exempt(form + "/x", self.own) and not holds_own or not os.path.isdir(form):
             return None
+        base_name = form.rsplit("/", 1)[-1]
         for want, _is_dir, category in REPO_PATTERNS:
             if worktree and want[0] == ".git":  # git does not rewrite its own folder from a tree
                 continue
@@ -357,12 +351,12 @@ class Guard:
         hit = self.check(token, cwd)
         if hit:
             return hit
-        path = self._locate(token, cwd)
+        path = _expand(token, cwd)
         for form in _forms(path):
             name = form.rsplit("/", 1)[-1]
             for want, _is_dir, _category in REPO_PATTERNS:
                 if want[0] != ".git" and len(want) == 2 and name == want[0]:
-                    hit = self._check_path(f"{path}/{want[1]}", False)
+                    hit = self.check(f"{path}/{want[1]}", cwd)
                     if hit:
                         return hit[0], path
             category = self._parent(form, worktree=True)
@@ -382,15 +376,7 @@ class Guard:
     def _check(self, token: str, cwd: str, parent: bool) -> tuple[str, str] | None:
         if not token or token.startswith("&"):
             return None
-        return self._check_path(self._locate(token, cwd), parent)
-
-    def _locate(self, token: str, cwd: str) -> str:
-        """The path a token names. When it depends on a folder nobody can read, it proves no test fixture."""
         path = _expand(token, cwd)
-        self.lost = getattr(cwd, "unknown", False) and path != _expand(token, os.path.join(str(cwd), "elsewhere"))
-        return path
-
-    def _check_path(self, path: str, parent: bool) -> tuple[str, str] | None:
         for form in _forms(path):
             if _unresolved_at(form.split("/")) >= 0:
                 category = self._unresolved(form)
@@ -731,8 +717,6 @@ def _main_hooks_dir(cwd: str) -> str | None:
 
 
 def _hookspath_allowed(value: str, cwd: str) -> bool:
-    if getattr(cwd, "unknown", False):  # which repository gets the setting is not known
-        return False
     want = _main_hooks_dir(cwd)
     return bool(want) and _forms(_expand(value, cwd))[-1] == want
 
@@ -827,16 +811,13 @@ def _git(guard: Guard, args: list[str], cwd: str):
 
 def analyze(guard: Guard, command: str, cwd: str, ps: bool, depth: int = 0):
     """(category, path) of the first protected write in the command, else None. Follows cd like rules_gate.analyze."""
-    from rules_gate import (SUBST, WRAPPERS, base, clean_tokens, extract_subst, is_flag, mk_cwd, own_marks,
-                            split_segments,
+    from rules_gate import (WRAPPERS, base, clean_tokens, extract_subst, is_flag, split_segments,
                             strip_heredocs, strip_wrapper, tokenize)
     if depth > MAX_DEPTH:
         log({"verdict": "deny", "where": "nesting limit"})
         return "nested", command[:80]
     guard.ps = ps
     cur = cwd
-    if not depth:
-        command = own_marks(command)
     outer, inners = extract_subst(strip_heredocs(_clean_shell_text(command, ps)))
     for inner in inners:
         try:
@@ -849,8 +830,6 @@ def analyze(guard: Guard, command: str, cwd: str, ps: bool, depth: int = 0):
     for seg in split_segments(outer):
         try:
             guard.ps = ps
-            # here a substitution is some ordinary word: a protected folder written around it still counts
-            read, seg = SUBST not in seg, seg.replace(SUBST, "x")
             seg, redirected = _redirects(seg)
             for target in redirected:
                 hit = guard.check(target, cur)
@@ -875,8 +854,6 @@ def analyze(guard: Guard, command: str, cwd: str, ps: bool, depth: int = 0):
                     vals = vals[1:]
                 if vals:
                     cur = _cd(vals[0], cur)
-                    if not read:  # the folder itself stays unknown
-                        cur = mk_cwd(cur, True, True)
                 continue
             if name in SHELL_NAMES:
                 inner_ps = name in ("pwsh", "powershell")

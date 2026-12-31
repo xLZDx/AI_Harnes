@@ -440,5 +440,65 @@ def test_c21_a_typed_substitution_mark_is_refused_for_everyone():
     check(TYPED_MARKS, EVERYONE, SUITE, node_folder())
 
 
+# a substitution has two readings, an unreadable word or an ordinary one: either of them refuses
+EITHER_READING = {
+    "is lint": ("npm $(echo exec) eslint .", "np$(echo x) eslint ."),
+    SUITE: ("npm $(echo exec) vitest", "pnpm $(echo exec) jest"),
+    "is a verify script": ("python scripts/verify_$(echo db).py", "./verify-$(echo all).sh"),
+}
+
+
+def test_c22_either_reading_of_a_substitution_refuses_for_everyone():
+    bad = []
+    for needle, commands in EITHER_READING.items():
+        for command in commands:
+            try:
+                check((command,), EVERYONE, needle)
+            except AssertionError as error:
+                bad.append(error.args[0])
+    assert not bad, bad
+
+
+# an option value the shell expands can hold more file names than the one the command shows
+GLOB_VALUE_REFUSED = tuple(f"node --test {option} tests/* tests/a.test.mjs"
+                           for option in ("--report-dir", "--test-isolation", "--inspect-port"))
+
+
+def test_c23_a_glob_as_an_option_value_is_refused_for_everyone():
+    check(GLOB_VALUE_REFUSED, EVERYONE, SUITE, project())
+
+
+def test_c23_control_plain_and_quoted_values_are_allowed_for_each_test_agent():
+    check(("node --test --test-isolation none tests/a.test.mjs",
+           'node --test --test-name-pattern "foo*" tests/a.test.mjs'), TEST_AGENTS, None, project())
+
+
+# popd and push-location with a word after them do not prove where the pull request is created
+def two_repos():
+    """An unapproved session repository `session` with an approved repository `approved` beside it."""
+    parent = h.fresh("hk_noderun_two")
+    for name in ("session", "approved"):
+        repo = h.new_repo(parent / name)
+        (repo / ".harness").mkdir()
+        ledger = {"sprints": []}
+        if name == "approved":
+            ledger["approval"] = {"head": h.head(repo), "request_id": "r", "reply_id": "reply-1"}
+        (repo / ".harness" / "ledger.json").write_text(json.dumps(ledger), encoding="utf-8")
+    return parent / "session"
+
+
+def test_c24_popd_or_push_location_to_the_approved_repository_is_refused_for_everyone():
+    check((f"popd ../approved; {PR}", f"push-location ../approved; {PR}"), EVERYONE, "`gh pr create` is denied",
+          two_repos())
+
+
+def test_c24_control_cd_to_the_approved_repository_is_allowed():
+    check((f"cd ../approved && {PR}",), EVERYONE, None, two_repos())
+
+
+def test_c25_run_tests_of_an_unnamed_script_is_refused_for_main_session_and_code_reviewer():
+    check(("python x run-tests t1",), NOT_TEST_AGENTS, "may be run only by")
+
+
 if __name__ == "__main__":
     raise SystemExit(h.run_all(globals()))
