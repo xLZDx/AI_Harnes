@@ -2316,4 +2316,13 @@ git-start limit (`verify` starts 7 git processes, limit 4; the trace shows repea
 calls). The cause of the first two is not established. The verification run of HK-LOST-1 therefore names only the new
 test file, which covers the four acceptance criteria. No existing test is changed, skipped or listed as an expected
 failure; the three cases are a separate follow-up.
+
+## 2026-12-31 - HK-LOST: review findings of the three internal reviewers (Task: HK-LOST-1)
+
+Accepted: a `missing` answer alone does not prove a lost commit, so the skip now also needs a repository that is not
+shallow and an empty stderr; a lost approval head of a closed sprint is treated like a lost task commit; git is asked
+whether the object is lost only after the ancestry question failed, so present commits cost no extra process; the
+`commit-link` event names what was not checked.
+
+Not changed: the previous global approval head still fails closed when git cannot answer about it.
 </pre></main></body></html>

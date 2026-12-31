@@ -1485,3 +1485,8 @@ reads commit ids from a long-lived record handles an id git no longer holds, and
 ## 2026-12-31 - the lost commit case has a test that fails without the fix (SUCCESS)
 Facts: the new cases for HK-LOST-1 failed 9 of 13 against the previous ledger and passed against the fix. Why it worked:
 the previous tool was run from a copy through the existing `S54_LEDGER` seam, so no product file was touched.
+
+## 2026-12-31 - the first lost-commit fix covered one of two recorded fields (SHORTCOMING)
+Facts: reviewers found that a lost approval head of a closed sprint still stopped `link-commit`, and that a `missing`
+answer was trusted in a shallow clone. Root cause: the fix followed the one traceback instead of listing every recorded
+id the loop asks git about. Rule: when fixing a crash on one stored value, list all stored values that reach the same call.

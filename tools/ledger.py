@@ -1051,14 +1051,29 @@ def _sort_commits_chronological(commits: list[str]) -> list[str]:
 
 
 def _commit_is_lost(sha: str) -> bool:
-    """True only when git itself says the repository holds no object of this full id. A git failure or any other
-    answer is False, so the ancestry question is still asked and fails closed."""
-    if not _full(sha):
+    """True only when this is a full (not shallow) repository and git says, with nothing on stderr, that it holds no
+    object of this full id. Everything else is False."""
+    if not _full(sha) or git("rev-parse", "--is-shallow-repository", check=False) != "false":
         return False
-    repo = _repo()
-    if repo and repo.commit(sha):
+    try:
+        r = subprocess.run(["git", "cat-file", "--batch-check"], capture_output=True, input=f"{sha}\n".encode("ascii"))
+    except OSError:
         return False
-    return _git_bytes(["cat-file", "--batch-check"], sha + "\n") == f"{sha} missing\n".encode("ascii")
+    return r.returncode == 0 and r.stdout == f"{sha} missing\n".encode("ascii") and not r.stderr
+
+
+def _within_recorded(sha: str, recorded: str, sprint: str, unchecked: list[str]) -> bool:
+    """sha is an ancestor of an id a closed sprint recorded. An id the repository lost cannot be asked about: it is
+    noted in `unchecked`. Any other git failure is raised, so the command fails closed."""
+    try:
+        return is_ancestor(sha, recorded)
+    except GitError:
+        if not _commit_is_lost(recorded):
+            raise
+        unchecked.append(f"{sprint}:{recorded}")
+        print(f"ledger: note: closed sprint {sprint} records commit {recorded[:12]}, which this repository does not "
+              "hold; no ancestry check against it", file=sys.stderr)
+        return False
 
 
 def c_link_commit(a, d):
@@ -1086,27 +1101,23 @@ def c_link_commit(a, d):
         backfill = True
     if not backfill:
         sys.exit(f"ledger: commit {sha[:12]} predates or equals prior approved head {last_closed_ap[:12]}")
+    unchecked: list[str] = []
     for other_s in d.get("sprints", []):
         if other_s.get("id") != s.get("id") and any(sha in ot.get("commits", []) for ot in other_s.get("tasks", [])):
             sys.exit(f"ledger: commit {sha[:12]} already belongs to sprint {other_s['id']}")
         if other_s.get("state") == "closed":
             closed_ap = other_s.get("closed_approval_head")
-            if closed_ap and is_ancestor(sha, closed_ap):
+            if closed_ap and _within_recorded(sha, closed_ap, other_s["id"], unchecked):
                 sys.exit(f"ledger: commit {sha[:12]} predates closed sprint {other_s['id']} approval {closed_ap[:12]}")
             for ot in other_s.get("tasks", []):
                 for osha in ot.get("commits", []):
-                    if sha == osha:
-                        continue
-                    if _commit_is_lost(osha):
-                        print(f"ledger: note: closed sprint {other_s['id']} records commit {osha[:12]}, which this "
-                              "repository does not hold; no ancestry check against it", file=sys.stderr)
-                    elif is_ancestor(sha, osha):
+                    if sha != osha and _within_recorded(sha, osha, other_s["id"], unchecked):
                         sys.exit(f"ledger: commit {sha[:12]} predates closed sprint {other_s['id']} ({osha[:12]})")
     if sha not in t["commits"]:
         t["commits"].append(sha)
         t["commits"] = _sort_commits_chronological(t["commits"])
     recompute(t)
-    event(d, "commit-link", task=a.id, sha=sha)
+    event(d, "commit-link", task=a.id, sha=sha, **({"unchecked": unchecked} if unchecked else {}))
     print(f"ledger: {a.id} <- {sha[:7]} ({t['state']})")
 
 
