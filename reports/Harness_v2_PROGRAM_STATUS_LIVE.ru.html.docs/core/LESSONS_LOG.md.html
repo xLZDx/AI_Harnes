@@ -1447,4 +1447,7 @@ Facts: about 320 recorded calls and 300 subagent logs showed the true argument f
 
 ## 2026-12-31 - a clock was used where a position was meant (FAILURE)
 Facts: &quot;newer than the start&quot; was checked with whole-second times, so an old report in the same second counted; the tests slept 1.1 s and hid it. Root cause: the first field that separated old from new was taken without asking for its resolution, and a test pause was accepted as harmless. Layer that missed it: author, three reviewers, tester; found by GPT-PM. Rule: mark a boundary in an append-only log by its row number; a test that must sleep to pass is a finding, not a fixture.
+
+## 2026-12-31 - agents were started before the commit they had to review (SHORTCOMING)
+Facts: commit, test agent and three reviewers were launched in one step; a gate stopped the commit, so the reviewers found no diff file and their runs cannot count for the commit. Root cause: dependent steps were sent as independent ones. Caught by: the gate and the reviewers&#x27; reports. Rule: start reviewers only after the commit command has returned its hash.
 </pre></main></body></html>

@@ -23,7 +23,7 @@ TASK_STARTED_RE = re.compile(
     r"^Tool is running as a background task with task id: ([0-9a-fA-F-]+/task-\d+)\s*$", re.M)
 # Client-made rows only: the same words inside a file or a command's output do not match.
 TASK_ENDED_RE = re.compile(
-    r'\[Message\] timestamp=\S+ sender=(\S+/task-\d+) priority=\S+ content=Task id "\1" finished')
+    r'\[Message\] timestamp=\S+ sender=(\S+/task-\d+) priority=\S+ content=Task id "\1" (?:finished|was canceled)')
 REPORT_SENT_RE = re.compile(r'(?:(?:Created|Completed) At: [^\n]*\n)+Message sent to "([0-9a-fA-F-]+)"\.?\s*')
 INPUT_ROWS = ("SYSTEM_MESSAGE", "USER_INPUT")
 RECOVERY_S = 3.0
@@ -298,10 +298,16 @@ def _resume_child(payload: dict[str, Any]) -> None:
     parent_log = str(payload.get("transcriptPath") or "")
     child_log = Path(parent_log.replace(session, child)) if session and session in parent_log else None
     if not entry.get("stop"):
-        # Still at work, unless this run waits for a message that never came (a refused or failed send): then replace it.
-        if entry.get("agent_id") == child or child_log is None or _run_rows(child_log, entry):
+        # Still at work, unless this run waits for a message that never came (a refused or failed send) or could never be
+        # confirmed anyway (its first log row is not known): then replace it.
+        if entry.get("agent_id") == child or child_log is None:
+            return
+        if type(entry.get("log_from")) is int and _run_rows(child_log, entry):
             return
         _finish_child(entry, False, "")
+        if not (_visibility().child_entry(child) or {}).get("stop"):
+            _warn(f"{entry.get('type')}: the earlier run could not be closed; the resumed run was not recorded")
+            return
     try:
         mark = max((r["step_index"] for r in _log_rows(child_log)), default=-1) if child_log else None
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -344,15 +350,18 @@ def _reported_and_ended(log: Path, parent: str, entry: dict[str, Any]) -> bool:
         return False
     turn = max(i for i, r in enumerate(rows) if r.get("type") in INPUT_ROWS)
     recipients: list[str] = []
-    reported = False
+    reported = tried = False
     for r in rows[turn:]:
         if r.get("type") == "PLANNER_RESPONSE":
             recipients = [str((c.get("args") or {}).get("Recipient") or "").strip('" ')
                           for c in r.get("tool_calls") or [] if c.get("name") == "send_message"]
         elif r.get("type") == "GENERIC" and r.get("status") == "DONE" and parent in recipients:
+            tried = True
             sent = REPORT_SENT_RE.fullmatch(str(r.get("content") or ""))
             reported = reported or bool(sent and sent.group(1) == parent)
     if not reported:
+        if tried:
+            _warn(f"{entry.get('type')}: the delivery of its report was not recognised in its log; the run stays open")
         return False
 
     def tasks(kind: str, pattern: re.Pattern) -> set[str]:
@@ -361,18 +370,21 @@ def _reported_and_ended(log: Path, parent: str, entry: dict[str, Any]) -> bool:
 
 
 def _finish_reported_child(payload: dict[str, Any]) -> None:
-    """Second source for a child's end when its Stop event was missed: read before the parent's next command runs, for
-    RECOVERY_S at most and one end per command, because a hook that runs out of time lets the command pass. A product
-    change made in between makes the run no evidence."""
+    """Second source for a child's end when its Stop event was missed: read before the parent's next command runs.
+    It reads for about RECOVERY_S at most and records one end per command, because a hook that runs out of time lets
+    the command pass. A product change made in between makes the run no evidence."""
     parent = str(payload.get("conversationId") or "")
     log = str(payload.get("transcriptPath") or "")
     if not parent or parent not in log:
         return
     deadline = time.monotonic() + RECOVERY_S
-    for entry in _visibility().load()["agents"]:
+    entries = _visibility().load()["agents"]
+    for entry in entries:
         child = str(entry.get("child") or "")
         if entry.get("stop") or entry.get("session") != parent or not child:
             continue
+        if any(e.get("session") == child and not e.get("stop") for e in entries):
+            continue  # it waits for a subagent of its own
         if time.monotonic() > deadline:
             _warn("not every open subagent was checked for its end; the next command goes on")
             return
