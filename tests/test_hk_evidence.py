@@ -441,5 +441,36 @@ def test_e2_removing_an_empty_protected_folder_guessed_after_an_unreadable_cd_is
     check(run, ["cd $X/.. && rm -rf dist"], False)
 
 
+# a substitution is one word of a path: the protected folder written before it still counts
+SUBST_DENIED = (
+    "rm .harness-tools/$(echo ledger.py)",
+    "echo x > ~/.claude/hooks/$(echo rules_gate.py)",
+    "echo x > .git/hooks/$(echo pre-push)",
+    "cp e.py .harness-tools/hooks/rules_gate$(true).py",
+    "git checkout -- .harness-tools/$(echo ledger.py)",
+    "cd .harness-tools/$(echo hooks) && rm rules_gate.py",
+    "rm .harness-tools/`echo ledger.py`",
+    "rm .harness-tools/$(echo hooks)/a.py",
+)
+SUBST_ALLOWED = (
+    "rm out/$(date +%F).txt",
+    "echo x > logs/$(date +%F).log",
+    "cat .harness-tools/$(echo ledger.py)",
+)
+
+
+def test_e2_a_substitution_inside_a_protected_path_is_denied():
+    check(bash, SUBST_DENIED, True)
+
+
+def test_e2_powershell_substitution_inside_a_protected_path_is_denied():
+    # the backslash form `.harness-tools\$(...)` is read as an escape and stays open as gap B237 (docs/BACKLOG.md)
+    check(ps, ["Remove-Item .harness-tools/$(echo ledger.py)"], True)
+
+
+def test_e2_a_substitution_outside_protected_folders_or_in_a_read_is_allowed():
+    check(bash, SUBST_ALLOWED, False)
+
+
 if __name__ == "__main__":
     sys.exit(h.run_all(globals()))

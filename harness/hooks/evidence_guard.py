@@ -391,10 +391,12 @@ class Guard:
         return path
 
     def _check_path(self, path: str, parent: bool) -> tuple[str, str] | None:
+        from rules_gate import SUBST
         for form in _forms(path):
-            if _unresolved_at(form.split("/")) >= 0:
-                category = self._unresolved(form)
-            else:
+            category = self._unresolved(form) if _unresolved_at(form.split("/")) >= 0 else None
+            # a substitution is some word of the path: with any word in its place a protected folder before it still counts
+            form = form.replace(_norm(SUBST), "x")
+            if not category and _unresolved_at(form.split("/")) < 0:
                 category = self._direct(form)
                 if not category and parent:
                     category = self._parent(form)

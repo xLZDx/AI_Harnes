@@ -227,8 +227,8 @@ def split_segments(cmd: str) -> list[str]:
 # An unquoted shell redirection: `2>&1`, `>out.log`, `2>$null`, `<in.txt`, or a bare `>` / `2>>` before its target.
 # Only a plain target counts: a file name of letters, digits and `_ . - / \ :` that does not end in a backslash (a
 # line continuation), a descriptor (`&1`, `&-`) or PowerShell's `$null`. Anything else (a quote, a bracket, a brace,
-# a glob, a comma or `=` that cmd.exe reads as a separator, a variable or substitution, the force-overwrite form
-# `>|`) is not removed, so the redirection stays in the command and is judged as an argument.
+# a glob, a comma or `=` that cmd.exe reads as a separator, a variable, the force-overwrite form `>|`; for a
+# substitution see plain_target) is not removed, so the redirection stays in the command and is judged as an argument.
 REDIRECT_RE = re.compile(r"^(?:\d*>>?|<)(.*)$")
 PLAIN_TARGET_RE = re.compile(r"^(?:&\d+|&-|\$null|[A-Za-z0-9_.\-/\\:]*[A-Za-z0-9_.\-/:])$", re.I)
 RAW_TOKEN_RE = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""")
@@ -815,6 +815,7 @@ def strip_case(toks: list[str]) -> list[str]:
     return toks
 
 
+PS_COMMON_RE = re.compile(r"-(?:ea|wa|ev|wv|(?:error|warning|information|progress)(?:action|variable))", re.I)
 CD_WORDS = ("cd", "pushd", "popd", "set-location", "push-location", "pop-location", "sl", "chdir")
 
 
@@ -838,7 +839,8 @@ def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -
         b = base(toks[0])
         if b in CD_WORDS:
             stop = next((k for k, t in enumerate(toks) if t.startswith("#") or re.match(r"\d*[<>]", t)), len(toks))
-            vals = [t for t in toks[1:stop] if t == "-" or not is_flag(t)]
+            vals = [t for k, t in enumerate(toks[1:stop]) if (t == "-" or not is_flag(t))
+                    and not PS_COMMON_RE.fullmatch(toks[k])]  # not the value of -ErrorAction
             if len(vals) > 1 and vals[0].lower() == "/d":  # cmd.exe `cd /d D:\x`
                 vals = vals[1:]
             # no target is the home folder or none at all, and two are an error in most shells: neither is known
@@ -1005,7 +1007,8 @@ def push_problems(cwd: str, fallback: str = "", args: tuple[str, ...] | None = N
     if led is None and why == "not a git repository" and getattr(cwd, "given", False):
         if args is not None:
             return [f"the explicit push target `{str(cwd)[:120]}` cannot be resolved to a git repository; session-repository fallback is denied"]
-        led, why2 = _safe_find_ledger(fallback) if fallback else (None, "")
+        # an unknown folder can be any repository, so the session's ledger says nothing about it
+        led, why2 = _safe_find_ledger(fallback) if fallback and not getattr(cwd, "unknown", False) else (None, "")
         if led is None:
             return [f"the push target `{str(cwd)[:120]}` cannot be resolved to a git repository (use a plain absolute path "
                     "or run the command from the repository)"]

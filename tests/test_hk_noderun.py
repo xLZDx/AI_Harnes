@@ -4,6 +4,7 @@ Expected results come from the task's acceptance criteria. The gate's `decide` i
 """
 import functools
 import importlib.util
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -59,17 +60,17 @@ PATTERN_REFUSED = (
 PATTERN_ALLOWED = ('node --test --test-name-pattern "saves a, b$" tests/a.test.mjs',)
 
 
-def decide(command, agent, cwd=CWD):
-    return gate.decide({"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command},
+def decide(command, agent, cwd=CWD, tool="Bash"):
+    return gate.decide({"tool_name": tool, "cwd": str(cwd), "tool_input": {"command": command},
                         "agent_type": agent})
 
 
-def check(commands, agents, needle, cwd=CWD):
+def check(commands, agents, needle, cwd=CWD, tool="Bash"):
     """needle None = must be allowed; otherwise refused with that text in the reason ("" = any refusal)."""
     bad = []
     for command in commands:
         for agent in agents:
-            reason = decide(command, agent, cwd)
+            reason = decide(command, agent, cwd, tool)
             if (reason is not None) if needle is None else (reason is None or needle not in reason):
                 bad.append((agent or "main", command, reason and reason[:160]))
     assert not bad, bad
@@ -388,6 +389,46 @@ for _prefix, _table, _case in (
          lambda command: check((command,), EVERYONE, None, as_written_folders()))):
     for _name, _command in _table.items():
         globals()[_prefix + _name] = functools.partial(_case, _command)
+
+
+# a pull request from a folder nobody can read: the session repository's approved ledger says nothing about it
+PR = "gh pr create --title t --body b"
+UNREADABLE_PRS = (f"cd $X && {PR}", f"cd ../red && popd && {PR}")
+
+
+def approved_repo():
+    """A repository whose own ledger allows the pull request: the approval is bound to HEAD and no sprint is open."""
+    repo = h.mk_repo("hk_noderun_pr")
+    (repo / ".harness").mkdir()
+    approval = {"head": h.head(repo), "request_id": "r", "reply_id": "reply-1"}
+    (repo / ".harness" / "ledger.json").write_text(json.dumps({"sprints": [], "approval": approval}), encoding="utf-8")
+    return repo
+
+
+def test_c19_a_pull_request_after_an_unreadable_cd_is_refused_for_everyone():
+    check(UNREADABLE_PRS, EVERYONE, UNRESOLVED, approved_repo())
+
+
+def test_c19_control_a_pull_request_without_the_cd_is_allowed():
+    check((PR,), EVERYONE, None, approved_repo())
+
+
+# PowerShell: the value of -ErrorAction is not a second folder
+def sub_folder():
+    """A session folder whose `sub` folder alone holds `a.test.mjs`."""
+    cwd = h.fresh("hk_noderun_ps")
+    (cwd / "sub").mkdir()
+    (cwd / "sub" / "a.test.mjs").write_text("", encoding="utf-8")
+    return cwd
+
+
+def test_c20_set_location_with_error_action_is_allowed_for_each_test_agent():
+    check(("Set-Location sub -ErrorAction Stop; node --test a.test.mjs",), TEST_AGENTS, None, sub_folder(),
+          "PowerShell")
+
+
+def test_c20_set_location_with_two_folders_is_refused_for_everyone():
+    check(("Set-Location sub other; node --test a.test.mjs",), EVERYONE, SUITE, sub_folder(), "PowerShell")
 
 
 if __name__ == "__main__":
