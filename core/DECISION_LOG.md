@@ -2267,3 +2267,6 @@ The test file has 10 cases; the added ones cover the refused forms of the first 
 
 ## 2026-12-31 HK-NAMED-1: findings of the second review round
 silent-failure-hunter: after the first file Node takes every word as a file or glob, so skipping an option's value there hid `src` or `**/*.js`; and a glob with `::` under tests/ still passed (older than this change). `node --test` now has its own argument reading (options up to the first file, then files only, globs never) instead of the pytest-shaped shared one. code-reviewer: ACCEPT. Left: `node --test tests/verify-x.mjs` counts as a test file, as before.
+
+## 2026-12-31 HK-NAMED-1: findings of the third review round
+Both reviewers ACCEPT with minor findings, all taken: the options with a value come from `node --help` of Node 24 instead of memory (a missing one, for example --test-coverage-exclude, let its value pose as the named file); `--` ends the options; `!(...)`, `@(...)`, `+(...)` are globs. An option that is not in the list and takes a value in the next word is refused, which is the safe side.

@@ -62,6 +62,41 @@ ALLOWED_WITH_VALUES = (
 )
 
 
+# Node reads options only up to the first file; every later word is one more file or glob, so these widen the run
+WIDENING = (
+    'node --test a.test.js --test-name-pattern "**/*.js"',
+    "node --test a.test.js --test-reporter src",
+    'node --test a.test.js -t "**/*.js"',
+    'node --test a.test.js "--x=**/*.js"',
+    'node --test "tests/{..,::}/**/*.js"',
+    'node --test "tests/{,::}**/*.js"',
+    "node --test --test-reporter a.test.js",  # the file is the reporter's value: no file is left
+    "node --test --test-reporter",
+    "node --test tests/ tests/a.test.mjs",
+)
+ALLOWED_OPTION_PLACES = (
+    "node --test --test-reporter spec a.test.js",
+    "node --test a.test.mjs --test-reporter=spec",
+    "node --import tsx --test tests/a.test.ts",
+    "node --test tests/a.test.mjs scripts/e2e/x-acceptance.cjs",
+)
+
+
+# third round: words after `--`, value options that leave no file, and extended globs
+WIDENING_AFTER_END = (
+    'node --test -- -C "tests/**/*.test.js" a.test.js',
+    "node --test --test-coverage-exclude tests/a.test.js",
+    'node --test "tests/!(zzz).test.mjs"',
+    "node --test --",
+    "node --test --title",
+)
+ALLOWED_AFTER_END = (
+    "node --test -- tests/a.test.mjs",
+    "node --test --title x tests/a.test.mjs",
+    "node --test --test-reporter spec -- scripts/e2e/x-acceptance.mjs",
+)
+
+
 def check(commands, agents, needle):
     """needle None = must be allowed; otherwise refused with that text in the reason ("" = any refusal)."""
     bad = []
@@ -117,6 +152,30 @@ def test_c6_option_values_and_verify_named_test_files_are_allowed_for_each_test_
 
 def test_c6_the_same_commands_are_refused_for_main_session_and_other_agents():
     check(ALLOWED_WITH_VALUES, NOT_TEST_AGENTS, "")
+
+
+def test_c7_words_after_the_first_file_that_widen_the_run_are_refused_as_a_whole_suite():
+    check(WIDENING, EVERYONE, SUITE)
+
+
+def test_c8_options_before_the_file_and_self_contained_options_are_allowed_for_each_test_agent():
+    check(ALLOWED_OPTION_PLACES, TEST_AGENTS, None)
+
+
+def test_c8_the_same_commands_are_refused_for_main_session_and_other_agents():
+    check(ALLOWED_OPTION_PLACES, NOT_TEST_AGENTS, "may be run only by")
+
+
+def test_c9_end_of_options_missing_files_and_extended_globs_are_refused_for_everyone():
+    check(WIDENING_AFTER_END, EVERYONE, SUITE)
+
+
+def test_c10_named_files_after_options_and_end_of_options_are_allowed_for_each_test_agent():
+    check(ALLOWED_AFTER_END, TEST_AGENTS, None)
+
+
+def test_c10_the_same_commands_are_refused_for_main_session_and_other_agents():
+    check(ALLOWED_AFTER_END, NOT_TEST_AGENTS, "may be run only by")
 
 
 if __name__ == "__main__":

@@ -314,17 +314,30 @@ def path_like_test(a: str, cwd) -> bool:
     return looks_like_test(a) and ("/" in a or "\\" in a or os.path.isfile(os.path.join(str(cwd), a)))
 
 
-# Node options that take their value as the next word: before the first file that value is not a file to run.
-NODE_VALUE_FLAGS = frozenset({"--test-reporter", "--test-reporter-destination", "--test-name-pattern", "--test-skip-pattern",
-                              "--test-global-setup", "--test-concurrency", "--test-timeout", "--test-shard", "--watch-path",
-                              "--loader", "--experimental-loader", "--import", "--require", "-r", "--env-file",
-                              "--conditions", "-C"})
+# Node options that take their value as the next word (`node --help` of Node 24 plus older names): before the first file
+# that value is not a file to run.
+NODE_VALUE_FLAGS = frozenset("""
+    --allow-fs-read --allow-fs-write --build-snapshot-config --conditions --cpu-prof-dir --cpu-prof-interval
+    --cpu-prof-name --diagnostic-dir --disable-proto --disable-warning --dns-result-order --env-file
+    --env-file-if-exists --eval --experimental-config-file --experimental-loader --experimental-sea-config
+    --heap-prof-dir --heap-prof-interval --heap-prof-name
+    --heapsnapshot-near-heap-limit --heapsnapshot-signal --icu-data-dir --import --input-type
+    --inspect-publish-uid --loader --localstorage-file --max-http-header-size --max-old-space-size-percentage
+    --network-family-autoselection-attempt-timeout --openssl-config --redirect-warnings --report-filename
+    --report-signal --require --run --secure-heap --secure-heap-min --snapshot-blob --test-concurrency
+    --test-coverage-branches --test-coverage-exclude --test-coverage-functions --test-coverage-include
+    --test-coverage-lines --test-global-setup --test-name-pattern --test-reporter
+    --test-reporter-destination --test-rerun-failures --test-shard --test-skip-pattern --test-timeout --title
+    --tls-cipher-list --tls-keylog --trace-event-categories --trace-event-file-pattern --trace-require-module
+    --unhandled-rejections --use-largepages --v8-pool-size --watch-kill-signal --watch-path -C -e -r
+""".split())
+NODE_GLOB_RE = re.compile(r"[*?\[{]|[@!+]\(")
 
 
 def node_test_file(a: str) -> bool:
     """One explicitly named file for `node --test`: a test file, or an acceptance script (*-acceptance.mjs, .cjs, .js,
     .ts) that is not a verify script. A glob is never one file."""
-    if any(c in a for c in "*?[{"):
+    if NODE_GLOB_RE.search(a):
         return False
     name = a.replace("\\", "/").rsplit("/", 1)[-1]
     return looks_like_test(a) or (bool(re.search(r"-acceptance\.(?:mjs|cjs|js|ts)$", name, re.I))
@@ -336,9 +349,12 @@ def node_test_is_named(args: list[str]) -> bool:
     more file or glob, also the word after an option, so there nothing is skipped as an option's value."""
     i = 0
     while i < len(args) and is_flag(args[i]):
+        if args[i] == "--":  # every word after it is a file
+            i += 1
+            break
         i += 2 if args[i] in NODE_VALUE_FLAGS else 1
     files = args[i:]
-    return bool(files) and all(node_test_file(a) or (is_flag(a) and not any(c in a for c in "*?[{")) for a in files)
+    return bool(files) and all(node_test_file(a) or (is_flag(a) and not NODE_GLOB_RE.search(a)) for a in files)
 
 
 def script_runtime(b: str, rest: list[str], cwd: str) -> list[tuple]:
