@@ -87,9 +87,11 @@ HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:\"([^\"]+)\"|'([^']+)'|\\?([A-Z
 class Cwd(str):
     """A working directory; `.given` is True when it came from a cd / git -C target in the command (not the session cwd),
     `.unknown` when that target could not be read (`cd $DIR`, `cd -`). The mark is set where the target is read and is
-    never guessed from the text: a folder really named `$DIR` may exist beside the one the shell goes to."""
+    never guessed from the text: a folder really named `$DIR` may exist beside the one the shell goes to. `.plain` asks
+    for the plain reading of the command, see findings_of."""
     given = False
     unknown = False
+    plain = False
 
 
 class PushDetail(str):
@@ -245,7 +247,7 @@ def drop_redirects(seg: str) -> str:
     """Remove unquoted redirections from one command segment: they are not arguments of the command. A quoted `>`
     or a word that only contains `>` stays, so it cannot hide a real argument. A segment that names git is left as
     it is: a push with a redirection is not the accepted push form, and a redirection could empty a git file."""
-    if re.search(r"(?i)\bgit(\.exe)?\b", seg):
+    if re.search(r"(?i)\bgit(\.exe)?\b", seg.replace(SUBST, "x")):
         return seg
     raws = RAW_TOKEN_RE.findall(seg)
     out, i = [], 0
@@ -376,9 +378,10 @@ def node_options(args: list[str]) -> tuple[list[tuple[str, str | None, bool]], l
     first other word or `--`."""
     opts, i = [], 0
     while i < len(args) and is_flag(args[i]):
-        name, eq, value = args[i].partition("=")
+        word = args[i]
+        name, eq, value = word.partition("=")
         i += 1
-        if name == "--":
+        if word == "--":
             break
         if not eq and name in NODE_VALUE_FLAGS:
             opts.append((name, args[i] if i < len(args) else "", True))
@@ -394,22 +397,21 @@ def node_test_is_named(args: list[str], cwd: str) -> bool:
     variable vanishes, PowerShell splits a comma list) moves the words after it, so it names nothing for sure."""
     opts, files = node_options(args)
     if any(value is not None and (VAR_REF_RE.search(value) or (separate and re.search(r"^\S*,\S*$", value))
-                                 or (name in NODE_PLAIN_VALUE_FLAGS and NODE_GLOB_RE.search(value)))
+                                 or (name in NODE_PLAIN_VALUE_FLAGS and (is_flag(value) or NODE_GLOB_RE.search(value))))
            for name, value, separate in opts):
         return False
     return bool(files) and all(node_test_file(a, cwd) for a in files)
 
 
-def node_run_script(args: list[str]) -> str | None:
-    """The package.json script of `node --run <script>`, or None."""
-    return next((value or "" for name, value, _separate in node_options(args)[0] if name == "--run"), None)
+def node_run_scripts(args: list[str]) -> list[str]:
+    """The package.json scripts named by `node --run <script>`; Node runs the last one of a repeated --run."""
+    return [value or "" for name, value, _separate in node_options(args)[0] if name == "--run"]
 
 
 def script_runtime(b: str, rest: list[str], cwd: str) -> list[tuple]:
     """node / tsx / ts-node / deno: their own test runners, verify scripts and test scripts run by path."""
     plain = skip_flags(rest, {"-r", "--require", "--loader", "--import", "--env-file"})
-    run = node_run_script(rest) if b == "node" else None
-    if run is not None:
+    for run in node_run_scripts(rest) if b == "node" else ():
         kind = "test" if VAR_REF_RE.search(run) else script_kind(run)
         if kind:
             return [("full-test" if kind == "test" else kind, f"node --run {run}", cwd)]
@@ -504,7 +506,7 @@ def read_dir(target: str, cur: str) -> Cwd:
     # only the plain forms: `${PWD##*}` or `${HOME:-x}` is not the folder. The closing brace may be cut off by then.
     home_re = r"\$(?:env:)?(?:HOME|USERPROFILE)(?![\w:])|\$\{(?:env:)?(?:HOME|USERPROFILE)(?:\}|$)|%USERPROFILE%"
     pwd_re = r"\$PWD(?![\w:])|\$\{PWD(?:\}|$)"
-    left = re.sub(pwd_re, "", re.sub(home_re, "", t, flags=re.I))  # what is left must be readable as written
+    left = re.sub(pwd_re, "\0", re.sub(home_re, "\0", t, flags=re.I))  # what is left must be readable as written
     lost = getattr(cur, "unknown", False)
     unread = bool(re.search(r"[$`%*?\[{]|![^!]+!", left)) or t == "-" or bool(re.match(r"~[^/\\]", t)) or (lost and bool(re.search(pwd_re, t)))
     t = re.sub(home_re, lambda m: home.replace("\\", "/"), t, flags=re.I)
@@ -514,6 +516,14 @@ def read_dir(target: str, cur: str) -> Cwd:
     t = msys_path(t)
     # The path is always built from the current folder; whether the folder is known is said by the mark alone.
     return mk_cwd(os.path.normpath(os.path.join(str(cur), t)), True, unread or (lost and not os.path.isabs(t)))
+
+
+def folder(target: str, cur: str) -> Cwd:
+    if not getattr(cur, "plain", False):
+        return read_dir(target, cur)
+    c = resolve_dir(target, cur)
+    c.plain = True
+    return c
 
 
 def script_kind(name: str) -> str:
@@ -630,10 +640,10 @@ def classify_plain(tokens: list[str], cwd: str, depth: int = 0, command_env: boo
         while i < len(rest):
             a = rest[i]
             if a == "-C" and i + 1 < len(rest):
-                gcwd = read_dir(rest[i + 1], gcwd)
+                gcwd = folder(rest[i + 1], gcwd)
                 i += 2
             elif a.startswith("-C") and len(a) > 2:
-                gcwd = read_dir(a[2:], gcwd)
+                gcwd = folder(a[2:], gcwd)
                 i += 1
             elif a in ("-c", "--config-env") and i + 1 < len(rest):
                 config_override = True
@@ -852,20 +862,28 @@ def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -
         command = own_marks(command)
     found: list[tuple] = []
     cur = cwd
-    outer, inners = extract_subst(strip_heredocs(command), SUBST)
+    plain = getattr(cwd, "plain", False)
+    outer, inners = extract_subst(strip_heredocs(command), "x" if plain else SUBST)
     segments = split_segments(outer)
     scoped_env = command_env or len(segments) > 1
     # a substitution runs where the shell is by then; after a `cd` in the same command that is not followed here
     moved = any(base(w[0]) in CD_WORDS for w in (clean_tokens(tokenize(seg)) for seg in segments) if w)
     for inner in inners:
-        found.extend(analyze(inner, mk_cwd(str(cwd), True, True) if moved else cwd, depth + 1, True))
+        found.extend(analyze(inner, mk_cwd(str(cwd), True, True) if moved and not plain else cwd, depth + 1, True))
     for seg in segments:
         toks = clean_tokens(tokenize(drop_redirects(seg)))
         toks = clean_tokens(strip_case(toks)) if toks else toks
         if not toks:
             continue
         b = base(toks[0])
-        if b in CD_WORDS:
+        if plain and b in ("cd", "pushd", "set-location", "sl", "chdir") and len(toks) > 1:
+            vals = [t for t in toks[1:] if not is_flag(t)]
+            if len(vals) > 1 and vals[0].lower() == "/d":
+                vals = vals[1:]
+            if vals:
+                cur = folder(vals[0], cur)
+            continue
+        if b in CD_WORDS and not plain:
             stop = next((k for k, t in enumerate(toks) if t.startswith("#") or re.match(r"\d*[<>]", t)), len(toks))
             vals = [t for k, t in enumerate(toks[1:stop]) if (t == "-" or not is_flag(t))
                     and not PS_COMMON_RE.fullmatch(toks[k])]  # not the value of -ErrorAction
@@ -874,20 +892,27 @@ def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -
             # no target is the home folder or none at all, two are an error in most shells, and popd goes to a folder
             # not written here: none of them is known
             known = len(vals) == 1 and b not in ("popd", "pop-location")
-            cur = read_dir(vals[0], cur) if known else mk_cwd(str(cur), True, True)
+            cur = folder(vals[0], cur) if known else mk_cwd(str(cur), True, True)
             continue
         found.extend(classify(toks, cur, depth, scoped_env))
-        if any(SUBST in t for t in toks):  # it may also be an ordinary word (`npm $(echo exec) eslint`): either reading refuses
-            word = classify([t.replace(SUBST, "x") for t in toks], cur, depth, scoped_env)
-            found.extend(f for f in word if f not in found)
     return found
+
+
+def findings_of(command: str, cwd: Cwd) -> list[tuple]:
+    """Two readings of one command, and a finding of either counts. The strict one knows a word or a folder nobody can
+    read; the plain one takes a substitution for an ordinary word (`npm $(echo exec) eslint` runs eslint) and a folder as
+    it is written. So the strict reading can only add refusals."""
+    found = analyze(command, cwd)
+    plain = mk_cwd(str(cwd), cwd.given)
+    plain.plain = True
+    return found + [f for f in analyze(command, plain) if f not in found]
 
 
 # ---- R2: ledger ----------------------------------------------------------------------------------------------------
 
 MISSING_LEDGER = "harness installed but ledger missing"
 GIT_FAILED = "git could not be run or timed out"  # or failed without saying what the folder is
-PUSH_BUDGET_S = 20.0  # all git calls of one push decision together; the client kills the hook after 30 s
+PUSH_BUDGET_S = 25.0  # all git calls of one push decision together; the client kills the hook after 30 s
 _push_deadline: list[float] = []  # set while decide() judges a push
 
 
@@ -1098,18 +1123,20 @@ def _outgoing_ledger_problems(cwd: str, led: Path, args: tuple[str, ...]) -> lis
     if active is not None:
         # The sprint review must match the integration state that is live now (MAJOR-03): TARGET is the remote's
         # current main/master tip and BASE is the merge-base of the outgoing commit with it.
-        live = _git(["ls-remote", remote, "refs/heads/main", "refs/heads/master"], cwd=cwd)
-        rows = [line.split() for line in live.stdout.splitlines()]
+        # One call for the tips and the default branch: a second round trip can use up the time budget.
+        live = _git(["ls-remote", "--symref", remote, "HEAD", "refs/heads/main", "refs/heads/master"], cwd=cwd)
+        if live.returncode == 124:
+            return ["the push decision ran out of time while reading the remote's main/master tip; try again"]
+        answer = [line.split() for line in live.stdout.splitlines()]
+        rows = [row for row in answer if len(row) == 2 and row[1] in ("refs/heads/main", "refs/heads/master")]
         if not live.returncode and len(rows) == 2:
             # Both main and master exist (a stale one left behind): the target is the remote's default branch,
             # read from its HEAD symref; anything else than exactly main or master fails closed.
-            head = _git(["ls-remote", "--symref", remote, "HEAD"], cwd=cwd)
-            ref = next((line.split()[1] for line in head.stdout.splitlines()
-                        if line.startswith("ref:") and len(line.split()) >= 3 and line.split()[2] == "HEAD"), "")
-            if head.returncode or ref not in ("refs/heads/main", "refs/heads/master"):
+            ref = next((row[1] for row in answer if len(row) == 3 and row[0] == "ref:" and row[2] == "HEAD"), "")
+            if ref not in ("refs/heads/main", "refs/heads/master"):
                 return ["the remote has both main and master and its default branch cannot be read as one of them"]
-            rows = [row for row in rows if len(row) == 2 and row[1] == ref]
-        if live.returncode or len(rows) != 1 or len(rows[0]) != 2 or not re.fullmatch(r"[0-9a-f]{40,64}", rows[0][0]):
+            rows = [row for row in rows if row[1] == ref]
+        if live.returncode or len(rows) != 1 or not re.fullmatch(r"[0-9a-f]{40,64}", rows[0][0]):
             return ["the remote's main/master tip cannot be read as exactly one ref"]
         tip = rows[0][0].lower()
         if tip != lines["target"]:
@@ -1267,7 +1294,7 @@ def decide(data: dict) -> str | None:
         return None
     agent = str(data.get("agent_type") or "")
     cwd = mk_cwd(str(data.get("cwd") or os.getcwd()), False)
-    findings = analyze(command, cwd)
+    findings = findings_of(command, cwd)
     for kind, detail, fcwd in findings:
         if kind == "full-test":
             return (f"{RULE4}: `{detail}` would run a whole test suite. Name the specific test file instead. " + ALTERNATIVE)

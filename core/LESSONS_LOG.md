@@ -1508,3 +1508,19 @@ Facts: the sprint's rule says nothing refused by main may become allowed; a revi
 
 ## 2026-12-31 - a shared parser was changed for one of its two users (FAILURE)
 Facts: seven commits and five review rounds of this sprint repaired effects of a parser change in evidence_guard.py, a hook the sprint did not need to touch. Root cause: the new behaviour was put into shared functions instead of the hook that needs it, and the lesson "undo the change for the caller that does not need it" was applied only half, by translating the mark back. Caught by: two whole-sprint reviews and a random command generator. Rule: give new behaviour of a shared function its own function or argument whose default is the old behaviour, so that the other callers have an empty diff; for a rule "nothing gets looser" run a random generator against the old version before the first review, not after the fifth.
+
+## 2026-12-31 — HK-NODERUN-1: one reading of a command cannot be both strict and backward compatible (FAILURE)
+
+- Kind: FAILURE
+- Facts: at 07afc8b the new reading replaced main's, and eight commands got through although the author's cases, the tests and 15000 generated commands were green. Two reviewers found them.
+- Root cause: the promise "nothing main refuses becomes allowed" rested on the new code repeating main's answer in every case. The generator did not build substitutions inside redirection targets, nor PowerShell common parameters.
+- Layer that missed it: author, tests and generator; the reviewers caught it.
+- Rule: when a guard gets a new parser, keep the old reading beside it and refuse when either refuses; then the promise holds by construction. Add each reviewer's command form to the generator, not only to the tests.
+
+## 2026-12-31 — HK-NODERUN-2: a time-out was reported as a wrong repository state (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the push check answered "default branch cannot be read" when its own time budget was used up. An agent of another project then edited the installed hook in place.
+- Root cause: the result code 124 of a used-up budget was handled like any other failed answer, and the check asked the same remote twice.
+- Layer that missed it: author and tests (they checked that a slow push is refused, not what the refusal says).
+- Rule: a refusal caused by a time limit names the time limit. Before an installation compare every installed hook with its old source; a difference is somebody's work, find its author and reason before overwriting it.

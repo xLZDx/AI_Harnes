@@ -500,5 +500,43 @@ def test_c25_run_tests_of_an_unnamed_script_is_refused_for_main_session_and_code
     check(("python x run-tests t1",), NOT_TEST_AGENTS, "may be run only by")
 
 
+# regressions of the reviews at 07afc8b: each command is refused for everyone
+PR_DENIED = "`gh pr create` is denied"
+REVIEW_REFUSED = {
+    # name: (command, text the reason must hold, session folder, tool)
+    "redirect_inside_npm": ("npm >git$(true) test", "", node_folder, "Bash"),
+    "redirect_before_pull_request": (">git$(true) " + PR, PR_DENIED, two_repos, "Bash"),
+    "variable_name_in_two_parts": ("cd $P${HOME}WD && node --test a.test.mjs", "", node_folder, "Bash"),
+    "option_with_no_name": ("node --test --=1 --require=a.test.mjs", "", node_folder, "Bash"),
+    "isolation_takes_the_next_option": ("node --test --test-isolation --require a.test.mjs", "", node_folder, "Bash"),
+    "set_location_error_action_first": ("Set-Location -ErrorAction Stop ../approved; gh pr create", PR_DENIED,
+                                        two_repos, "PowerShell"),
+    "cd_with_a_bundled_option": ("cd -ev e ../approved; gh pr create", PR_DENIED, two_repos, "Bash"),
+    "popd_with_words_before_npm": ("popd tools/teststand.py -- npm test", "", node_folder, "Bash"),
+}
+
+
+def _review_refused(command, needle, folder, tool):
+    check((command,), EVERYONE, needle, folder(), tool)
+
+
+for _name, _case in REVIEW_REFUSED.items():
+    globals()["test_c26_refused_" + _name] = functools.partial(_review_refused, *_case)
+
+
+def test_c26_control_named_runs_stay_allowed_for_each_test_agent():
+    check(("node --test --test-isolation none a.test.mjs", "node --test a.test.mjs > log_$(date).txt"), TEST_AGENTS,
+          None, node_folder())
+
+
+# criterion 1: Node runs the last value of a repeated --run
+def test_c1_the_last_value_of_a_repeated_node_run_is_refused_for_everyone():
+    check(("node --run build --run test", "node --run=build --run=lint", "node --run build --run $S"), EVERYONE, "")
+
+
+def test_c1_a_repeated_node_run_that_ends_in_an_allowed_script_stays_allowed():
+    check(("node --run build --run start", "node --run build -- --run test"), EVERYONE, None)
+
+
 if __name__ == "__main__":
     raise SystemExit(h.run_all(globals()))
