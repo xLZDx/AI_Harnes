@@ -364,9 +364,17 @@ def _reported_and_ended(log: Path, parent: str, entry: dict[str, Any]) -> bool:
             _warn(f"{entry.get('type')}: the delivery of its report was not recognised in its log; the run stays open")
         return False
 
-    def tasks(kind: str, pattern: re.Pattern) -> set[str]:
-        return {m for r in rows if r.get("type") == kind for m in pattern.findall(str(r.get("content") or ""))}
-    return tasks("GENERIC", TASK_STARTED_RE) <= tasks("SYSTEM_MESSAGE", TASK_ENDED_RE)
+    started, ended = set(), set()
+    for r in rows:
+        text = str(r.get("content") or "")
+        if r.get("type") == "GENERIC":
+            started.update(TASK_STARTED_RE.findall(text))
+        elif r.get("type") == "SYSTEM_MESSAGE":  # one message per row; a later one in its text is a quotation
+            end = TASK_ENDED_RE.match(text, max(0, text.find("[Message] timestamp=")))
+            ended.update([end.group(1)] if end else [])
+    if started - ended:
+        _warn(f"{entry.get('type')}: background tasks have no recorded end in its log; the run stays open")
+    return started <= ended
 
 
 def _finish_reported_child(payload: dict[str, Any]) -> None:

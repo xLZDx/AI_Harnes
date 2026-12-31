@@ -4,6 +4,7 @@ Run: python -I tests/test_hk_antigravity.py"""
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -38,9 +39,35 @@ def load(name, path):
     return _MODULES[name]
 
 
-def stamp(when=None):
-    """created_at of a log row: whole seconds, UTC."""
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if when is None else when))
+def sent_text(to, header="Created At: 2026-12-31T10:00:00Z\nCompleted At: 2026-12-31T10:00:00Z\n"):
+    """The client's own result row of a delivered send_message."""
+    return f'{header}Message sent to "{to}".'
+
+
+def planner(*calls, content=""):
+    return {"type": "PLANNER_RESPONSE", "status": "DONE", "content": content,
+            "tool_calls": [c if isinstance(c, dict) else {"name": c, "args": {}} for c in calls]}
+
+
+def send_call(to):
+    return {"name": "send_message", "args": {"Recipient": to, "Message": "Report."}}
+
+
+def generic(content, status="DONE"):
+    return {"type": "GENERIC", "status": status, "content": content}
+
+
+def task_end(task, sender=None):
+    return (f"[Message] timestamp=2026-12-31T10:00:00Z sender={sender or task} priority=MESSAGE_PRIORITY_LOW "
+            f'content=Task id "{task}" finished with result: ok')
+
+
+def system(content):
+    return {"type": "SYSTEM_MESSAGE", "status": "DONE", "content": content}
+
+
+ASK = {"type": "USER_INPUT", "status": "DONE", "content": "Run the named tests."}
+FINAL = {"type": "PLANNER_RESPONSE", "status": "DONE", "content": "Report sent."}
 
 
 def each(cases, fn):
@@ -68,12 +95,14 @@ class World:
         self.side = hv2.fresh("ag-side-" + name)  # outside the repo: state files must not look like product changes
         self.env = clean_env(self.side)
         self.adapter = hooks / "antigravity_adapter.py"
+        self.options = []  # --workspace-root <root> --rules-file <file>, as the registered hook passes them
 
     def log_path(self, conv):
         return self.side / "brain" / conv / ".system_generated" / "logs" / "transcript.jsonl"
 
     def hook(self, event, payload):
-        p = subprocess.run([PY, "-I", "-X", "utf8", str(self.adapter), event], input=json.dumps(payload),
+        p = subprocess.run([PY, "-I", "-X", "utf8", str(self.adapter), event, *self.options],
+                           input=json.dumps(payload),
                            capture_output=True, text=True, encoding="utf-8", env=self.env, timeout=60)
         assert p.returncode == 0, (event, p.returncode, p.stderr)
         self.err = p.stderr
@@ -121,21 +150,27 @@ class World:
         ledger = load("ledger_ag", SRC / "tools" / "ledger.py")
         return list(ledger._accepted_runs(self.runs(), role, os.path.normcase(str(self.repo.resolve()))))
 
-    def write_log(self, rows, child=CHILD, raw="", when=None):
+    def write_log(self, rows, child=CHILD, raw="", first=0):
         path = self.log_path(child)
         path.parent.mkdir(parents=True, exist_ok=True)
-        at = stamp(when)
-        text = "".join(json.dumps({"created_at": at, **r}) + "\n" for r in rows)
+        # created_at is in the real log; the adapter must not rely on it (step_index is the position)
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        text = "".join(json.dumps({"step_index": first + i, "created_at": at, **r}) + "\n" for i, r in enumerate(rows))
         path.write_text(text + raw, encoding="utf-8", newline="\n")
 
-    def child_log(self, child=CHILD, parent=PARENT, report=True, tail=None, raw="", work=(), when=None):
-        rows = [{"type": "USER_INPUT", "status": "DONE", "content": "Run the named tests."}]
-        rows += [{"type": "PLANNER_RESPONSE", "status": "DONE", "content": "", "tool_calls": [{"name": n}]}
-                 for n in (*work, "send_message")]
+    def append_log(self, rows, child=CHILD):
+        old = self.log_path(child).read_text(encoding="utf-8")
+        last = max(json.loads(x)["step_index"] for x in old.splitlines())
+        self.write_log(rows, child, first=last + 1)
+        new = self.log_path(child).read_text(encoding="utf-8")
+        self.log_path(child).write_text(old + new, encoding="utf-8", newline="\n")
+
+    def child_log(self, child=CHILD, parent=PARENT, report=True, tail=None, raw="", work=()):
+        rows = [ASK, *[planner(n) for n in work], planner(send_call(parent))]
         if report:
-            rows.append({"type": "GENERIC", "status": "DONE", "content": f'Message sent to "{parent}".'})
-        rows.append(tail or {"type": "PLANNER_RESPONSE", "status": "DONE", "content": "Report sent."})
-        self.write_log(rows, child, raw, when)
+            rows.append(generic(sent_text(parent)))
+        rows.append(tail or FINAL)
+        self.write_log(rows, child, raw)
 
 
 # ---------- AC1: the role in the command gate ----------
@@ -323,45 +358,89 @@ def test_a_product_change_during_the_run_is_not_accepted():
         assert w.accepted() == [], how
 
 
-def test_missed_stop_waits_for_background_tasks_and_for_the_report_of_the_last_turn():
-    task = f"{CHILD}/task-1"
-    line = f"Tool is running as a background task with task id: {task}"
-    ask = {"type": "USER_INPUT", "status": "DONE", "content": "Run."}
-    started = {"type": "GENERIC", "status": "DONE", "content": f"Command sent.\n{line}\nWait for it."}
-    quoted = {"type": "GENERIC", "status": "DONE", "content": f'12: note = "{line}"'}
-    ended = {"type": "SYSTEM_MESSAGE", "status": "DONE", "content": f'Task id "{task}" finished with result: ok'}
-    other = {**ended, "content": f'Task id "{CHILD}/task-2" finished with result: ok'}
-    sent = {"type": "GENERIC", "status": "DONE", "content": f'Message sent to "{PARENT}".'}
-    final = {"type": "PLANNER_RESPONSE", "status": "DONE", "content": "Done."}
-    cases = {"task-finished": ([ask, started, ended, sent, final], True),
-             "task-only-quoted": ([ask, quoted, sent, final], True),
-             "task-running": ([ask, started, sent, final], False),
-             "other-task-finished": ([ask, started, other, sent, final], False),
-             "report-before-system-message": ([ask, sent, ended, final], False),
-             "report-before-new-input": ([ask, sent, ask, final], False),
-             "no-input-row": ([sent, final], False)}
-
+def closes(cases, prefix):
+    """Each case: log rows of a first run and whether the parent's next command may confirm it."""
     def one(name):
         rows, closed = cases[name]
-        w = World("bg-" + name)
+        w = World(f"{prefix}-{name}")
         w.spawn()
         w.write_log(rows)
-        w.command(PARENT, "git status")
-        assert len(w.accepted()) == int(closed), (name, w.runs())
+        assert w.command(PARENT, "git status") == "allow", name
+        assert len(w.accepted()) == int(closed), (name, w.runs(), w.err)
+        assert bool(w.runs()[0].get("stop")) is closed, (name, w.runs())
+        if name in ("task-running", "other-task-finished", "quoted-line"):
+            assert "[agent]" in w.err and "no recorded end" in w.err, (name, w.err)
+        if closed:
+            assert "no recorded end" not in w.err, (name, w.err)
     each(cases, one)
 
 
-def test_only_log_rows_since_the_second_of_the_start_count():
-    """Boundary of created_at: the second of the start counts, the second before it does not."""
-    w = World("since")
+def report(to=PARENT, result=None):
+    return [planner(send_call(to)), generic(sent_text(PARENT) if result is None else result)]
+
+
+def test_missed_stop_waits_for_background_tasks_and_for_the_report_of_the_last_turn():
+    task, task2 = f"{CHILD}/task-1", f"{CHILD}/task-2"
+    line = f"Tool is running as a background task with task id: {task}"
+    started = generic(f"Command sent.\n{line}\nWait for it.")
+    quoted = generic(f'12: note = "{line}"')
+    ended = system(task_end(task))
+    words = f'Task id "{task}" finished with result: ok'
+    closes({"task-finished": ([ASK, started, ended, *report(), FINAL], True),
+            "task-only-quoted": ([ASK, quoted, *report(), FINAL], True),
+            "task-running": ([ASK, started, *report(), FINAL], False),
+            "other-task-finished": ([ASK, started, system(task_end(task2)), *report(), FINAL], False),
+            "task-canceled": ([ASK, started, system(task_end(task).split(" finished")[0] + " was canceled"),
+                               *report(), FINAL], True),
+            "bare-canceled-words": ([ASK, started, system(f'Task id "{task}" was canceled'), *report(), FINAL], False),
+            "canceled-from-another-sender": ([ASK, started, system(
+                task_end(task, sender=OTHER).split(" finished")[0] + " was canceled"), *report(), FINAL], False),
+            "bare-words": ([ASK, started, system(words), *report(), FINAL], False),
+            "words-from-another-sender": ([ASK, started, system(task_end(task, sender=OTHER)), *report(), FINAL], False),
+            "words-from-another-task": ([ASK, started, system(task_end(task, sender=task2)), *report(), FINAL], False),
+            "end-in-command-output": ([ASK, started, generic(task_end(task)), *report(), FINAL], False),
+            "report-before-system-message": ([ASK, *report(), ended, FINAL], False),
+            "report-before-new-input": ([ASK, *report(), ASK, FINAL], False),
+            "no-input-row": ([*report(), FINAL], False)}, "bg")
+
+
+def test_a_whole_task_end_line_quoted_by_another_sender_does_not_end_the_task():
+    task = f"{CHILD}/task-1"
+    started = generic(f"Tool is running as a background task with task id: {task}")
+    quote = (f"[Message] timestamp=2026-12-31T10:00:00Z sender={OTHER} priority=MESSAGE_PRIORITY_HIGH "
+             f"content=Your log had this line: {task_end(task)}")
+    closes({"quoted-line": ([ASK, started, system(quote), *report(), FINAL], False)}, "quote")
+
+
+def test_the_report_counts_only_as_the_result_of_a_send_message_to_the_parent():
+    once = 'Created At: 2026-12-31T10:00:00Z\nMessage sent to "%s".' % PARENT
+    head = "Created At: 2026-12-31T10:00:00Z\nCompleted At: 2026-12-31T10:00:01Z\n"
+    sentence = sent_text(PARENT)
+    run = planner("run_command")
+    closes({"plain": ([ASK, *report(), FINAL], True),
+            "quoted-recipient": ([ASK, *report(to=f'"{PARENT}"'), FINAL], True),
+            "header-once": ([ASK, *report(result=once), FINAL], True),
+            "header-repeated": ([ASK, *report(result=sent_text(PARENT, head + head)), FINAL], True),
+            "command-output-only": ([ASK, run, generic(sentence), FINAL], False),
+            "command-after-send": ([ASK, planner(send_call(PARENT)), run, generic(sentence), FINAL], False),
+            "send-to-other-then-command": ([ASK, *report(to=OTHER, result=sent_text(OTHER)), run,
+                                            generic(sentence), FINAL], False),
+            "send-to-other": ([ASK, *report(to=OTHER, result=sent_text(OTHER)), FINAL], False),
+            "send-to-other-result-names-parent": ([ASK, *report(to=OTHER), FINAL], False),
+            "send-to-parent-result-names-other": ([ASK, *report(result=sent_text(OTHER)), FINAL], False),
+            "no-header": ([ASK, *report(result=f'Message sent to "{PARENT}".'), FINAL], False),
+            "text-before": ([ASK, *report(result=head + "output:\n" + f'Message sent to "{PARENT}".'), FINAL], False),
+            "text-after": ([ASK, *report(result=sentence + "\nbut it failed"), FINAL], False),
+            "not-done": ([ASK, planner(send_call(PARENT)), generic(sentence, "ERROR"), FINAL], False)}, "report")
+
+
+def test_rows_are_placed_by_step_index_not_by_their_time():
+    w = World("no-clock")
     w.spawn()
-    (run,) = w.runs()
-    w.child_log(when=int(run["start"]) - 1)
+    old = {"created_at": "2001-01-01T00:00:00Z"}
+    w.write_log([{**r, **old} for r in (ASK, *report(), FINAL)])
     w.command(PARENT, "git status")
-    assert w.accepted() == [], ("an older report closed the run", w.runs())
-    w.child_log(when=int(run["start"]))
-    w.command(PARENT, "git status")
-    assert len(w.accepted()) == 1, w.runs()
+    assert len(w.accepted()) == 1, ("a first run counts all its rows, whatever their time", w.runs(), w.err)
 
 
 def test_missed_stop_closes_one_child_per_allowed_command_only():
@@ -416,23 +495,30 @@ def send(w, conv, recipient, call_id="msg-1"):
     assert w.hook("PreToolUse", payload) == {"decision": "allow"}, "send_message is always allowed"
 
 
-def resumed(name, recipient=CHILD):
-    """A first run ended by its Stop, its report in the log from before the message, then one new run."""
-    w = World(name)
+def first_run(name, hooks=HOOKS):
+    """A first run ended by its Stop, its complete report in the log."""
+    w = World(name, hooks=hooks)
     w.spawn()
     w.child_log(work=("run_command",))
     w.stop()
     assert len(w.accepted()) == 1, ("a first run needs no log work for Stop", w.runs())
-    time.sleep(1.1)  # the log keeps whole seconds: the old report must be older than the new start
+    return w
+
+
+def resumed(name, recipient=CHILD, hooks=HOOKS):
+    """first_run, then at once (same second) a message from the parent."""
+    w = first_run(name, hooks)
     send(w, PARENT, recipient)
     return w
 
 
-def new_turn(w, *work):
+def turn(*work):
     """The message arrived in the child's log, it used these tools, reported and answered."""
-    old = w.log_path(CHILD).read_text(encoding="utf-8")
-    w.child_log(work=work)
-    w.log_path(CHILD).write_text(old + w.log_path(CHILD).read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+    return [system("Run again."), *[planner(n) for n in work], *report(), FINAL]
+
+
+def new_turn(w, *work):
+    w.append_log(turn(*work))
 
 
 def test_a_message_to_a_finished_child_starts_one_new_run():
@@ -470,6 +556,126 @@ def test_a_resumed_run_counts_only_with_new_work():
     each(cases, one)
 
 
+def test_a_resume_right_after_the_end_is_not_confirmed_by_the_old_log():
+    w = resumed("same-second")
+    for _ in range(2):
+        assert w.command(PARENT, "git status") == "allow"
+    assert len(w.runs()) == 2 and not w.runs()[-1].get("stop"), ("the old report closed the new run", w.runs())
+    assert len(w.accepted()) == 1, w.runs()
+    w.stop()
+    run = w.runs()[-1]
+    assert run.get("stop") and run.get("status") == "unconfirmed" and len(w.accepted()) == 1, (run, w.err)
+
+
+def test_rows_between_the_resume_and_the_message_do_not_count():
+    """The tail of the old turn may be written after the resume: only rows from the incoming message count."""
+    tail = [planner("run_command"), *report(), FINAL]
+    for how in ("stop", "log"):
+        w = resumed(f"tail-{how}")
+        w.append_log(tail)
+        w.command(PARENT, "git status")
+        assert not w.runs()[-1].get("stop"), ("closed before the message arrived", how, w.runs())
+        w.append_log(turn())  # the message arrives; the child only talks
+        if how == "stop":
+            w.stop()
+        else:
+            w.command(PARENT, "git status")
+        run = w.runs()[-1]
+        assert run.get("stop") and run.get("status") == "unconfirmed" and len(w.accepted()) == 1, (how, run, w.err)
+
+
+def test_a_log_not_read_at_the_resume_can_never_confirm_that_run():
+    def one(case):
+        how, broken = case
+        w = first_run(f"noread-{how}-{broken}")
+        good = w.log_path(CHILD).read_text(encoding="utf-8")
+        if broken == "missing":
+            w.log_path(CHILD).unlink()
+        else:
+            w.log_path(CHILD).write_text(good + "{half", encoding="utf-8", newline="\n")
+        send(w, PARENT, CHILD)
+        assert "cannot be confirmed" in w.err, (case, w.err)
+        w.log_path(CHILD).write_text(good, encoding="utf-8", newline="\n")
+        new_turn(w, "run_command")  # readable again, with real new work
+        if how == "stop":
+            w.stop()
+        else:
+            w.command(PARENT, "git status")
+        assert len(w.runs()) == 2 and len(w.accepted()) == 1, (case, w.runs(), w.err)
+    each([(h, b) for h in ("stop", "log") for b in ("missing", "half-written")], one)
+
+
+def test_a_second_message_replaces_only_a_run_whose_message_never_came():
+    w = resumed("twice")
+    waiting = w.runs()
+    send(w, PARENT, CHILD)  # the same call id again
+    assert w.runs() == waiting, w.runs()
+    send(w, PARENT, CHILD, call_id="msg-2")
+    runs = w.runs()
+    assert len(runs) == 3, runs
+    assert runs[1].get("stop") and runs[1].get("status") == "failed", runs[1]
+    assert not runs[2].get("stop") and len(w.accepted()) == 1, runs[2]
+    w.append_log([system("Run again.")])  # the message arrived: a further one changes nothing
+    before = w.runs()
+    send(w, PARENT, CHILD, call_id="msg-3")
+    assert w.runs() == before, w.runs()
+    w.append_log([planner("run_command"), *report(), FINAL])
+    w.stop()
+    assert len(w.runs()) == 3 and len(w.accepted()) == 2, (w.runs(), w.err)
+
+
+def test_the_next_message_replaces_a_run_whose_log_was_not_read_at_the_resume():
+    def one(broken):
+        w = first_run(f"replace-{broken}")
+        good = w.log_path(CHILD).read_text(encoding="utf-8")
+        if broken == "missing":
+            w.log_path(CHILD).unlink()
+        else:
+            w.log_path(CHILD).write_text(good + "{half", encoding="utf-8", newline="\n")
+        send(w, PARENT, CHILD)
+        w.log_path(CHILD).write_text(good, encoding="utf-8", newline="\n")
+        before = w.runs()
+        send(w, PARENT, CHILD)  # the same call id again
+        assert w.runs() == before, (broken, w.runs())
+        send(w, PARENT, CHILD, call_id="msg-2")
+        runs = w.runs()
+        assert len(runs) == 3, (broken, runs, w.err)
+        assert runs[1].get("stop") and runs[1].get("status") == "failed", (broken, runs[1])
+        assert not runs[2].get("stop") and len(w.accepted()) == 1, (broken, runs[2])
+        new_turn(w, "run_command")
+        w.stop()
+        assert len(w.accepted()) == 2, (broken, w.runs(), w.err)
+        assert w.accepted()[-1]["tool_use_id"] == runs[2]["tool_use_id"], (broken, w.runs())
+    each(("missing", "half-written"), one)
+
+
+def test_a_child_with_an_open_subagent_of_its_own_is_not_ended_by_the_log_check():
+    w = World("grandchild")
+    w.spawn()
+    w.spawn(CHILD2, "e2e-runner", parent=CHILD, call_id="call-2")
+    w.child_log()
+    for _ in range(2):
+        assert w.command(PARENT, "git status") == "allow"
+    assert not [r for r in w.runs() if r.get("stop")], w.runs()
+    w.stop(CHILD2)
+    w.command(PARENT, "git status")
+    assert [r["agent_id"] for r in w.accepted()] == [CHILD], (w.runs(), w.err)
+
+
+def test_an_unrecognised_delivery_row_leaves_the_run_open_and_says_so():
+    def one(case):
+        name, rows, said = case
+        w = World("delivery-" + name)
+        w.spawn()
+        w.write_log(rows)
+        assert w.command(PARENT, "git status") == "allow"
+        assert not w.runs()[0].get("stop"), (name, w.runs())
+        assert ("was not recognised" in w.err and "[agent]" in w.err) is said, (name, w.err)
+    each([("other-form", [ASK, *report(result=f"Delivered your message to {PARENT}."), FINAL], True),
+          ("no-header", [ASK, *report(result=f'Message sent to "{PARENT}".'), FINAL], True),
+          ("sent-to-other", [ASK, *report(to=OTHER, result="Delivered."), FINAL], False)], one)
+
+
 def test_other_messages_start_nothing():
     w = World("no-resume")
     w.spawn()
@@ -505,6 +711,125 @@ def test_unreadable_state_refuses_test_commands_only():
             assert w.command(conv, "git status") == "allow", (name, conv)
         send(w, PARENT, CHILD)
     each(("active", "history"), one)
+
+
+# ---------- limits of the log check ----------
+def hook_copy(name):
+    """A private copy of the hooks, in the layout of the source tree (they look for tools/route.py beside them). One
+    world uses one copy from start to end: a test changes a limit by rewriting the constant in it."""
+    tree = hv2.fresh("ag-hooks-" + name)
+    folder = tree / "harness" / "hooks"
+    ignore = shutil.ignore_patterns("__pycache__")
+    shutil.copytree(HOOKS, folder, ignore=ignore)
+    shutil.copytree(SRC / "tools", tree / "tools", ignore=ignore)
+    return folder
+
+
+def set_limit(hooks, constant, value):
+    """Set one limit of the copied adapter; returns the earlier value."""
+    path = hooks / "antigravity_adapter.py"
+    text = path.read_text(encoding="utf-8")
+    old = re.search(rf"(?m)^{constant} = (.*)$", text)
+    assert old, f"the adapter has no constant {constant}"
+    path.write_text(text[:old.start(1)] + value + text[old.end(1):], encoding="utf-8", newline="\n")
+    return old.group(1)
+
+
+def test_the_log_check_stops_at_its_time_limit():
+    hooks = hook_copy("time")
+    w = World("time-limit", hooks=hooks)
+    w.spawn()
+    w.child_log()
+    real = set_limit(hooks, "RECOVERY_S", "-1.0")  # the time is used up before the first log
+    assert w.command(PARENT, "git status") == "allow"
+    assert "[agent]" in w.err and "not every open subagent was checked" in w.err, w.err
+    assert not w.runs()[0].get("stop") and w.accepted() == [], w.runs()
+    set_limit(hooks, "RECOVERY_S", real)  # the same state and log with the real limit
+    w.command(PARENT, "git status")
+    assert len(w.accepted()) == 1, ("control: the log itself proves the end", w.runs(), w.err)
+
+
+def test_a_log_over_the_size_limit_is_refused():
+    hooks = hook_copy("size")
+    w = World("size-limit", hooks=hooks)
+    w.spawn()
+    w.child_log()
+    real = set_limit(hooks, "CHILD_LOG_MAX", "64")
+    assert w.command(PARENT, "git status") == "allow"
+    assert "[agent]" in w.err and "too large" in w.err, w.err
+    assert not w.runs()[0].get("stop") and w.accepted() == [], w.runs()
+    set_limit(hooks, "CHILD_LOG_MAX", real)
+    w.command(PARENT, "git status")
+    assert len(w.accepted()) == 1, ("control", w.runs(), w.err)
+
+    # a resumed run whose log is too large at its Stop, then one whose log is too large at the resume
+    r = resumed("size-resume", hooks=hooks)
+    new_turn(r, "run_command")
+    set_limit(hooks, "CHILD_LOG_MAX", "64")
+    r.stop()
+    run = r.runs()[-1]
+    assert run.get("stop") and run.get("status") == "unconfirmed" and len(r.accepted()) == 1, (run, r.err)
+    assert "too large" in r.err, r.err
+
+    set_limit(hooks, "CHILD_LOG_MAX", real)
+    n = first_run("size-mark", hooks=hooks)
+    set_limit(hooks, "CHILD_LOG_MAX", "64")
+    send(n, PARENT, CHILD)
+    assert "cannot be confirmed" in n.err, n.err
+    set_limit(hooks, "CHILD_LOG_MAX", real)
+    new_turn(n, "run_command")
+    n.stop()
+    assert len(n.runs()) == 2 and len(n.accepted()) == 1, ("oversized at the resume", n.runs(), n.err)
+
+
+# ---------- the registered form: --workspace-root ----------
+def test_stop_is_judged_by_the_recorded_run_outside_the_workspace_root():
+    w = World("outside-root")
+    rules = w.side / "rules.md"
+    rules.write_text("rules\n", encoding="utf-8")
+    w.options = ["--workspace-root", str(w.repo), "--rules-file", str(rules)]
+    w.spawn()
+    elsewhere = str(hv2.mk_repo("ag-outside"))
+    moved = {"cwd": elsewhere, "workspacePaths": [elsewhere]}
+    end = {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True, "error": ""}
+    before = w.runs()
+    assert w.hook("Stop", {**w.base("Stop", OTHER), **moved, **end}) == {}
+    assert w.runs() == before, ("an unknown conversation outside the root", w.runs())
+
+    def outside(line):
+        return w.hook("PreToolUse", {**w.base("PreToolUse", PARENT), **moved, "toolCall": {
+            "id": "cmd-9", "name": "run_command", "args": {"CommandLine": line}}})
+
+    assert w.command(PARENT, "npm test") == "deny", "control: inside the root the gate applies"
+    assert outside("npm test") == {"decision": "allow"} and w.runs() == before
+    assert w.hook("Stop", {**w.base("Stop", CHILD), **moved, **end}) == {}
+    assert len(w.accepted()) == 1, w.runs()
+
+
+# ---------- push ----------
+def test_git_push_without_approval_is_denied_for_every_conversation():
+    w = World("push")
+    bare = hv2.fresh("ag-push-origin")
+    assert hv2.git(bare, "init", "-q", "--bare").rc == 0
+    assert hv2.git(w.repo, "checkout", "-q", "-b", "sprint/s1").rc == 0
+    sha = hv2.head(w.repo)
+    assert hv2.git(w.repo, "remote", "add", "origin", bare.as_uri()).rc == 0
+    (w.repo / ".git" / "info" / "exclude").write_text(".harness/\n", encoding="utf-8")
+    (w.repo / ".harness").mkdir()
+    (w.repo / ".harness" / "ledger.json").write_text(json.dumps({
+        "project": "proj", "sprints": [{"id": "S1", "state": "active", "branch": "sprint/s1",
+                                        "tasks": [{"id": "S1-T1", "state": "verified"}]}]}), encoding="utf-8")
+    line = f"git push --no-follow-tags --recurse-submodules=no {bare.as_uri()} {sha}:refs/heads/sprint/s1"
+    kids = {"main": PARENT}
+    for i, type_name in enumerate((*TESTERS, "code-reviewer")):
+        kids[type_name] = f"7777777{i}-eeee-4eee-8eee-00000000000{i}"
+        w.spawn(kids[type_name], type_name, "Agent", call_id=f"call-{i}")
+    for who, conv in kids.items():
+        payload = {**w.base("PreToolUse", conv),
+                   "toolCall": {"id": "cmd-1", "name": "run_command", "args": {"CommandLine": line}}}
+        out = w.hook("PreToolUse", payload)
+        assert out["decision"] == "deny" and "GPT-PM approval" in out["reason"], (who, out)
+        assert "Missing: no correlated GPT-PM approval" in out["reason"], (who, out)
 
 
 # ---------- AC8: the model rule in the built Antigravity rule file ----------

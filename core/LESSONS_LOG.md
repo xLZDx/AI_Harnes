@@ -1448,3 +1448,6 @@ Facts: "newer than the start" was checked with whole-second times, so an old rep
 
 ## 2026-12-31 - agents were started before the commit they had to review (SHORTCOMING)
 Facts: commit, test agent and three reviewers were launched in one step; a gate stopped the commit, so the reviewers found no diff file and their runs cannot count for the commit. Root cause: dependent steps were sent as independent ones. Caught by: the gate and the reviewers' reports. Rule: start reviewers only after the commit command has returned its hash.
+
+## 2026-12-31 - a stale helper script changed three unrelated test files (SHORTCOMING)
+Facts: a hook blocked the command that wrote add.py, the next command ran an older add.py of the same name from the shared scratch folder. Root cause: writing and running a helper were separate commands with a reused file name. Caught by: git status before the commit. Rule: give every helper script a new name, and look at git status for files the task does not own before each commit.
