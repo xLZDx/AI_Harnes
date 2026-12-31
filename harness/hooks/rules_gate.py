@@ -77,7 +77,9 @@ TEST_VFLAGS = {"-c", "--config", "--configLoader", "-p", "--plugin", "--rootdir"
 LEAD_KW = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "(", "}", ")", "fi", "done", "esac", ";;"}
 TEST_DIRS = {"tests", "__tests__"}
 VAR_REF_RE = re.compile(r"\$[A-Za-z_{(@*0-9]|%[A-Za-z_]\w*%|^![A-Za-z_]\w*!$")  # sh, PowerShell, cmd
-SUBST = "$_SUBST_"  # what extract_subst leaves in place of $(...) and backticks: a word nobody can read, like a variable
+# What extract_subst leaves in place of $(...) and backticks: a word nobody can read, like a variable. It holds a control
+# character that own_marks takes out of the command text first, so nothing written in a command can pass for it.
+SUBST = "$_\x01SUBST_"
 VAR_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:\"([^\"]+)\"|'([^']+)'|\\?([A-Za-z_][\w.-]*))")
 
@@ -765,6 +767,11 @@ def classify_runner(b: str, rest: list[str], cwd: str) -> list[tuple]:
     return []
 
 
+def own_marks(command: str) -> str:
+    """The command as given by the caller, unable to hold the mark SUBST."""
+    return command.replace("\x01", "\x02")
+
+
 def extract_subst(cmd: str) -> tuple[str, list[str]]:
     """Command substitutions $(...) and `...` (active outside single quotes, also inside double quotes): return the command
     with each replaced by a placeholder, and the inner command texts to analyse on their own."""
@@ -822,6 +829,8 @@ CD_WORDS = ("cd", "pushd", "popd", "set-location", "push-location", "pop-locatio
 def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -> list[tuple]:
     if depth > 3:
         return [("full-test", "command nested deeper than 3 levels (substitution or shell -c) cannot be analysed; split it into plain commands", cwd)]
+    if not depth:
+        command = own_marks(command)
     found: list[tuple] = []
     cur = cwd
     outer, inners = extract_subst(strip_heredocs(command))
@@ -1006,11 +1015,11 @@ def push_problems(cwd: str, fallback: str = "", args: tuple[str, ...] | None = N
     led, why = _safe_find_ledger(cwd)
     if led is None and why == "not a git repository" and getattr(cwd, "given", False):
         if args is not None:
-            return [f"the explicit push target `{str(cwd)[:120]}` cannot be resolved to a git repository; session-repository fallback is denied"]
+            return [f"the explicit push target `{str(cwd).replace(SUBST, '$(...)')[:120]}` cannot be resolved to a git repository; session-repository fallback is denied"]
         # an unknown folder can be any repository, so the session's ledger says nothing about it
         led, why2 = _safe_find_ledger(fallback) if fallback and not getattr(cwd, "unknown", False) else (None, "")
         if led is None:
-            return [f"the push target `{str(cwd)[:120]}` cannot be resolved to a git repository (use a plain absolute path "
+            return [f"the push target `{str(cwd).replace(SUBST, '$(...)')[:120]}` cannot be resolved to a git repository (use a plain absolute path "
                     "or run the command from the repository)"]
         cwd = fallback
         why = why2

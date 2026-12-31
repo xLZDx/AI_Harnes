@@ -478,5 +478,42 @@ def test_e2_a_substitution_outside_protected_folders_or_in_a_read_is_allowed():
     check(bash, SUBST_ALLOWED, False)
 
 
+# a text that looks like the mark the hook puts in place of a substitution is the user's own text
+_g = importlib.util.spec_from_file_location("rules_gate_mark", HOOK.parent / "rules_gate.py")
+gate = importlib.util.module_from_spec(_g)
+_g.loader.exec_module(gate)
+
+LOOKALIKE_DENIED = (
+    "rm $_SUBST_.claude/settings.json",
+    "rm $_SUBST_/.harness/ledger.json",
+    'bash -c "rm \\$_SUBST_.claude/settings.json"',
+    f"rm {gate.SUBST}/.harness/ledger.json",
+    "rm .harness-tools/$(echo ledger.py)",
+)
+
+
+def test_e2_a_literal_that_looks_like_the_substitution_mark_is_judged_as_written():
+    check(bash, LOOKALIKE_DENIED, True)
+
+
+def test_e2_a_literal_mark_outside_protected_folders_is_allowed():
+    check(bash, ["rm out/$_SUBST_/a.txt"], False)
+
+
+# the repository's own hooks folder is an allowed value of core.hooksPath only in a known repository
+OWN_HOOKS = posix(REPO) + "/.harness-tools/githooks"
+
+
+def test_e2_the_own_hooks_path_in_an_unknown_repository_is_denied():
+    check(bash, [f"git -C $X/.. config core.hooksPath {OWN_HOOKS}",
+                 f"cd - && cd .. && git config core.hooksPath {OWN_HOOKS}",
+                 f"git -C $X/.. -c core.hooksPath={OWN_HOOKS} status"], True)
+
+
+def test_e2_the_own_hooks_path_in_a_known_repository_is_allowed():
+    check(bash, [f"git config core.hooksPath {OWN_HOOKS}",
+                 f"git -C {posix(REPO)} config core.hooksPath {OWN_HOOKS}"], False)
+
+
 if __name__ == "__main__":
     sys.exit(h.run_all(globals()))

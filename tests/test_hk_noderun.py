@@ -431,5 +431,14 @@ def test_c20_set_location_with_two_folders_is_refused_for_everyone():
     check(("Set-Location sub other; node --test a.test.mjs",), EVERYONE, SUITE, sub_folder(), "PowerShell")
 
 
+# the mark of a substitution typed by the user is not a file name
+TYPED_MARKS = tuple(command for mark in dict.fromkeys(("$_SUBST_", gate.SUBST))
+                    for command in (f"node --test {mark}", f"node --test --test-name-pattern {mark} a.test.mjs"))
+
+
+def test_c21_a_typed_substitution_mark_is_refused_for_everyone():
+    check(TYPED_MARKS, EVERYONE, SUITE, node_folder())
+
+
 if __name__ == "__main__":
     raise SystemExit(h.run_all(globals()))

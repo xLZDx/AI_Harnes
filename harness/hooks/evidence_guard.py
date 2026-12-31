@@ -731,6 +731,8 @@ def _main_hooks_dir(cwd: str) -> str | None:
 
 
 def _hookspath_allowed(value: str, cwd: str) -> bool:
+    if getattr(cwd, "unknown", False):  # which repository gets the setting is not known
+        return False
     want = _main_hooks_dir(cwd)
     return bool(want) and _forms(_expand(value, cwd))[-1] == want
 
@@ -825,13 +827,16 @@ def _git(guard: Guard, args: list[str], cwd: str):
 
 def analyze(guard: Guard, command: str, cwd: str, ps: bool, depth: int = 0):
     """(category, path) of the first protected write in the command, else None. Follows cd like rules_gate.analyze."""
-    from rules_gate import (SUBST, WRAPPERS, base, clean_tokens, extract_subst, is_flag, mk_cwd, split_segments,
+    from rules_gate import (SUBST, WRAPPERS, base, clean_tokens, extract_subst, is_flag, mk_cwd, own_marks,
+                            split_segments,
                             strip_heredocs, strip_wrapper, tokenize)
     if depth > MAX_DEPTH:
         log({"verdict": "deny", "where": "nesting limit"})
         return "nested", command[:80]
     guard.ps = ps
     cur = cwd
+    if not depth:
+        command = own_marks(command)
     outer, inners = extract_subst(strip_heredocs(_clean_shell_text(command, ps)))
     for inner in inners:
         try:

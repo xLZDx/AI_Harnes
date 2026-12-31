@@ -1502,3 +1502,6 @@ Facts: the placeholder change of 8ee0182 opened protected folders to `rm .harnes
 
 ## 2026-12-31 - three patches for one cause (SHORTCOMING)
 Facts: a new placeholder made for one hook changed the other hook that shares the parser; each review found another place, and each was patched alone. Root cause: the shared change was kept and its effects were repaired. Caught by: two fresh whole-sprint reviews. Rule: when a second defect comes from the same change, stop patching and undo the change for the caller that does not need it.
+
+## 2026-12-31 - a known break of the acceptance rule was sent for approval as minor (SHORTCOMING)
+Facts: the sprint's rule says nothing refused by main may become allowed; a reviewer named one command that breaks it, and it was sent to GPT-PM as an accepted minor point, which cost a round of about an hour. Root cause: the severity was judged by how likely the command is, not by the rule. Caught by: GPT-PM. Rule: a command that breaks an acceptance criterion is fixed before the approval request, however unlikely it is; an internal marker is built so that input cannot contain it.
