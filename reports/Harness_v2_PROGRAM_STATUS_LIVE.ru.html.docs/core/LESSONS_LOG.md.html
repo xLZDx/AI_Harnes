@@ -1435,4 +1435,7 @@ Facts: the first version of the log check accepted any earlier message plus a la
 
 ## 2026-12-31 - a proof was read without asking which run it belongs to (FAILURE)
 Facts: the fix that lets a resumed subagent count accepted the log of its earlier turn. Root cause: the new start was added without checking how the existing end check would read the old rows. Caught by: three reviewers, before delivery. Rule: evidence of an end must be newer than the start it closes; when a new way to start is added, test it against the leftovers of the previous run.
+
+## 2026-12-31 - tests of time-limited hooks fail on a busy machine (SHORTCOMING)
+Facts: the new test file needs 50-63 s instead of 30 s at 93-99 % CPU load, and more parallel cases lose the start snapshot of a run. Root cause: every case starts several hook processes that measure the repository within 8 s. Layer: test author. Rule: keep the parallelism of hook tests low and read a missing snapshot under load as a refused run, not as a product defect, until an idle run shows otherwise.
 </pre></main></body></html>
