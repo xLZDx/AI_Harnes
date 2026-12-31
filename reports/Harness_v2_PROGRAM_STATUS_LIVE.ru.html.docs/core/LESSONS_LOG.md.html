@@ -1507,4 +1507,9 @@ copy every field that command sets.
 Facts: the new cases run the real closing command on the ledger&#x27;s approval record, and the lost-head ones fail on the
 ledger before the fix. Why it worked: the closing command, not the test, decides which fields a closed sprint holds.
 Rule: run the command that writes a stored state, and write by hand only the part that needs an outside service.
+
+## 2026-12-31 - a cheaper check order weakened a fail-closed guard (SHORTCOMING)
+Facts: internal reviewers suggested asking whether a commit is lost only after the ancestry check failed; GPT-PM showed
+that this absorbs any unrelated failure for a lost commit. Root cause: a performance finding was taken without re-reading
+the criterion. Rule: when a review fix reorders a guard, check it again against the fail-closed criterion.
 </pre></main></body></html>

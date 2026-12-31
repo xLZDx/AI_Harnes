@@ -2356,4 +2356,11 @@ sprint records (nothing linked). No existing case changed.
 
 Evidence: 25 of 25 pass. On `26c8571`, the ledger before the approval-head fix, both lost-head cases fail with the
 `merge-base` error.
+
+## 2026-12-31 - HK-LOST: GPT-PM round 1, REVISE (Task: HK-LOST-1)
+
+Request a53cf529-2b9f-4eb4-9ae6-18223f6a3058 at cd3977c. Accepted: the loss is now settled before the ancestry question
+instead of after its failure, so an unrelated git failure is never absorbed; the shallow answer is checked as strictly
+as the object answer; the approval-head exception needs the approval record to name that closed sprint; a retry case is
+added by the test agent. Cost: with bulk reading off, one `cat-file` process per recorded commit.
 </pre></main></body></html>

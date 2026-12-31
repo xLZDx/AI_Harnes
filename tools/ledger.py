@@ -1050,31 +1050,37 @@ def _sort_commits_chronological(commits: list[str]) -> list[str]:
     return sorted(commits, key=lambda c: rank[c])
 
 
-def _commit_is_lost(sha: str) -> bool:
-    """True only when this is a full (not shallow) repository and git says, with nothing on stderr, that it holds no
-    object of this full id. Everything else is False."""
-    if not _full(sha) or git("rev-parse", "--is-shallow-repository", check=False) != "false":
-        return False
+def _git_exact(args: list[str], want: bytes, stdin: str | None = None) -> bool:
+    """git ran, succeeded, printed exactly `want` and nothing on stderr."""
     try:
-        r = subprocess.run(["git", "cat-file", "--batch-check"], capture_output=True, input=f"{sha}\n".encode("ascii"))
+        r = subprocess.run(["git", *args], capture_output=True, input=None if stdin is None else stdin.encode("ascii"))
     except OSError:
         return False
-    return r.returncode == 0 and r.stdout == f"{sha} missing\n".encode("ascii") and not r.stderr
+    return r.returncode == 0 and r.stdout == want and not r.stderr
+
+
+def _commit_is_lost(sha: str) -> bool:
+    """True only when git says that the repository holds no object of this full id, and that it is not shallow.
+    Every other answer and every failure is False."""
+    if not _full(sha):
+        return False
+    repo = _repo()
+    if repo and repo.commit(sha):
+        return False
+    return (_git_exact(["cat-file", "--batch-check"], f"{sha} missing\n".encode("ascii"), f"{sha}\n")
+            and _git_exact(["rev-parse", "--is-shallow-repository"], b"false\n"))
 
 
 def _within_recorded(sha: str, recorded: str, sprint: str, unchecked: list[str]) -> bool:
-    """sha is an ancestor of an id a closed sprint recorded. An id the repository lost cannot be asked about: it is
-    noted in `unchecked`. Any other git failure is raised, so the command fails closed."""
-    try:
+    """sha is an ancestor of an id a closed sprint recorded. Whether the repository lost that id is settled first; a
+    lost one cannot be asked about and is noted in `unchecked`. For any other id a git failure is raised."""
+    if not _commit_is_lost(recorded):
         return is_ancestor(sha, recorded)
-    except GitError:
-        if not _commit_is_lost(recorded):
-            raise
-        if f"{sprint}:{recorded}" not in unchecked:
-            unchecked.append(f"{sprint}:{recorded}")
-            print(f"ledger: note: closed sprint {sprint} records commit {recorded[:12]}, which this repository does not "
-                  "hold; no ancestry check against it", file=sys.stderr)
-        return False
+    if f"{sprint}:{recorded}" not in unchecked:
+        unchecked.append(f"{sprint}:{recorded}")
+        print(f"ledger: note: closed sprint {sprint} records commit {recorded[:12]}, which this repository does not "
+              "hold; no ancestry check against it", file=sys.stderr)
+    return False
 
 
 def c_link_commit(a, d):
@@ -1096,6 +1102,7 @@ def c_link_commit(a, d):
     unchecked: list[str] = []
     # sprint-close copies the approval head into its sprint: that one may be lost like any other recorded id
     closed_by = next((x["id"] for x in d.get("sprints", []) if x.get("state") == "closed"
+                      and x.get("id") == ap_rec.get("sprint")
                       and x.get("closed_approval_head") == last_closed_ap), None) if last_closed_ap else None
     if last_closed_ap and (_within_recorded(sha, last_closed_ap, closed_by, unchecked) if closed_by
                            else is_ancestor(sha, last_closed_ap)):
