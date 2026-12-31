@@ -2270,3 +2270,6 @@ silent-failure-hunter: after the first file Node takes every word as a file or g
 
 ## 2026-12-31 HK-NAMED-1: findings of the third review round
 Both reviewers ACCEPT with minor findings, all taken: the options with a value come from `node --help` of Node 24 instead of memory (a missing one, for example --test-coverage-exclude, let its value pose as the named file); `--` ends the options; `!(...)`, `@(...)`, `+(...)` are globs. An option that is not in the list and takes a value in the next word is refused, which is the safe side.
+
+## 2026-12-31 HK-NAMED-1: final review
+code-reviewer ACCEPT; silent-failure-hunter one MINOR: `node --run` is not judged. It is older than this change and gives no access that was not there, so it goes to the backlog as the next hook fix (B227) and does not hold the release; the missing second option names are B228. Recorded test run at af3b142: test_hk_named_acceptance (16 cases) and test_s49_source_r1 (47 cases) pass.
