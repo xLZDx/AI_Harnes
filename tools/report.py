@@ -1318,8 +1318,9 @@ def indexed_document_catalog(root: Path) -> tuple[dict | None, str]:
                 if source_raw is None:
                     raise ValueError(f"источник каталога отсутствует в Git index: {canonical}")
                 if len(source_raw) > DOC_MAX_BYTES:
-                    raise ValueError(f"файл больше допустимого размера: {canonical}")
-                content = source_raw.decode("utf-8-sig", errors="replace")
+                    error, path = "файл больше допустимого размера", None  # this row only, not the whole catalog
+                else:
+                    content = source_raw.decode("utf-8-sig", errors="replace")
             row = {"kind": kind, "label": DOC_LABELS.get(kind, kind), "source": canonical, "path": path, "error": error}
             if content is not None:
                 row["content"] = content
@@ -1426,28 +1427,28 @@ def run(a) -> int:
         if busy:
             print(f"report: skipped ({busy} in progress)")
             return 0
-    ledger_error = ""
     try:
         plan_file = root / "PROJECT_PLAN.md"
         d = ledger.load()
         if plan_file.is_file():  # plan-based project: the plan is the whole program; a ledger (if any) adds its sprints on top
             import plan_ledger
-            pd = plan_ledger.load(plan_file)
-            if not any(sp.get("tasks") for sp in pd.get("sprints", [])):
-                raise ValueError("PROJECT_PLAN.md parses to 0 tasks")  # a plan that yields nothing is a read error, never an empty report
-            d = merge_plan_and_ledger(pd, d)
+            try:
+                pd = plan_ledger.load(plan_file)
+            except plan_ledger.NoSprintSections:
+                if not any(sp.get("tasks") for sp in d.get("sprints", [])):
+                    raise  # neither the plan nor the ledger has a task
+            else:
+                if not any(sp.get("tasks") for sp in pd.get("sprints", [])):
+                    raise ValueError("PROJECT_PLAN.md parses to 0 tasks")  # a plan that yields nothing is a read error, never an empty report
+                d = merge_plan_and_ledger(pd, d)
     except (OSError, ValueError, ImportError) as e:
-        ledger_error = str(e)
-        d = {"version": 1, "project": Path.cwd().name, "sprints": [], "approval": None, "events": []}
+        # Nothing is written or staged: without the data even the project name, and so the report path, is unknown.
+        print(f"report: ledger not readable ({e}); no report file was written or changed", file=sys.stderr)
+        return 1
     out = Path(a.out) if a.out else default_out(d, root)
     if not out.is_absolute():
         out = root / out
     out = Path(os.path.abspath(out))
-    if ledger_error and out.exists():  # never replace a real report by an empty page
-        print(f"report: ledger not readable ({ledger_error}); the existing report {out} was left as it is", file=sys.stderr)
-        return 1
-    if ledger_error:
-        print(f"report: ledger not readable ({ledger_error}); rendering an empty ledger", file=sys.stderr)
     try:
         index_tree = None
         if a.stage:
@@ -1487,7 +1488,7 @@ def run(a) -> int:
             print(f"report: git add failed: {e}", file=sys.stderr)
             return 1
         print(f"report: staged into the commit ({len(outputs)} report/document files)")
-    return 1 if ledger_error else 0
+    return 0
 
 
 if __name__ == "__main__":

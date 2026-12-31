@@ -1582,4 +1582,7 @@ Facts: seven commits and five review rounds of this sprint repaired effects of a
 - Root cause: the change was treated as a speed fix, so the new shape of the answer (three kinds of lines instead of one) got no contract of its own.
 - Layer that missed it: author, tests (no case with a valid line beside a broken one) and both internal reviewers.
 - Rule: when a remote answer decides an authorization, parse it strictly first (known line forms, no duplicates, no contradictions) and select afterwards; test a valid line together with each kind of broken one.
+
+
+HK-REPORT | SHORTCOMING | The read-error path invented data (folder name, empty ledger) to still produce a page, and the hook committed it. Layer: author and tests, a test asserted the empty page. Rule: a generator that cannot read its source writes nothing.
 </pre></main></body></html>

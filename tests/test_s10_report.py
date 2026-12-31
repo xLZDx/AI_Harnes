@@ -228,7 +228,9 @@ def test_t2_e2e_unparsable_plan_keeps_existing_report_byte_identical_exit_1():
     out = repo / "r.html"
     assert _report(repo, out).rc == 0
     before = out.read_bytes()
-    hv2.commit(repo, "PROJECT_PLAN.md", "no sprints here\n", "garbage plan")
+    # a plan with no sprint sections at all is valid since HK-REPORT-1 (rendered from the ledger), so break it differently
+    hv2.commit(repo, "PROJECT_PLAN.md", "## Sprint P1 - a\n\n| Task | Title | Status |\n|---|---|---|\n| P1-1 | a | WHATEVER |\n",
+               "garbage plan")
     r = _report(repo, out)
     assert r.rc == 1, (r.rc, r.all)
     assert out.read_bytes() == before

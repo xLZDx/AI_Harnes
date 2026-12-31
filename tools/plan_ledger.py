@@ -25,6 +25,10 @@ MAP = {"SUPERSEDED": "superseded", "ACCEPTED": "done", "IN_REVIEW": "verified", 
 HEX_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
 
 
+class NoSprintSections(ValueError):
+    """The plan has no '## Sprint <id>' section and announces no placements: it holds no task list of its own."""
+
+
 def _table(lines: list[str], start: int) -> tuple[list[dict], int]:
     i = start
     while i < len(lines) and not lines[i].lstrip().startswith("|"):
@@ -183,7 +187,8 @@ def parse(text: str) -> dict:
         sprints.append({"id": sid, "title": title, "branch": "", "state": "closed" if done else "open",
                         "opened": None, "closed": None, "tasks": tasks, "expanded": True})
     if not sprints:
-        raise ValueError("no '## Sprint <id>' sections found in the plan")
+        error = ValueError if any(a["n"] > 0 for a in announced.values()) else NoSprintSections
+        raise error("no '## Sprint <id>' sections found in the plan")
     sprints.extend(_placeholder_sprints(announced, {sp["id"] for sp in sprints}))
     return {"version": 1, "project": meta.get("project") or "", "sprints": sprints, "approval": None, "events": [],
             "source": "PROJECT_PLAN.md"}
