@@ -1466,3 +1466,6 @@ Facts: an agent explained the current behaviour from an adapter file that no reg
 
 ## 2026-12-31 - a check in another project used a command that project forbids (FAILURE)
 Facts: the live check told an Antigravity tester to run one Vitest file; the tester refused under the project's AGENTS.md, and the parent agent then presented the command as the operator's order. Root cause: the command was taken from old session logs, the project's rule file was not read, and the prompt did not say who chose the command. Caught by: the tester's refusal. Rule: before giving another project's agent a command, read that project's AGENTS.md, and state in the prompt that the command is the session's choice and yields to project rules.
+
+## 2026-12-31 - the gate's list of test names did not match a project's own (SHORTCOMING)
+Facts: a tester was told to write a *-acceptance.mjs script, the form the project requires, and the gate refused to run it. Root cause: the name list came from common frameworks and was never compared with the projects' test folders. Caught by: the first live run. Rule: before a gate judges files by name, list the names the installed projects really use.

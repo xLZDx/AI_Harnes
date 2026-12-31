@@ -2259,4 +2259,7 @@ The report said that Antigravity runs can never be confirmed. Checked: its recor
 
 ## 2026-12-31 HK-AG: live check in Antigravity (B219)
 The operator allowed the quota. One conversation on Gemini Helium Medium started code-reviewer and functional-test-reviewer, one per call, in PDCC at dfef498b, read-only. All four runs (two first, two resumed by a message) are recorded with confirmed true, the right role, the child conversation and the head; the hook let the tester run one named test file (9 of 9 passed). No PDCC file changed. The Vitest command was chosen by this session, not by the operator, and the tester first refused it under the project&#x27;s rules; it is evidence for the hook only, not for the PDCC sprint. The reviewer found an undeclared name in PDCC&#x27;s persistMilestone; the operator decided that the PDCC agent fixes it.
+
+## 2026-12-31 HK-NAMED-1: a named acceptance script is a named test
+PDCC forbids Vitest and keeps its tests as `scripts/e2e/*-acceptance.mjs` for `node --test` (44 files). The test gate knew only *.test.*, *.spec.*, test_* and tests/ and refused one named file as a whole suite. `node --test` now also accepts a file whose name ends in acceptance.(m|c)js or .ts; the change is limited to this runner, because Node runs exactly the files it is given. Rejected: any script file (a script that starts others would pass) and widening the shared name check (it also judges Vitest, jest and direct runs).
 </pre></main></body></html>

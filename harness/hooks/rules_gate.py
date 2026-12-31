@@ -314,11 +314,17 @@ def path_like_test(a: str, cwd) -> bool:
     return looks_like_test(a) and ("/" in a or "\\" in a or os.path.isfile(os.path.join(str(cwd), a)))
 
 
+def node_test_file(a: str) -> bool:
+    """What `node --test` may name: a test file, or an acceptance script by its name (*-acceptance.mjs and the like).
+    Used for `node --test` only: Node runs exactly the files it is given."""
+    return looks_like_test(a) or bool(re.search(r"(?:^|[/\\._-])acceptance\.[cm]?[jt]s$", a, re.I))
+
+
 def script_runtime(b: str, rest: list[str], cwd: str) -> list[tuple]:
     """node / tsx / ts-node / deno: their own test runners, verify scripts and test scripts run by path."""
     plain = skip_flags(rest, {"-r", "--require", "--loader", "--import", "--env-file"})
     if b == "node" and any(a == "--test" or a.startswith("--test=") for a in rest):
-        return [("named-test" if only_files(rest) else "full-test", "node --test", cwd)]
+        return [("named-test" if only_files(rest, node_test_file) else "full-test", "node --test", cwd)]
     if b == "deno" and plain and plain[0].lower() == "test":
         return [("named-test" if only_files(plain[1:]) else "full-test", "deno test", cwd)]
     if b == "deno" and plain and plain[0].lower() == "run":
