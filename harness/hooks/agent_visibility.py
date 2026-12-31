@@ -628,6 +628,77 @@ def announce_start(data: dict, client: str, model: str = "", effort: str = "", s
         pass
 
 
+def child_entry(conversation: str) -> dict | None:
+    """The newest recorded run of the subagent with this conversation ID, live or archived; None when there is none.
+    Raises when the state cannot be read: the caller must not take that for "not a subagent"."""
+    if not conversation:
+        return None
+    for attempt in range(3):
+        try:
+            entries = load()["agents"]
+            break
+        except OSError:  # Windows refuses a read while the file is being replaced
+            if attempt == 2:
+                raise
+            time.sleep(0.05)
+    for e in reversed(entries):
+        if e.get("child") == conversation:
+            return e
+    found, valid = _history_find(conversation)
+    if not valid:
+        raise ValueError("agent history is invalid")
+    # a resumed run has its own agent_id: take the newest archived run of this conversation
+    key = conversation.encode("utf-8")
+    try:
+        history = _state_file().with_name("history.jsonl").read_bytes()
+    except FileNotFoundError:
+        return found
+    # without the part after the last line end: an append in progress or one that a crash cut off
+    for line in history.split(b"\n")[:-1] if key in history else []:
+        if key in line:
+            row = json.loads(line)
+            if row.get("child") == conversation and (found is None or row["start"] >= found["start"]):
+                found = row
+    return found
+
+
+def attach_child(tool_use_id: str, conversation: str, spawn_type: str, cwd: str, agent_id: str = "",
+                 log_from: int | None = None) -> str:
+    """Name the subagent an open start belongs to, for a client that reports the ID only after the spawn (Antigravity).
+    `spawn_type` is the agent type the client was asked for; `cwd` is where the start was measured, so that the end is
+    measured there too. `agent_id` names the run when the conversation already had one, `log_from` the last
+    row of its log before this run (None: not known). Returns "attached" (also for a
+    repeated event), "unknown" (no such open start, or the ID belongs to another run), "taken"
+    (the conversation already has an open run) or "busy" (state not written)."""
+    agent_id = agent_id or conversation
+    res = {"state": "busy"}
+
+    def apply(d: dict):
+        res["state"] = "unknown"
+        for e in d["agents"]:
+            if e.get("agent_id") == agent_id:
+                res["state"] = "attached" if e.get("tool_use_id") == tool_use_id else "unknown"
+                return False
+        if any(e.get("child") == conversation and not e.get("stop") for e in d["agents"]):
+            res["state"] = "taken"
+            return False
+        for e in d["agents"]:
+            if e.get("tool_use_id") == tool_use_id and not e.get("stop") and not e.get("agent_id"):
+                e.update(agent_id=agent_id, child=conversation, spawn_type=spawn_type, cwd=cwd, log_from=log_from,
+                         activity=time.time())
+                res["state"] = "attached"
+                return True
+        return False
+    for _ in range(3):
+        try:
+            mutate(apply)
+        except Exception:
+            res["state"] = "busy"
+        if res["state"] != "busy":
+            break
+    return res["state"]
+
+
 def touch(data: dict) -> None:
     """A hook ran for a tool call made BY a subagent (the payload carries its agent_type): that proves it is alive now.
     Sets `activity` on the oldest unfinished entry of that type, so the state becomes ACTIVE_CONFIRMED. Silent on any error."""

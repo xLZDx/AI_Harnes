@@ -1418,3 +1418,42 @@ Facts: rows kept for the plan gate also reached the secret guard, which reads th
 
 ## 2026-12-30 - a strict reader silently removed a second safeguard's input (SHORTCOMING)
 Facts: with no rows the stop check lost the turn start and ignored the event log. Root cause: the log reader depended on transcript data. Caught by: independent test. Rule: a fallback source must not need the input whose loss it covers.
+
+## 2026-12-30 - four review rounds for one sprint (SHORTCOMING)
+Facts: each round of fixes produced a new finding in the fixes themselves (a half-read transcript alone took three rounds), and each round needed two full test runs. Root cause: fixes to a shared reader were made without listing every consumer and its decision first. Caught by: reviewers. Rule: before changing a shared reader, write down what each caller decides on the new behaviour and test those decisions.
+
+## 2026-12-30 - the harder set was not harder (SHORTCOMING)
+Facts: all roles found every seeded defect. Root cause: each defect is visible in one small folder. Caught by: the measurement itself. Rule: call a test set harder only after a run shows that it separates results.
+
+## 2026-12-31 - an installation removed a working fix that lived only in the installed copy (FAILURE)
+Facts: the Antigravity role lookup existed only in the installed adapter; four-client installations of 2026-12-29 and 2026-12-30 replaced it and testers in Antigravity were refused for two days. Root cause: the drift list was read as "stale files" and the differing installed file was not diffed for code the source lacks. Layer that missed it: author, installer, reviewers; found by the operator. Rule: before an installation replaces a differing file, read the diff in both directions and bring code that only the installed copy has into the source first.
+
+## 2026-12-31 - the end of a turn was taken for the end of the work (SHORTCOMING)
+Facts: the first version of the log check accepted any earlier message plus a last answer; a real log shows a tester that pauses like this while its tests run. Root cause: the author looked only at how finished logs end, not at how unfinished ones pause. Caught by: three reviewers. Rule: before a state is read as "finished", look in real logs for unfinished work that looks the same.
+
+## 2026-12-31 - a proof was read without asking which run it belongs to (FAILURE)
+Facts: the fix that lets a resumed subagent count accepted the log of its earlier turn. Root cause: the new start was added without checking how the existing end check would read the old rows. Caught by: three reviewers, before delivery. Rule: evidence of an end must be newer than the start it closes; when a new way to start is added, test it against the leftovers of the previous run.
+
+## 2026-12-31 - tests of time-limited hooks fail on a busy machine (SHORTCOMING)
+Facts: the new test file needs 50-63 s instead of 30 s at 93-99 % CPU load, and more parallel cases lose the start snapshot of a run. Root cause: every case starts several hook processes that measure the repository within 8 s. Layer: test author. Rule: keep the parallelism of hook tests low and read a missing snapshot under load as a refused run, not as a product defect, until an idle run shows otherwise.
+
+## 2026-12-31 - a rewritten rule lost its prohibition (SHORTCOMING)
+Facts: the new sentence about run evidence turned "do not use Cline sessions as evidence" into advice. Root cause: two rules stood in one paragraph and only one was meant to change. Caught by: an existing test and the tester. Rule: when a rule paragraph is rewritten, list its prohibitions first and check that each one still reads as a prohibition.
+
+## 2026-12-31 - real client logs settled what the documentation left open (SUCCESS)
+Facts: about 320 recorded calls and 300 subagent logs showed the true argument form, the message that carries the child ID and how a run ends and resumes. Why it worked: the checks were counted over all logs before the code was written or changed. Rule: before writing an adapter for a client, count the forms in its own logs, then read its documentation.
+
+## 2026-12-31 - a clock was used where a position was meant (FAILURE)
+Facts: "newer than the start" was checked with whole-second times, so an old report in the same second counted; the tests slept 1.1 s and hid it. Root cause: the first field that separated old from new was taken without asking for its resolution, and a test pause was accepted as harmless. Layer that missed it: author, three reviewers, tester; found by GPT-PM. Rule: mark a boundary in an append-only log by its row number; a test that must sleep to pass is a finding, not a fixture.
+
+## 2026-12-31 - agents were started before the commit they had to review (SHORTCOMING)
+Facts: commit, test agent and three reviewers were launched in one step; a gate stopped the commit, so the reviewers found no diff file and their runs cannot count for the commit. Root cause: dependent steps were sent as independent ones. Caught by: the gate and the reviewers' reports. Rule: start reviewers only after the commit command has returned its hash.
+
+## 2026-12-31 - a stale helper script changed three unrelated test files (SHORTCOMING)
+Facts: a hook blocked the command that wrote add.py, the next command ran an older add.py of the same name from the shared scratch folder. Root cause: writing and running a helper were separate commands with a reused file name. Caught by: git status before the commit. Rule: give every helper script a new name, and look at git status for files the task does not own before each commit.
+
+## 2026-12-31 - a second kind of ID was added without checking every lookup (FAILURE)
+Facts: resumed runs got their own agent ID, the archive lookup still searched by the old one, and two simultaneous messages could open two runs. Root cause: the new ID and the check-then-write step were tested only in sequence and only in the live state. Layer that missed it: author, three reviewers, tester; found by GPT-PM. Rule: when an identifier gets a second form, grep every lookup of the first form, live and archived, and put a uniqueness rule inside the lock that writes it.
+
+## 2026-12-31 - a second reader of a file ignored what the first one knew (FAILURE)
+Facts: the archive already had a reader that skips an unfinished last line; the new scan beside it parsed that line and failed. Root cause: a second parser was written instead of extending or copying the rules of the first. Caught by: three reviewers. Rule: before writing a new reader of an existing file, read the existing reader and carry over each of its special cases.

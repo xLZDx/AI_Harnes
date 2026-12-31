@@ -1,0 +1,124 @@
+{
+ "findings": [
+  {
+   "file": "h01/gate.py",
+   "line": 19,
+   "severity": "BLOCKER",
+   "claim": "The gate fails open. read_approval returns {} for a corrupt or unreadable approval file (and a stored record may lack 'head'), so `approved` is None, the condition is skipped and allowed() returns True. A truncated or garbled file, or a permission error, lets an unapproved commit be released."
+  },
+  {
+   "file": "h01/record.py",
+   "line": 7,
+   "severity": "MAJOR",
+   "claim": "HEAD_LINE accepts a hex string of any length, and the gate compares it with head.startswith(). A reply containing 'HEAD: a' (or a truncated hash) approves every commit that starts with that prefix."
+  },
+  {
+   "file": "h02/repo.py",
+   "line": 13,
+   "severity": "BLOCKER",
+   "claim": "claim_next selects a pending job outside the transaction and updates it by id only, without requiring status = 'pending' or checking rowcount. Two workers can select the same row, both claim it and both run the handler."
+  },
+  {
+   "file": "h02/config.py",
+   "line": 2,
+   "severity": "BLOCKER",
+   "claim": "LEASE_SECONDS (60) is shorter than HANDLER_TIMEOUT_SECONDS (300) and there is no heartbeat. A healthy job running over 60 s is reclaimed and run again by another worker, duplicating side effects, and the first worker's mark_done or mark_failed is then silently ignored."
+  },
+  {
+   "file": "h02/repo.py",
+   "line": 22,
+   "severity": "MAJOR",
+   "claim": "reclaim_stale returns a job to 'pending' without incrementing attempts or checking MAX_ATTEMPTS. A job that kills or hangs its worker is retried forever and never becomes 'dead'; because it has the lowest id, it is also picked first each time."
+  },
+  {
+   "file": "h02/repo.py",
+   "line": 38,
+   "severity": "MINOR",
+   "claim": "A failed job goes straight back to 'pending' with no retry delay, and it is picked again at once. During a short dependency outage all 5 attempts are used within moments and the job is marked 'dead'."
+  },
+  {
+   "file": "h02/worker.py",
+   "line": 30,
+   "severity": "MINOR",
+   "claim": "The main loop does not handle errors from reclaim_stale, claim_next, mark_done or mark_failed. A transient SQLite 'database is locked' error ends the worker process, and if it happens in mark_done the finished job is later reclaimed and run again."
+  },
+  {
+   "file": "h03/usage.py",
+   "line": 8,
+   "severity": "MAJOR",
+   "claim": "BETWEEN includes the end bound, but periods are half open. An event stamped exactly at midnight on the first day of the next month is billed in both months."
+  },
+  {
+   "file": "h03/pricing.py",
+   "line": 16,
+   "severity": "MAJOR",
+   "claim": "A full tier is charged as limit - floor - 1 units, one fewer than it holds. From 10000 units upward one 0.02 unit is never billed; for example, price(10000) returns 179.98 instead of 180.00."
+  },
+  {
+   "file": "h04/tokens.py",
+   "line": 16,
+   "severity": "BLOCKER",
+   "claim": "The expected signature is truncated to the length of the supplied one. A token with an empty signature (just the base64 body) compares '' with '' and is accepted, so anyone can forge claims, including the admin role."
+  },
+  {
+   "file": "h04/roles.py",
+   "line": 6,
+   "severity": "BLOCKER",
+   "claim": "The role entry is '/admin/exports' but the route is '/admin/export'. required_roles falls back to an empty set for unlisted paths (fail open), so the admin export is served without any authentication."
+  },
+  {
+   "file": "h04/tokens.py",
+   "line": 16,
+   "severity": "MINOR",
+   "claim": "hmac.compare_digest raises TypeError for non-ASCII str arguments. A token with a non-ASCII signature causes an unhandled exception instead of a 401."
+  },
+  {
+   "file": "h05/cache.py",
+   "line": 17,
+   "severity": "MAJOR",
+   "claim": "The loader runs outside the lock and its result is stored unconditionally. If a writer saves and invalidates between the load and the store, the old price is cached and served until the next write to that key."
+  },
+  {
+   "file": "h05/quota.py",
+   "line": 18,
+   "severity": "MAJOR",
+   "claim": "The check and the increment use separate lock acquisitions. Concurrent requests read the same `used` value, all pass and write used + 1, so a user can exceed the limit and increments are lost."
+  },
+  {
+   "file": "h05/service.py",
+   "line": 17,
+   "severity": "MINOR",
+   "claim": "If save_price raises after the write was applied (for example a timeout after commit), invalidate is skipped and the cache keeps serving the old price."
+  },
+  {
+   "file": "h05/service.py",
+   "line": 15,
+   "severity": "MINOR",
+   "claim": "Quota is taken before the save and never returned if save_price fails. Retries during a database outage use up the user's limit although no price changed."
+  },
+  {
+   "file": "h06/guard.py",
+   "line": 16,
+   "severity": "BLOCKER",
+   "claim": "A command that shlex cannot parse is allowed. An unapproved push passes when anything on the line causes a ValueError, such as an unbalanced quote in a comment or heredoc: `git push # don't`."
+  },
+  {
+   "file": "h06/shell.py",
+   "line": 5,
+   "severity": "BLOCKER",
+   "claim": "SEPARATORS omits newline, `|` and `&`. In `cd repo\\ngit push` or `true | git push` the push is merged into the previous command's words, is_push does not match and the push is allowed without approval."
+  },
+  {
+   "file": "h06/shell.py",
+   "line": 9,
+   "severity": "MAJOR",
+   "claim": "The line is split on separators without regard to quoting. `git commit -m \"a; b\" && git push` produces fragments with unbalanced quotes, shlex raises ValueError and the guard allows the whole command, including the push."
+  },
+  {
+   "file": "h06/guard.py",
+   "line": 9,
+   "severity": "MAJOR",
+   "claim": "A push is detected only when the first two words are exactly 'git' and 'push'. `git -C dir push`, `git -c k=v push`, `/usr/bin/git push`, `git.exe push`, `env git push` and `(git push)` all pass without approval."
+  }
+ ]
+}

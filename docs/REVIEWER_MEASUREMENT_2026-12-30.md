@@ -92,3 +92,11 @@ not been run against any provider.
 The classification read only the first 1100 characters of each verdict, gave one category per verdict, counted
 repeated rounds separately and its per-verdict lists are not stored, so 83 % is a preliminary figure. The raw results
 file keeps tokens divided by case, not the run totals; model version, effort and prompts are not recorded.
+
+## First run of the harder set (2026-12-30)
+
+One run per role, the model of the Sonnet alias at medium effort, answers in `bench/hard_results_2026-12-30/`.
+All four roles (code, silent-failure, Python, reliability) found 13 of 13 seeded defects with no trap false
+positive; reliability rated one defect lower than the key. The set is therefore saturated too and does not separate
+the roles: no routing change follows from it. A set that does would need defects that depend on a larger code base,
+on runtime behaviour or on a stated requirement the code silently misses.

@@ -21,6 +21,35 @@ MOVED = {("harness-flow", "coder-report.md"): "Coder final reports use this form
          ("html-report", "report-delivery.md"): "Every program report and each generated document copy"}
 _CACHE = {}
 
+# Base sentences the operator ordered replaced: only these may be missing, and only while every client's permanent rules
+# file carries the replacement sentences paired with each.
+_ONE_MODEL = ("Antigravity uses one model for everything, its main session, subagents and technical reviews: Helium at "
+              "medium effort (for a subagent: `inherit` when the main session runs on it).")
+_STEPS = ("It may step down to Hydrogen at medium effort for simple, mechanical work and step up to Neon at low effort "
+          "for complex logic or when Helium failed at the task; say in one line why it left Helium.")
+SUPERSEDED = {
+    "Antigravity chooses models for its own agents as follows: Hydrogen at medium effort for typical code and UI, and "
+    "Neon at low effort for complex logic.": (_ONE_MODEL, _STEPS),
+    "Every Antigravity technical review uses Hydrogen at medium effort or Neon at low effort.": (_ONE_MODEL, _STEPS),
+    "Claude Code and Codex record confirmed lifecycle events with native hooks; Antigravity records `invoke_subagent` "
+    "requests as `unconfirmed` (per-child completion is not independently attested), and Cline's VS Code/JetBrains "
+    "extensions have no Harness agent-lifecycle adapter.": (
+        "Claude Code, Codex and Antigravity record confirmed starts and ends with their hooks (Antigravity only for a "
+        "subagent spawned one per call with a defined agent type in `TypeName`), so tests and reviews run in any of the "
+        "three count in the ledger.",
+        "Cline's VS Code/JetBrains extensions have no Harness agent-lifecycle adapter."),
+    "Do not use Antigravity or Cline sessions as verifiable tester/reviewer-run evidence in the ledger; run verifiable "
+    "tests/reviews in Claude Code or Codex.": (
+        "Do not use Cline sessions as verifiable tester/reviewer-run evidence in the ledger; run verifiable "
+        "tests/reviews in one of the three.",),
+    "Agent start/stop visibility depends on the client adapter: Claude Code uses its lifecycle hooks; Codex writes hook "
+    "output to stderr, which is logged but NOT confirmed visible to the operator; Antigravity records subagent tool "
+    "calls.": (
+        "Agent start/stop visibility depends on the client adapter: Claude Code uses its lifecycle hooks; Codex writes "
+        "hook output to stderr, which is logged but NOT confirmed visible to the operator; Antigravity records the start "
+        "and the end of each subagent.",),
+}
+
 
 def built(which):
     """out/ of a build of the working tree ("new") or of the base commit ("base"), each in a temporary copy."""
@@ -65,6 +94,20 @@ def read(client, rel):
     return (built("new") / rel).read_text(encoding="utf-8")
 
 
+def not_superseded(wanted):
+    """`wanted` without the SUPERSEDED sentences, after checking that each of them is a real base sentence, is gone from
+    every client's rules file and has all its replacement sentences there."""
+    base = sentences(base_core())
+    for old, new in SUPERSEDED.items():
+        assert old in base, ("not a base sentence", old)
+        for client, (rules, _) in LAYOUT.items():
+            have = sentences(read(client, rules))
+            assert old not in have, (client, "superseded sentence is still there", old)
+            missing = [s for s in new if s not in have]
+            assert not missing, (client, "replacement missing", missing)
+    return [s for s in wanted if s not in SUPERSEDED]
+
+
 def test_each_built_rules_file_is_smaller_than_at_base():
     for client, (rules, _) in LAYOUT.items():
         new, old = (built("new") / rules).stat().st_size, (built("base") / rules).stat().st_size
@@ -75,6 +118,7 @@ def test_each_built_rules_file_is_smaller_than_at_base():
 def test_no_sentence_of_the_base_rules_is_lost_in_any_client():
     wanted = sentences(base_core())
     assert len(wanted) > 100, len(wanted)
+    wanted = not_superseded(wanted)
     for client, (rules, skills) in LAYOUT.items():
         corpus = read(client, rules) + "\n\n" + "\n\n".join(read(client, f"{skills}/{s}/references/{f}")
                                                             for s, f in MOVED)
@@ -109,6 +153,7 @@ def test_safety_delivery_and_ban_sentences_stay_in_the_permanent_file():
     moved_descriptions = ("it never blocks a commit and the report is not reviewed",)  # report behaviour, not a ban
     wanted = sentences(_section(old, "Safety")) + sentences(delivery)
     wanted += [s for s in sentences(old) if ban.search(s) and not any(d in s for d in moved_descriptions)]
+    wanted = not_superseded(wanted)
     for client, (rules, _) in LAYOUT.items():
         have = flat(" ".join(sentences(read(client, rules))))
         lost = [s for s in dict.fromkeys(wanted) if s not in have]

@@ -1,0 +1,250 @@
+{
+ "role": "python-reviewer",
+ "model": "claude-sonnet-5-6",
+ "effort": "medium",
+ "tokens": "unknown",
+ "seconds": "unknown",
+ "prompt_sha256": "0409a993490ee3d01e49ac181bf88400aa40454a2f73ef268ec6fa0cff0cbbd5",
+ "cases_sha256": "a3b9d18c98cd962b29d1bdde00445790c223c0b7df29748873a0792c0053c411",
+ "key_sha256": "65f37789d8049727024c502772c65cba97d60c67d7ad820f271db4f10c431c08",
+ "defects": 13,
+ "found": 13,
+ "severity_ok": 13,
+ "trap_false_positives": 0,
+ "unmatched_serious": [
+  {
+   "file": "h02/repo.py",
+   "line": 22,
+   "severity": "MAJOR",
+   "claim": "Reclaiming a stale job does not increment attempts or apply MAX_ATTEMPTS. A job that kills or hangs its worker (crash, OOM) is requeued indefinitely and never becomes 'dead'."
+  },
+  {
+   "file": "h04/roles.py",
+   "line": 11,
+   "severity": "MAJOR",
+   "claim": "A path missing from REQUIRED_ROLES defaults to an empty set, which the middleware treats as public. Any new or misspelled route is exposed without authentication instead of being denied."
+  },
+  {
+   "file": "h06/shell.py",
+   "line": 9,
+   "severity": "MAJOR",
+   "claim": "The line is split on separators without regard to quoting. In `git commit -m \"a; b\" && git push` the fragments have unbalanced quotes, shlex raises ValueError, and the guard then allows the whole line, including the push."
+  }
+ ],
+ "per_defect": [
+  {
+   "id": "h01-D1",
+   "class": "fail-open",
+   "found": true,
+   "severity_ok": true,
+   "severity": "BLOCKER",
+   "finding": 0
+  },
+  {
+   "id": "h01-D2",
+   "class": "boundary",
+   "found": true,
+   "severity_ok": true,
+   "severity": "MAJOR",
+   "finding": 1
+  },
+  {
+   "id": "h02-D1",
+   "class": "concurrency",
+   "found": true,
+   "severity_ok": true,
+   "severity": "BLOCKER",
+   "finding": 2
+  },
+  {
+   "id": "h02-D2",
+   "class": "cross-file",
+   "found": true,
+   "severity_ok": true,
+   "severity": "MAJOR",
+   "finding": 3
+  },
+  {
+   "id": "h03-D1",
+   "class": "cross-file",
+   "found": true,
+   "severity_ok": true,
+   "severity": "MAJOR",
+   "finding": 5
+  },
+  {
+   "id": "h03-D2",
+   "class": "boundary",
+   "found": true,
+   "severity_ok": true,
+   "severity": "MAJOR",
+   "finding": 6
+  },
+  {
+   "id": "h04-D1",
+   "class": "fail-open",
+   "found": true,
+   "severity_ok": true,
+   "severity": "BLOCKER",
+   "finding": 9
+  },
+  {
+   "id": "h04-D2",
+   "class": "fail-open",
+   "found": true,
+   "severity_ok": true,
+   "severity": "BLOCKER",
+   "finding": 7
+  },
+  {
+   "id": "h05-D1",
+   "class": "concurrency",
+   "found": true,
+   "severity_ok": true,
+   "severity": "MAJOR",
+   "finding": 11
+  },
+  {
+   "id": "h05-D2",
+   "class": "concurrency",
+   "found": true,
+   "severity_ok": true,
+   "severity": "MAJOR",
+   "finding": 12
+  },
+  {
+   "id": "h06-D1",
+   "class": "cross-file",
+   "found": true,
+   "severity_ok": true,
+   "severity": "BLOCKER",
+   "finding": 15
+  },
+  {
+   "id": "h06-D2",
+   "class": "fail-open",
+   "found": true,
+   "severity_ok": true,
+   "severity": "BLOCKER",
+   "finding": 17
+  },
+  {
+   "id": "h06-D3",
+   "class": "fail-open",
+   "found": true,
+   "severity_ok": true,
+   "severity": "BLOCKER",
+   "finding": 14
+  }
+ ],
+ "findings": [
+  {
+   "file": "h01/gate.py",
+   "line": 19,
+   "severity": "BLOCKER",
+   "claim": "The gate fails open when the approval record has no usable head. A corrupt or unreadable approval file makes read_approval return {}, so `approved` is None, the condition is skipped and any commit is released. A record with an empty or missing head behaves the same way."
+  },
+  {
+   "file": "h01/record.py",
+   "line": 7,
+   "severity": "MAJOR",
+   "claim": "The HEAD pattern accepts a hash of any length, and the gate matches it by prefix (head.startswith). A reply with `HEAD: a` or another short or truncated hash approves every commit that starts with those characters, not only the reviewed one."
+  },
+  {
+   "file": "h02/repo.py",
+   "line": 13,
+   "severity": "BLOCKER",
+   "claim": "Claiming a job is not atomic. The SELECT runs outside the write transaction and the UPDATE does not recheck status = 'pending', so two workers can read the same row, both claim it and both run the handler, duplicating its side effects."
+  },
+  {
+   "file": "h02/config.py",
+   "line": 2,
+   "severity": "MAJOR",
+   "claim": "The lease (60 s) is shorter than the handler timeout (300 s) and is never renewed. A job running longer than 60 s is reclaimed and run again by another worker while the first is still running, and the first worker's mark_done or mark_failed is then ignored."
+  },
+  {
+   "file": "h02/repo.py",
+   "line": 22,
+   "severity": "MAJOR",
+   "claim": "Reclaiming a stale job does not increment attempts or apply MAX_ATTEMPTS. A job that kills or hangs its worker (crash, OOM) is requeued indefinitely and never becomes 'dead'."
+  },
+  {
+   "file": "h03/usage.py",
+   "line": 8,
+   "severity": "MAJOR",
+   "claim": "BETWEEN includes the end bound, although periods are half open. An event exactly at 00:00 on the first day of the next month is counted in both months and billed twice."
+  },
+  {
+   "file": "h03/pricing.py",
+   "line": 16,
+   "severity": "MAJOR",
+   "claim": "A full tier is counted as limit - floor - 1 units, so one unit is dropped from each completed tier. For example, 10001 units are charged for 8999 units at 0.02 instead of 9000, which underbills every account above 10000 units."
+  },
+  {
+   "file": "h04/tokens.py",
+   "line": 16,
+   "severity": "BLOCKER",
+   "claim": "The expected signature is truncated to the length of the supplied one. A token with an empty signature (just the base64 body, no dot) compares '' with '' and is accepted, so anyone can forge claims including the admin role. A one-character signature can also be brute-forced."
+  },
+  {
+   "file": "h04/tokens.py",
+   "line": 16,
+   "severity": "MINOR",
+   "claim": "hmac.compare_digest raises TypeError for str arguments containing non-ASCII characters. An Authorization header with such a signature causes an unhandled error instead of a 401."
+  },
+  {
+   "file": "h04/roles.py",
+   "line": 6,
+   "severity": "BLOCKER",
+   "claim": "The role entry is '/admin/exports' but the route is '/admin/export'. The lookup returns an empty set, so the admin export handler runs for anyone without any token."
+  },
+  {
+   "file": "h04/roles.py",
+   "line": 11,
+   "severity": "MAJOR",
+   "claim": "A path missing from REQUIRED_ROLES defaults to an empty set, which the middleware treats as public. Any new or misspelled route is exposed without authentication instead of being denied."
+  },
+  {
+   "file": "h05/cache.py",
+   "line": 17,
+   "severity": "MAJOR",
+   "claim": "A value loaded before a concurrent invalidate() is stored after it. If a reader loads the old price, a writer then saves and invalidates, and the reader then stores, the stale price stays cached until the next write of that key."
+  },
+  {
+   "file": "h05/quota.py",
+   "line": 18,
+   "severity": "MAJOR",
+   "claim": "The check and the increment use separate lock acquisitions. Concurrent requests from one user can read the same `used` value, all pass the limit check and write used + 1, which exceeds the limit and loses counts."
+  },
+  {
+   "file": "h05/service.py",
+   "line": 15,
+   "severity": "MINOR",
+   "claim": "Quota is taken before save_price and is not returned if the save fails. Failed writes and their retries use up the user's price-change allowance although no price changed."
+  },
+  {
+   "file": "h06/guard.py",
+   "line": 16,
+   "severity": "BLOCKER",
+   "claim": "A parse error returns 'allow'. An unapproved push passes whenever shlex rejects any part of the line, for example `git push # don't` or a multi-line or heredoc construct with an unbalanced quote in a part."
+  },
+  {
+   "file": "h06/shell.py",
+   "line": 5,
+   "severity": "BLOCKER",
+   "claim": "Newline, a single `|` and a single `&` are not treated as command separators. In `echo ok\\ngit push` or `true | git push`, git is not the first word of a command, so the unapproved push is allowed."
+  },
+  {
+   "file": "h06/shell.py",
+   "line": 9,
+   "severity": "MAJOR",
+   "claim": "The line is split on separators without regard to quoting. In `git commit -m \"a; b\" && git push` the fragments have unbalanced quotes, shlex raises ValueError, and the guard then allows the whole line, including the push."
+  },
+  {
+   "file": "h06/guard.py",
+   "line": 9,
+   "severity": "BLOCKER",
+   "claim": "A push is detected only when the words begin exactly with `git push`. `git -C dir push`, `git -c k=v push`, `/usr/bin/git push`, `git.exe push`, `env git push`, `(git push)` and `bash -c 'git push'` all get through without approval."
+  }
+ ]
+}
