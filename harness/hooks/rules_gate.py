@@ -77,7 +77,7 @@ TEST_VFLAGS = {"-c", "--config", "--configLoader", "-p", "--plugin", "--rootdir"
 LEAD_KW = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "(", "}", ")", "fi", "done", "esac", ";;"}
 TEST_DIRS = {"tests", "__tests__"}
 VAR_REF_RE = re.compile(r"\$[A-Za-z_{(@*0-9]|%[A-Za-z_]\w*%|^![A-Za-z_]\w*!$")  # sh, PowerShell, cmd
-SUBST = "x"  # what extract_subst leaves in place of $(...) and backticks
+SUBST = "$_SUBST_"  # what extract_subst leaves in place of $(...) and backticks: a word nobody can read, like a variable
 VAR_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:\"([^\"]+)\"|'([^']+)'|\\?([A-Za-z_][\w.-]*))")
 
@@ -473,10 +473,12 @@ def resolve_dir(target: str, cur: str) -> Cwd:
     `.unknown`; a relative step from an unknown folder is unknown too, only an absolute target ends that."""
     t = target.strip().strip("\"'")
     home = os.path.expanduser("~")
-    home_re, pwd_re = r"\$\{?(?:env:)?(?:HOME|USERPROFILE)\}?(?!\w)|%USERPROFILE%", r"\$\{?(?:PWD)\}?(?!\w)"
-    left = re.sub(pwd_re, "", re.sub(home_re, "", t, flags=re.I))  # what the gate cannot expand, before it expands the rest
+    # only the plain forms: `${PWD##*}` or `${HOME:-x}` is not the folder. The closing brace may be cut off by then.
+    home_re = r"\$(?:env:)?(?:HOME|USERPROFILE)(?![\w:])|\$\{(?:env:)?(?:HOME|USERPROFILE)(?:\}|$)|%USERPROFILE%"
+    pwd_re = r"\$PWD(?![\w:])|\$\{PWD(?:\}|$)"
+    left = re.sub(pwd_re, "", re.sub(home_re, "", t, flags=re.I))  # what is left must be readable as written
     lost = getattr(cur, "unknown", False)
-    unread = bool(re.search(r"[$`%]", left)) or t == "-" or bool(re.match(r"~[^/\\]", t)) or (lost and bool(re.search(pwd_re, t)))
+    unread = bool(re.search(r"[$`%*?\[{]|![^!]+!", left)) or t == "-" or bool(re.match(r"~[^/\\]", t)) or (lost and bool(re.search(pwd_re, t)))
     t = re.sub(home_re, lambda m: home.replace("\\", "/"), t, flags=re.I)
     t = re.sub(pwd_re, lambda m: str(cur).replace("\\", "/"), t)
     if t == "~" or t.startswith(("~/", "~\\")):
@@ -781,7 +783,7 @@ def extract_subst(cmd: str) -> tuple[str, list[str]]:
                 depth += (cmd[j] == "(") - (cmd[j] == ")")
                 j += 1
             inners.append(cmd[i + 2:j - 1 if depth == 0 else j])
-            out.append("x")
+            out.append(SUBST)
             i = j
             continue
         elif not sq and ch == "`":
@@ -789,7 +791,7 @@ def extract_subst(cmd: str) -> tuple[str, list[str]]:
             while j < n and cmd[j] != "`":
                 j += 2 if cmd[j] == "\\" else 1
             inners.append(cmd[i + 1:j])
-            out.append("x")
+            out.append(SUBST)
             i = j + 1
             continue
         out.append(ch)
@@ -809,6 +811,9 @@ def strip_case(toks: list[str]) -> list[str]:
     return toks
 
 
+CD_WORDS = ("cd", "pushd", "popd", "set-location", "push-location", "pop-location", "sl", "chdir")
+
+
 def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -> list[tuple]:
     if depth > 3:
         return [("full-test", "command nested deeper than 3 levels (substitution or shell -c) cannot be analysed; split it into plain commands", cwd)]
@@ -817,20 +822,23 @@ def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -
     outer, inners = extract_subst(strip_heredocs(command))
     segments = split_segments(outer)
     scoped_env = command_env or len(segments) > 1
+    # a substitution runs where the shell is by then; after a `cd` in the same command that is not followed here
+    moved = any(base(w[0]) in CD_WORDS for w in (clean_tokens(tokenize(seg)) for seg in segments) if w)
     for inner in inners:
-        found.extend(analyze(inner, cwd, depth + 1, True))
+        found.extend(analyze(inner, mk_cwd(str(cwd), True, True) if moved else cwd, depth + 1, True))
     for seg in segments:
         toks = clean_tokens(tokenize(drop_redirects(seg)))
         toks = clean_tokens(strip_case(toks)) if toks else toks
         if not toks:
             continue
         b = base(toks[0])
-        if b in ("cd", "pushd", "set-location", "sl", "chdir") and len(toks) > 1:
-            vals = [t for t in toks[1:] if not is_flag(t)]
+        if b in CD_WORDS:
+            stop = next((k for k, t in enumerate(toks) if t.startswith("#") or re.match(r"\d*[<>]", t)), len(toks))
+            vals = [t for t in toks[1:stop] if t == "-" or not is_flag(t)]
             if len(vals) > 1 and vals[0].lower() == "/d":  # cmd.exe `cd /d D:\x`
                 vals = vals[1:]
-            if vals:
-                cur = resolve_dir(vals[0], cur)
+            # no target is the home folder or none at all, and two are an error in most shells: neither is known
+            cur = resolve_dir(vals[0], cur) if len(vals) == 1 else mk_cwd(str(cur), True, True)
             continue
         found.extend(classify(toks, cur, depth, scoped_env))
     return found

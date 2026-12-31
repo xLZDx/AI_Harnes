@@ -2,6 +2,7 @@
 
 Expected results come from the task's acceptance criteria. The gate's `decide` is called in process.
 """
+import functools
 import importlib.util
 import subprocess
 import sys
@@ -256,6 +257,92 @@ def test_c12_a_comma_in_the_one_word_value_beside_a_separate_value_is_allowed_fo
 
 def test_c12_a_comma_in_a_separate_value_beside_a_one_word_value_is_refused_for_everyone():
     check(("node --test --test-name-pattern=a --test-name-pattern b,c a.test.mjs",), EVERYONE, "", node_folder())
+
+
+# a cd / git -C target is known only when it can be read as written
+@functools.lru_cache(maxsize=None)
+def as_written_folders():
+    """A fresh folder T (no repository) with real git repositories `x`, `plain`, `[H]` and `my git`; `a.test.mjs` is in
+    T and in each of them, so a gate that guesses the folder from the text finds the file. Only read by the cases."""
+    t = h.fresh("hk_noderun_written")
+    for name in (".", "x", "plain", "[H]", "my git"):
+        (t / name).mkdir(exist_ok=True)
+        (t / name / "a.test.mjs").write_text("", encoding="utf-8")
+        if name != ".":
+            subprocess.run(["git", "init", "-q", str(t / name)], check=True, capture_output=True)
+    assert subprocess.run(["git", "-C", str(t), "rev-parse", "--git-dir"], capture_output=True).returncode != 0, t
+    return t
+
+
+def not_refused_as_unresolved(command, agents, t):
+    bad = []
+    for agent in agents:
+        reason = decide(command, agent, t)
+        if reason is not None and UNRESOLVED in reason:
+            bad.append((agent or "main", command, reason[:240]))
+    assert not bad, bad
+
+
+# T in a command stands for the fixture folder itself, {TNAME} for its name
+UNREADABLE_PUSHES = {
+    "subst_dollar": f"cd $(cat dir.txt) && {PUSH}",
+    "subst_backtick": f"cd `cat dir.txt` && {PUSH}",
+    "git_c_subst": f'git -C "$(cat dir.txt)" push {PUSH_REST}',
+    "push_inside_subst_after_cd": "cd {T} && out=$(" + PUSH + ")",
+    "pwd_with_operator": f"cd ${{PWD##*}}/../plain; {PUSH}",
+    # a gate that puts the folder in place of `${PWD` lands on the real repository T/plain
+    "pwd_with_operator_back_into_t": "cd ${PWD##*}/../{TNAME}/plain; " + PUSH,
+    "home_with_default": f"cd ${{HOME:-x}}/../plain; {PUSH}",
+    "two_targets": f"cd plain extra; {PUSH}",
+    "bracket_glob": f"cd [H]; {PUSH}",
+    "cmd_delayed_variable": f"cd !X!/../plain && {PUSH}",
+    "no_target": f"cd && {PUSH}",
+    "only_double_dash": f"cd -- ; {PUSH}",
+    "popd": f"cd plain && popd && {PUSH}",
+}
+UNREADABLE_TESTS = {
+    "subst_in_echo_after_cd": "cd $DIR && echo $(node --test a.test.mjs)",
+    "subst_as_pattern": "node --test --test-name-pattern $(true) a.test.mjs",
+    "subst_in_file_name": "node --test $(ls).test.mjs",
+    "cd_star": "cd *; node --test a.test.mjs",
+}
+READABLE_PUSHES = {
+    "plain": f"cd plain && {PUSH}",
+    "quoted_space": f'cd "my git" && {PUSH}',
+    "quoted_space_redirect": f'cd "my git" 2>/dev/null && {PUSH}',
+    "git_c": f"git -C plain push {PUSH_REST}",
+    "comment": f"cd plain # go\n{PUSH}",
+    "braced_pwd": f"cd ${{PWD}}/plain && {PUSH}",
+    "bare_pwd": f"cd $PWD/plain && {PUSH}",
+    "cmd_slash_d": f"cd /d plain && {PUSH}",
+    "set_location_path": f"Set-Location -Path plain; {PUSH}",
+    "after_assignment_subst": f"X=$(date) && cd plain && {PUSH}",
+}
+TEST_AGENT_ALLOWED = {
+    "echo_subst": "echo $(date) && node --test a.test.mjs",
+    "braced_home": "cd ${HOME} && node --test a.test.mjs",
+    "userprofile": "cd %USERPROFILE% && node --test a.test.mjs",
+}
+EVERYONE_ALLOWED = {"commit_message_subst": 'git commit -m "$(cat msg.txt)"', "ls_pwd": "ls $(pwd)"}
+
+
+def _unreadable_push(command):
+    t = as_written_folders()
+    check((command.replace("{T}", t.as_posix()).replace("{TNAME}", t.name),), EVERYONE, UNRESOLVED, t)
+
+
+for _prefix, _table, _case in (
+        ("test_c13_push_refused_", UNREADABLE_PUSHES, _unreadable_push),
+        ("test_c14_node_test_refused_", UNREADABLE_TESTS,
+         lambda command: check((command,), EVERYONE, SUITE, as_written_folders())),
+        ("test_c15_push_resolved_", READABLE_PUSHES,
+         lambda command: not_refused_as_unresolved(command, EVERYONE, as_written_folders())),
+        ("test_c16_allowed_for_test_agents_", TEST_AGENT_ALLOWED,
+         lambda command: check((command,), TEST_AGENTS, None, as_written_folders())),
+        ("test_c16_allowed_for_everyone_", EVERYONE_ALLOWED,
+         lambda command: check((command,), EVERYONE, None, as_written_folders()))):
+    for _name, _command in _table.items():
+        globals()[_prefix + _name] = functools.partial(_case, _command)
 
 
 if __name__ == "__main__":
