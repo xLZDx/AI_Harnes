@@ -1502,4 +1502,9 @@ Facts: the lost approval head was tested with only the sprint field set; a real 
 record, and that path still crashed. Root cause: the fixture was written by hand from one field. Missed by: author,
 two test runs, the first review round. Rule: build the fixture for a stored state through the command that writes it, or
 copy every field that command sets.
+
+## 2026-12-31 - the sprint-close state is now built by sprint-close (SUCCESS)
+Facts: the new cases run the real closing command on the ledger&#x27;s approval record, and the lost-head ones fail on the
+ledger before the fix. Why it worked: the closing command, not the test, decides which fields a closed sprint holds.
+Rule: run the command that writes a stored state, and write by hand only the part that needs an outside service.
 </pre></main></body></html>

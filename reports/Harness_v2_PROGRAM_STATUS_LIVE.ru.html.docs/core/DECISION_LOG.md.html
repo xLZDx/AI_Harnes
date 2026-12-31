@@ -2346,4 +2346,14 @@ approval head still fails closed.
 Limit, accepted: git&#x27;s `missing` shows only that this repository holds no object. A full clone that never fetched the
 recorded commit answers the same, so fetch first when the commit may exist on a remote. The skip is printed and stored
 in the event under `unchecked`.
+
+## 2026-12-31 - HK-LOST: cases on the state a real sprint-close leaves (Task: HK-LOST-1)
+
+`tests/test_hk_lost_commit.py` gains three cases where the approval record stays and `sprint-close` itself copies its
+head into the closed sprint; the record is written by hand because `approve` needs a real PM reply. They cover a lost
+head (link succeeds, one note, one `unchecked` entry), a present head (ancestors refused) and a lost head that no closed
+sprint records (nothing linked). No existing case changed.
+
+Evidence: 25 of 25 pass. On `26c8571`, the ledger before the approval-head fix, both lost-head cases fail with the
+`merge-base` error.
 </pre></main></body></html>

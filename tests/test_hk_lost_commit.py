@@ -298,6 +298,65 @@ def test_the_link_event_has_no_unchecked_key_when_nothing_was_skipped():
             assert "unchecked" not in event, (mode, records, approval, event)
 
 
+# ---- the state a real sprint-close leaves: the approval record stays and its head is copied into the closed sprint ----
+
+def closed_by_the_command(box, head, *ids):
+    """S1 closed by `sprint-close` while the ledger holds its approval of `head` (the fields `approve` writes).
+    Without a PM reply `approve` cannot run here, so the record is written and the closing is the real command."""
+    closed_records(box, *ids)
+    data = box.data()
+    data["sprints"][0]["state"] = "open"
+    data["approval"] = {"head": head, "by": "GPT-PM", "at": "2026-12-31T00:00:00+00:00", "evidence": "",
+                        "request_id": "req-1", "reply_id": "reply-1", "sprint": "S1"}
+    box.write(data)
+    box.ok("sprint-close", "S1", "--force")
+    data = box.data()
+    s1 = data["sprints"][0]
+    assert s1["state"] == "closed" and s1["closed_approval_head"] == head, s1
+    assert (data["approval"]["head"], data["approval"]["sprint"]) == (head, "S1"), data["approval"]
+
+
+def test_after_sprint_close_a_lost_approval_head_is_noted_once_and_the_link_succeeds():
+    b, older, newer = setup("sc_lost")
+    for ids in ((), (LOST,)):  # also when a task of S1 recorded the same id
+        closed_by_the_command(b, LOST, *ids)
+        for sha in (older, newer):
+            accepted(b, sha, LOST)
+            for mode, env in MODES:
+                r, _ = ask(b, sha, env)
+                notes = [line for line in r.err.splitlines() if LOST[:12] in line]
+                assert len(notes) == 1, (mode, ids, r.err)
+                unchecked = link_event(b, sha, env).get("unchecked")
+                assert unchecked and len(unchecked) == 1, (mode, ids, unchecked)
+                assert "S1" in unchecked[0] and LOST in unchecked[0], (mode, ids, unchecked)
+
+
+def test_after_sprint_close_a_present_approval_head_refuses_its_ancestors():
+    b, older, newer = setup("sc_present")
+    closed_by_the_command(b, newer)
+    for sha in (older, newer):
+        for mode, env in MODES:
+            r, stored = ask(b, sha, env)
+            assert r.rc != 0 and stored == [], (mode, r.rc, stored, r.all)
+            assert f"approved head {newer[:12]}" in r.err, (mode, r.err)
+    closed_by_the_command(b, older)
+    accepted(b, newer)
+
+
+def test_a_lost_approval_head_that_no_closed_sprint_records_fails_the_command():
+    b, older, newer = setup("sc_unrecorded")
+    closed_by_the_command(b, LOST)
+    accepted(b, older, LOST)  # control: recorded by the closed sprint, the same repository links
+    for recorded in (None, LOST2):  # nothing recorded, or another head
+        data = b.data()
+        data["sprints"][0].pop("closed_approval_head", None)
+        if recorded:
+            data["sprints"][0]["closed_approval_head"] = recorded
+        b.write(data)
+        for sha in (older, newer):
+            nothing_linked(b, sha)
+
+
 if __name__ == "__main__":
     sys.exit(h.run_all({k: v for k, v in globals().items()
                         if k.startswith("test_") and (not sys.argv[1:] or sys.argv[1] in k)}, workers=8))
