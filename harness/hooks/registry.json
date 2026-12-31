@@ -143,6 +143,13 @@
   },
   {
    "event": "PreToolUse",
+   "script": "gpt_request_form.py",
+   "timeout": 15,
+   "status": "GPT-PM request form",
+   "claude": "mcp__pm-bridge__gpt_send.*"
+  },
+  {
+   "event": "PreToolUse",
    "script": "lessons_recall.py",
    "timeout": 15,
    "status": "global lessons recall",

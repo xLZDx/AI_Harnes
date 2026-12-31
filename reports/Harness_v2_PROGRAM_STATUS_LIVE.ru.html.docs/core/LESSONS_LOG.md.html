@@ -1582,4 +1582,20 @@ Facts: seven commits and five review rounds of this sprint repaired effects of a
 - Root cause: the change was treated as a speed fix, so the new shape of the answer (three kinds of lines instead of one) got no contract of its own.
 - Layer that missed it: author, tests (no case with a valid line beside a broken one) and both internal reviewers.
 - Rule: when a remote answer decides an authorization, parse it strictly first (known line forms, no duplicates, no contradictions) and select afterwards; test a valid line together with each kind of broken one.
+
+## 2027-01-01 — HK-NODERUN: an approval that could not be recorded (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: round 4 was approved, but its request held the HEAD line twice (header and sample answer), so the ledger refused it and the review was asked for again. Round 2 and 3 had the same form; nobody noticed, because they were not approved.
+- Root cause: the request was copied from an older one; lesson L4012 names this very mistake and was not applied.
+- Layer that missed it: author; the ledger caught it.
+- Rule: before sending a GPT-PM request, run the ledger&#x27;s own patterns over the text: one HEAD, BASE, TARGET and scope line each. Describe the wanted answer in words.
+
+## 2027-01-01 — HK-TAILS: a stricter rule that would have allowed one name (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the first version judged only the first part of a comma list, so a script really named `a,b:lint`, refused before, would have been allowed. Found by the author before any test ran.
+- Root cause: the new reading replaced the old one instead of being added to it, the same mistake as in HK-NODERUN-1.
+- Layer that missed it: author, at first writing.
+- Rule: in a gate write an additional reading as an additional check; never change the text the old check reads.
 </pre></main></body></html>
