@@ -430,5 +430,16 @@ def test_e2_a_fixture_under_temp_proves_nothing_for_a_target_relative_to_an_unre
                 f"{lost} echo x > out.txt"], False)
 
 
+def test_e2_removing_an_empty_protected_folder_guessed_after_an_unreadable_cd_is_denied():
+    repo = FIX / "repo_empty"
+    h.new_repo(repo)
+    for name in (".claude", ".harness"):
+        (repo / name).mkdir()
+    put(repo / "dist/out.js")
+    run = lambda c: bash(c, cwd=repo)
+    check(run, ["cd $X/.. && rm -rf .claude", "cd - && cd .. && rm -rf .harness"], True)
+    check(run, ["cd $X/.. && rm -rf dist"], False)
+
+
 if __name__ == "__main__":
     sys.exit(h.run_all(globals()))

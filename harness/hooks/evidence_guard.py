@@ -292,8 +292,10 @@ class Guard:
         holds_own = any(root == form or root.startswith(form + "/") for root in self.own)
         fixture = not self.lost and _temp_exempt(form + "/x", self.own)
         base_name = form.rsplit("/", 1)[-1]
-        if self.lost and not os.path.isdir(form):  # the disk cannot answer for an unreadable folder, the name can
-            return next((c for want, _d, c in REPO_PATTERNS if want[0] == base_name and not (worktree and base_name == ".git")), None)
+        if self.lost:  # the disk cannot answer for an unreadable folder, the name can
+            for want, _is_dir, category in REPO_PATTERNS:
+                if want[0] == base_name and not (worktree and base_name == ".git"):
+                    return category
         if form.startswith("//") or fixture and not holds_own or not os.path.isdir(form):
             return None
         for want, _is_dir, category in REPO_PATTERNS:

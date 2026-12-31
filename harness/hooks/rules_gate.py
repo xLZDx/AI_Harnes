@@ -234,6 +234,11 @@ PLAIN_TARGET_RE = re.compile(r"^(?:&\d+|&-|\$null|[A-Za-z0-9_.\-/\\:]*[A-Za-z0-9
 RAW_TOKEN_RE = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""")
 
 
+def plain_target(word: str) -> bool:
+    """A substitution inside a target is only part of a file name: its command is judged on its own."""
+    return bool(PLAIN_TARGET_RE.match(word.replace(SUBST, "x")))
+
+
 def drop_redirects(seg: str) -> str:
     """Remove unquoted redirections from one command segment: they are not arguments of the command. A quoted `>`
     or a word that only contains `>` stays, so it cannot hide a real argument. A segment that names git is left as
@@ -253,11 +258,11 @@ def drop_redirects(seg: str) -> str:
                 raws[i] = raw = raw[cut:]
         m = None if ('"' in raw or "'" in raw) else REDIRECT_RE.match(raw)
         if m and m.group(1):
-            if PLAIN_TARGET_RE.match(m.group(1)):
+            if plain_target(m.group(1)):
                 i += 1  # operator and plain target in one token
                 continue
             m = None  # a target that is not plain: the token stays
-        if m and i + 1 < len(raws) and PLAIN_TARGET_RE.match(raws[i + 1]):
+        if m and i + 1 < len(raws) and plain_target(raws[i + 1]):
             i += 2  # a bare operator and its plain target
             continue
         out.append(raw)  # also a bare operator whose target is missing or not plain: both stay

@@ -286,6 +286,24 @@ def test_c17_control_the_same_commands_are_refused_for_main_session_and_code_rev
     check(KNOWN_FOLDER, NOT_TEST_AGENTS, "may be run only by", runner_folder())
 
 
+# a substitution inside a redirection target is part of a file name, its command is judged on its own
+NAMED_WITH_SUBST_TARGET = tuple(f"node --test a.test.mjs {target}" for target in
+                                ("> log_$(date +%F).txt", "2> log_$(date +%F).txt", "> log_`date +%F`.txt"))
+
+
+def test_c18_a_substitution_in_a_redirection_target_keeps_a_named_run_for_each_test_agent():
+    check(NAMED_WITH_SUBST_TARGET, TEST_AGENTS, None, node_folder())
+
+
+def test_c18_the_same_commands_are_refused_for_main_session_and_code_reviewer():
+    check(NAMED_WITH_SUBST_TARGET, NOT_TEST_AGENTS, "may be run only by", node_folder())
+
+
+def test_c18_a_suite_inside_the_target_or_a_run_without_a_file_is_refused_for_everyone():
+    check(("node --test a.test.mjs > log_$(npm test)",), EVERYONE, "", node_folder())
+    check(("node --test > log_$(date +%F).txt",), EVERYONE, SUITE, node_folder())
+
+
 # a cd / git -C target is known only when it can be read as written
 @functools.lru_cache(maxsize=None)
 def as_written_folders():

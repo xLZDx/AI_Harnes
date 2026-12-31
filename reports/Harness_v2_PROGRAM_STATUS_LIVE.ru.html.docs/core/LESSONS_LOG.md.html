@@ -1495,4 +1495,7 @@ Facts: a review finding was fixed at once, the recorded run of the same tree was
 
 ## 2026-12-31 - the comparison of old and new hooks missed the temporary folder (SHORTCOMING)
 Facts: a comparison of 6888 commands showed nothing loosened, while `cd &lt;Temp&gt; &amp;&amp; cd - &amp;&amp; echo {} &gt; .harness/ledger.json` had become allowed. Root cause: the generated commands had no folder for which the guard has an exemption, so that branch of the code was never compared. Caught by: silent-failure-hunter. Rule: when decisions of two versions are compared over generated commands, take one input for every branch and every exemption of the changed code, not only for the case being fixed.
+
+## 2026-12-31 - a placeholder was changed and its other readers were not checked (FAILURE)
+Facts: the word that stands for `$(...)` was changed from `x` to a variable form; the check of redirection targets reads the same word, and `node --test a.test.mjs &gt; log_$(date).txt` became refused. Every review round missed it. The comparison of old and new hooks lists stricter decisions too, but only the looser ones were read. Root cause: the readers of the placeholder were not listed before the change. Caught by: sprint regression (test_s49_source_r1.py). Rule: when a placeholder or marker value changes, list every place that reads it; in a comparison of two versions explain the stricter decisions as well as the looser ones.
 </pre></main></body></html>
