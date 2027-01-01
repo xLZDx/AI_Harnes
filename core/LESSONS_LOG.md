@@ -1675,3 +1675,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the fix had an allowed case and no refused twin for partial globs.
 - Layer that missed it: author; found by the review of the delta.
 - Rule: a guard change gets both cases in one step: the command that must pass and its nearest neighbour that must stay refused.
+
+## 2027-01-01 — HK-DUAL2: an explicit null passed the conflicting-spelling check (FAILURE)
+
+- Kind: FAILURE
+- Facts: the prompt id reader dropped `null` values before comparing the two spellings, so `{"promptId": x, "prompt_id": null}` identified a row.
+- Root cause: "value is not None" was used where "key is present" was meant, and the refusal cases covered a wrong type but not null.
+- Layer that missed it: author, tests and four internal review rounds; found by GPT-PM.
+- Rule: a strict check over optional keys tests presence with `in`, and its refusal cases include an explicit null.

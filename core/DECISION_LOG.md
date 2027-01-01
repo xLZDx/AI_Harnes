@@ -2557,3 +2557,12 @@ Project: Harness_v2. Sprint: HK-DUAL2. Tasks: HK-DUAL2-1, HK-DUAL2-2, HK-DUAL2-3
 - The wildcard fix has one case in `tests/test_hk_dual.py` (26 cases), failing with the previous guard; its `_shell` helper got optional environment arguments, existing callers unchanged. This commit names HK-DUAL2-1, HK-DUAL2-2 and HK-DUAL2-3.
 - Review of 30f5fb7 (code-reviewer, MAJOR, confirmed in code): the anchor rule also rejected partial globs such as `pm-bridg?`, which main refused through its default root. It now applies only to a component made of `*` and `?`; that one difference from main without a configured root is part of B261.
 - The partial-glob case is the 27th of `tests/test_hk_dual.py`; it fails with the guard of 30f5fb7. Recorded runs at 30f5fb7 passed for all three tasks. This commit names HK-DUAL2-1, HK-DUAL2-2 and HK-DUAL2-3.
+
+## 2027-01-01 — HK-DUAL2: GPT-PM review of 9e089da returned REVISE
+
+Project: Harness_v2. Sprint: HK-DUAL2. Tasks: HK-DUAL2-1, HK-DUAL2-2, HK-DUAL2-3. Request f7b9d714-c769-4de7-9eb3-861ba301321e.
+- F01 (MAJOR, confirmed in code): a transcript row with one valid prompt id and an explicit `null` in the other spelling was accepted. Fixed in `_agentio.py`: every present spelling must be the same string.
+- F02 (MINOR, fixed): an empty text block before a reminder block stopped the repeat-work gate from seeing the typed text.
+- F03 (MINOR, recorded as B263): the reminder check looks only at the two ends of a block.
+- F04 (MAJOR verification gap): no code change. `consume_operator_go` and `consume_operator_message` read, check and write the marker inside one OS file lock, replace the file atomically and return true only after the write. New cases in `tests/test_hk_dual.py` run two plan exits at once (one allow, one deny) and fail the marker write (deny, marker unchanged).
+- The PM Bridge daemon moved to port 38765 outside this session; port 8765 stays held by another project.

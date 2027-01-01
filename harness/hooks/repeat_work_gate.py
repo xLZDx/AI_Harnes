@@ -93,7 +93,7 @@ def is_human(row) -> bool:
             return False
         texts = [b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text"]
         # the desktop app puts its own reminder blocks before what the operator typed
-        while texts and is_reminder_block(texts[0]):
+        while texts and (not texts[0].strip() or is_reminder_block(texts[0])):
             texts.pop(0)
         c = " ".join(texts)
     if not isinstance(c, str) or not c.strip():

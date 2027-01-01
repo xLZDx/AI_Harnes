@@ -401,8 +401,8 @@ def _line_records(line: str, source_line: int) -> list[dict]:
     # Only an explicit top-level transcript-row field can correlate a
     # host prompt event with this row. Never infer it from row UUIDs.
     # Claude Code writes `promptId` in transcript rows and `prompt_id` in hook payloads. Two spellings that
-    # disagree identify nothing.
-    row_ids = [obj[key] for key in ("promptId", "prompt_id") if obj.get(key) is not None]
+    # disagree, or a present spelling that is not a string (null included), identify nothing.
+    row_ids = [obj[key] for key in ("promptId", "prompt_id") if key in obj]
     transcript_prompt_id = (row_ids[0] if row_ids and all(isinstance(item, str) for item in row_ids)
                             and len({item.lower() for item in row_ids}) == 1 else None)
     payload = obj.get("payload") if obj.get("type") == "response_item" else None

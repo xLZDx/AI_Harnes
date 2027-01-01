@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import time
 import uuid
 from pathlib import Path
 
@@ -64,8 +65,8 @@ def _decision(cp):
     return out.get("decision") or out["hookSpecificOutput"]["permissionDecision"]
 
 
-def _plan_exits(name, row_ids, calls=1):
-    """One literal GO row carrying `row_ids(receipt_id)`, its UserPromptSubmit receipt, then `calls` plan exits."""
+def _plan_setup(name, row_ids):
+    """One literal GO row carrying `row_ids(receipt_id)` and its recorded UserPromptSubmit receipt."""
     box = _box("plan_" + name)
     env = _env(box, CLAUDE_HOOK_STATE_DIR=str(box / "claude_state"))
     prompt_id, session = str(uuid.uuid4()), "hkdual-session"
@@ -77,12 +78,19 @@ def _plan_exits(name, row_ids, calls=1):
     gate = [str(HOOKS / "plan_approval_gate.py"), "--harness-client=claude"]
     submit = _run(gate, env, box, json.dumps({**base, "hook_event_name": "UserPromptSubmit", "prompt": "GO"}))
     assert _decision(submit) == "allow", submit.stdout
-    got = []
-    for n in range(calls):
-        got.append(_decision(_run(gate, env, box, json.dumps({
-            **base, "hook_event_name": "PreToolUse", "tool_name": "ExitPlanMode", "tool_input": {"plan": "p"},
-            "tool_use_id": f"toolu_hkdual_{n}", "permission_mode": "bypassPermissions"}))))
-    return got
+    return box, env, gate, base
+
+
+def _exit_payload(base, n):
+    return json.dumps({**base, "hook_event_name": "PreToolUse", "tool_name": "ExitPlanMode",
+                       "tool_input": {"plan": "p"}, "tool_use_id": f"toolu_hkdual_{n}",
+                       "permission_mode": "bypassPermissions"})
+
+
+def _plan_exits(name, row_ids, calls=1):
+    """`calls` plan exits, one after another, over one prepared GO."""
+    box, env, gate, base = _plan_setup(name, row_ids)
+    return [_decision(_run(gate, env, box, _exit_payload(base, n))) for n in range(calls)]
 
 
 def test_promptid_row_allows_plan_exit_exactly_once():
@@ -112,6 +120,96 @@ def test_conflicting_spellings_are_refused_whichever_one_matches():
     assert _plan_exits("conflict_a", lambda i: {"promptId": i, "prompt_id": other}) == ["deny"]
     assert _plan_exits("conflict_b", lambda i: {"promptId": other, "prompt_id": i}) == ["deny"]
     assert _plan_exits("conflict_type", lambda i: {"promptId": 7, "prompt_id": i}) == ["deny"]
+
+
+def test_an_explicit_null_spelling_beside_a_matching_one_is_refused():
+    assert _plan_exits("null_snake", lambda i: {"promptId": i, "prompt_id": None}) == ["deny"]
+    assert _plan_exits("null_camel", lambda i: {"promptId": None, "prompt_id": i}) == ["deny"]
+
+
+# ----------------------------------------------------------------------------- HK-DUAL-1: the GO is consumed once
+def _together(box, env, args, payloads):
+    """Start one hook process per payload, let all reach their stdin read, then release them together."""
+    procs = [subprocess.Popen([h.PY, "-s", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=env,
+                              cwd=str(box)) for _ in payloads]
+    try:
+        time.sleep(1.0)
+        for proc, payload in zip(procs, payloads):
+            proc.stdin.write(payload)
+        for proc in procs:
+            proc.stdin.close()
+            proc.stdin = None
+        done = []
+        for proc in procs:
+            out, err = proc.communicate(timeout=60)
+            done.append(subprocess.CompletedProcess(args, proc.returncode, out, err))
+        return done
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def test_two_plan_exits_started_together_consume_one_go_once():
+    for n in range(6):
+        box, env, gate, base = _plan_setup(f"race{n}", lambda i: {"promptId": i})
+        done = _together(box, env, gate, [_exit_payload(base, 0), _exit_payload(base, 1)])
+        got = sorted(_decision(cp) for cp in done)
+        assert got == ["allow", "deny"], (n, got, [cp.stdout for cp in done])
+
+
+# Runs the gate with every os.replace onto the marker failing, and leaves a trace that the failure was reached.
+BROKEN_REPLACE = ("import os,sys,runpy,pathlib\n"
+                  "gate, marker, trace = sys.argv[1:4]\n"
+                  "real = os.replace\n"
+                  "def replace(src, dst, *a, **k):\n"
+                  "    if os.path.normcase(os.fspath(dst)) == os.path.normcase(marker):\n"
+                  "        pathlib.Path(trace).write_text('hit', encoding='utf-8')\n"
+                  "        raise OSError('marker write refused by the test')\n"
+                  "    return real(src, dst, *a, **k)\n"
+                  "os.replace = replace\n"
+                  "sys.path.insert(0, os.path.dirname(gate))\n"
+                  "sys.argv = [gate, '--harness-client=claude']\n"
+                  "runpy.run_path(gate, run_name='__main__')\n")
+
+
+def test_a_go_whose_consumption_cannot_be_written_is_refused_and_stays_unconsumed():
+    box, env, gate, base = _plan_setup("nowrite", lambda i: {"promptId": i})
+    marker, = (box / "claude_state" / "claude_plan_approval").glob("*.json")
+    before = marker.read_bytes()
+    wrapper, trace = box / "broken_replace.py", box / "replace_hit"
+    wrapper.write_text(BROKEN_REPLACE, encoding="utf-8")
+    cp = _run([str(wrapper), gate[0], str(marker), str(trace)], env, box, _exit_payload(base, 0))
+    assert _decision(cp) == "deny", cp.stdout
+    assert trace.is_file(), cp.stdout  # refused because of the write, not for an earlier reason
+    assert marker.read_bytes() == before
+    # the same GO is still good once the marker can be written, and only once
+    assert [_decision(_run(gate, env, box, _exit_payload(base, n))) for n in (1, 2)] == ["allow", "deny"]
+
+
+# ------------------------------------------------------------------------------- HK-DUAL-1: who counts as a human
+HUMAN_CODE = ("import sys,json\n"
+              "sys.path.insert(0, sys.argv[1]); import repeat_work_gate as g\n"
+              "print(json.dumps([g.is_human({'type': 'user', 'turnOrigin': 'human', 'message': {'role': 'user',"
+              " 'content': [{'type': 'text', 'text': t} for t in texts]}}) for texts in json.loads(sys.argv[2])]))\n")
+REMINDER = "<system-reminder>injected</system-reminder>"
+
+
+def _humans(name, rows):
+    box = _box(name)
+    return _json_of(HUMAN_CODE, _env(box), box, str(HOOKS), json.dumps(rows))
+
+
+def test_typed_text_after_an_empty_block_and_a_reminder_counts_as_a_human_message():
+    rows = [[blank, REMINDER, "try once more"] for blank in ("", "   ", "\n\t")]
+    rows += [[REMINDER, "", "try once more"], ["", REMINDER, " ", REMINDER, "try once more"]]
+    assert _humans("human_typed", rows) == [True] * len(rows)
+
+
+def test_only_empty_blocks_and_reminders_are_not_a_human_message():
+    rows = [[""], ["  ", "\n"], ["", REMINDER], [REMINDER, " "], ["", REMINDER, "  ", REMINDER, ""]]
+    assert _humans("human_injected", rows) == [False] * len(rows)
 
 
 # ------------------------------------------------------------------------------------------------ HK-DUAL-2: PM Bridge
