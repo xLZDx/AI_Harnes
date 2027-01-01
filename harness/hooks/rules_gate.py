@@ -527,7 +527,13 @@ def folder(target: str, cur: str) -> Cwd:
 
 
 def script_kind(name: str) -> str:
+    """The prohibited kind of a package.json script, or ''. The name as written decides first; PowerShell splits `test,x`
+    into words, so a name without a kind is also judged by its first part."""
     n = name.lower()
+    return _name_kind(n) or _name_kind(n.lstrip(",").split(",")[0])
+
+
+def _name_kind(n: str) -> str:
     if re.fullmatch(r"verify([:_.-].*)?", n):
         return "verify"
     if re.fullmatch(r"(lint|eslint|lint[:_.-].*|.*[:_.-]lint)", n):
@@ -911,9 +917,12 @@ def findings_of(command: str, cwd: Cwd) -> list[tuple]:
 # ---- R2: ledger ----------------------------------------------------------------------------------------------------
 
 MISSING_LEDGER = "harness installed but ledger missing"
+UNREAD_FOLDER = ("after popd, a cd without a target, a cd or git -C with a variable, a substitution or a glob, or inside "
+                 "$(...) after a cd")
 GIT_FAILED = "git could not be run or timed out"  # or failed without saying what the folder is
 PUSH_BUDGET_S = 25.0  # all git calls of one push decision together; the client kills the hook after 30 s
 _push_deadline: list[float] = []  # set while decide() judges a push
+_push_late: list[str] = []  # the git calls of this decision that ran out of time
 
 
 def _git(args, cwd=None):
@@ -923,8 +932,12 @@ def _git(args, cwd=None):
         return _agentio.run_git(args, cwd=cwd)
     left = _push_deadline[0] - time.monotonic()
     if left <= 0.1:
-        return subprocess.CompletedProcess(["git", *args], 124, "", "push decision ran out of time")
-    return _agentio.run_git(args, cwd=cwd, timeout=min(left, _agentio.GIT_TIMEOUT_S))
+        done = subprocess.CompletedProcess(["git", *args], 124, "", "push decision ran out of time")
+    else:
+        done = _agentio.run_git(args, cwd=cwd, timeout=min(left, _agentio.GIT_TIMEOUT_S))
+    if done.returncode == 124:
+        _push_late.append(args[0])
+    return done
 
 
 def _is_kind(path, kind) -> bool:
@@ -1062,13 +1075,18 @@ def push_problems(cwd: str, fallback: str = "", args: tuple[str, ...] | None = N
     A target given in the command (cd / git -C) that is not a git repository falls back to the session cwd; if that is no
     harness repo either, the push is denied (an unresolved target is never "no harness")."""
     led, why = _safe_find_ledger(cwd)
+    if led is None and why == "not a git repository" and getattr(cwd, "unknown", False):
+        last = str(cwd).replace(SUBST, "$(...)")[:120]
+        return ["the folder this command runs in cannot be read from the command (" + UNREAD_FOLDER + f"; read as far as `{last}`"
+                "), so the push target "
+                "cannot be resolved to a git repository and session-repository fallback is denied; use a plain absolute path or run "
+                "the command from the repository"]
     if led is None and why == "not a git repository" and getattr(cwd, "given", False):
         if args is not None:
-            return [f"the explicit push target `{str(cwd).replace(SUBST, '$(...)')[:120]}` cannot be resolved to a git repository; session-repository fallback is denied"]
-        # an unknown folder can be any repository, so the session's ledger says nothing about it
-        led, why2 = _safe_find_ledger(fallback) if fallback and not getattr(cwd, "unknown", False) else (None, "")
+            return [f"the explicit push target `{str(cwd)[:120]}` cannot be resolved to a git repository; session-repository fallback is denied"]
+        led, why2 = _safe_find_ledger(fallback) if fallback else (None, "")
         if led is None:
-            return [f"the push target `{str(cwd).replace(SUBST, '$(...)')[:120]}` cannot be resolved to a git repository (use a plain absolute path "
+            return [f"the push target `{str(cwd)[:120]}` cannot be resolved to a git repository (use a plain absolute path "
                     "or run the command from the repository)"]
         cwd = fallback
         why = why2
@@ -1309,7 +1327,12 @@ def deny(reason: str) -> None:
 
 
 def decide(data: dict) -> str | None:
-    """Deny reason, or None to allow."""
+    """Deny reason, or None to allow. A substitution is shown as `$(...)`, never as the internal mark."""
+    reason = _judge(data)
+    return re.sub(re.escape(SUBST), lambda _m: "$(...)", reason, flags=re.I) if reason else reason
+
+
+def _judge(data: dict) -> str | None:
     import _agentio
     command = _agentio.shell_command(data) or str(_agentio.tool_input(data).get("script") or "")
     if not command.strip():
@@ -1319,7 +1342,13 @@ def decide(data: dict) -> str | None:
     findings = findings_of(command, cwd)
     for kind, detail, fcwd in findings:
         if kind == "full-test":
-            return (f"{RULE4}: `{detail}` would run a whole test suite. Name the specific test file instead. " + ALTERNATIVE)
+            if detail.startswith("node --run ") and VAR_REF_RE.search(detail[len("node --run "):]):
+                return (f"{RULE4}: the script of `{detail}` cannot be read from the command, so it may be a prohibited one. "
+                        "Write its name. " + ALTERNATIVE)
+            hint = (" If you did name a file: the folder this command runs in cannot be read from the command ("
+                    + UNREAD_FOLDER + "), use a plain path." if getattr(fcwd, "unknown", False) else "")
+            return (f"{RULE4}: `{detail}` would run a whole test suite. Name the specific test file instead.{hint} "
+                    + ALTERNATIVE)
         if kind in ("lint", "typecheck", "verify"):
             word = {"lint": "lint", "typecheck": "typecheck", "verify": "a verify script"}[kind]
             return f"{RULE4}: `{detail}` is {word}, which is prohibited. " + ALTERNATIVE
@@ -1338,12 +1367,16 @@ def decide(data: dict) -> str | None:
     for kind, detail, fcwd in findings:
         if kind in ("push", "pr-create"):
             _push_deadline[:] = [deadline]
+            _push_late.clear()
             try:
                 probs = push_problems(fcwd, cwd, getattr(detail, "args", None) if kind == "push" else None)
             finally:
                 _push_deadline.clear()
             if not probs and time.monotonic() > deadline:  # the last answer came too late to be trusted
                 probs = ["the push decision ran out of time; try again"]
+            elif probs and _push_late and not any(p.startswith("the push decision ran out of time") for p in probs):
+                probs = [f"the push decision ran out of time in `git {_push_late[0]}`; try again (what follows may only be "
+                         "a result of that)", *probs]
             if probs is None:
                 log({"verdict": "allow-no-ledger", "kind": kind, "cwd": fcwd})
                 continue

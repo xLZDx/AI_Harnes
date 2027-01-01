@@ -1587,3 +1587,27 @@ HK-REPORT | SHORTCOMING | The read-error path invented data (folder name, empty 
 HK-REPORT | SHORTCOMING | The first fix merged two error messages and dropped words an older test requires; the named test list did not include that file. Layer: author and tester; found by code-reviewer. Rule: before changing a message, search tests/ for its words and run every file that hits.
 
 HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and review agents worked on a Harness_v2 worktree, so the hooks credited their runs to ERP and verify refused them; the run and the closing review were repeated. Layer: author. Rule: before starting agents whose run will be recorded, move the session into the target worktree.
+
+## 2027-01-01 — HK-NODERUN: an approval that could not be recorded (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: round 4 was approved, but its request held the HEAD line twice (header and sample answer), so the ledger refused it and the review was asked for again. Round 2 and 3 had the same form; nobody noticed, because they were not approved.
+- Root cause: the request was copied from an older one; lesson L4012 names this very mistake and was not applied.
+- Layer that missed it: author; the ledger caught it.
+- Rule: before sending a GPT-PM request, run the ledger's own patterns over the text: one HEAD, BASE, TARGET and scope line each. Describe the wanted answer in words.
+
+## 2027-01-01 — HK-TAILS: a stricter rule that would have allowed one name (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the first version judged only the first part of a comma list, so a script really named `a,b:lint`, refused before, would have been allowed. Found by the author before any test ran.
+- Root cause: the new reading replaced the old one instead of being added to it, the same mistake as in HK-NODERUN-1.
+- Layer that missed it: author, at first writing.
+- Rule: in a gate write an additional reading as an additional check; never change the text the old check reads.
+
+## 2027-01-01 — HK-TAILS: the additional check was asked first (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: after the lesson "add a reading, do not replace it" the new check was added, but in front of the old one, so its answer could still replace the old answer. Three rounds of two internal reviewers and 5532 compared decisions did not show it; GPT-PM did.
+- Root cause: the comparison looked at refused or allowed, not at the kind of the refusal.
+- Layer that missed it: author, tests, internal reviewers.
+- Rule: an additional check runs after the old one and only when the old one has no answer; compare the old and the new classification itself, not only the final decision.

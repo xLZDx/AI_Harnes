@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -472,6 +473,11 @@ def _claude_matches(matcher: str, tool: str) -> bool:
     return any(re.search(matcher, n) for n in names)
 
 
+def _alternatives(pattern: str) -> set[str]:
+    """The top-level alternatives of a registry matcher; one that uses groups or classes is taken as a whole."""
+    return {pattern} if re.search(r"[()\[\]\\]", pattern) else set(pattern.split("|"))
+
+
 def claude_tool_groups(hooks: list[dict]) -> list[tuple[str, list[dict]]]:
     """(matcher, checks) entries of one tool event such that every tool runs exactly the checks its registry matchers
     select today, once each, in registry order. Named tools with the same checks share one entry. A regular-expression
@@ -494,7 +500,18 @@ def claude_tool_groups(hooks: list[dict]) -> list[tuple[str, list[dict]]]:
     for h in hooks:
         if not CLAUDE_EXACT_MATCHER.fullmatch(h["claude"]):
             patterns.setdefault(h["claude"], []).append(h)
-    entries += [(f"^(?!(?:{'|'.join(named)})$).*(?:{pattern})", checks) for pattern, checks in patterns.items()]
+    unnamed = f"^(?!(?:{'|'.join(named)})$)"
+    if len(patterns) == 1:
+        entries += [(f"{unnamed}.*(?:{pattern})", checks) for pattern, checks in patterns.items()]
+        return entries
+    # Several patterns can match one tool: one entry per combination, so that the tool still gets a single process.
+    for size in range(len(patterns), 0, -1):
+        for chosen in itertools.combinations(patterns, size):
+            others = [p for p in patterns if p not in chosen]
+            if any(_alternatives(p) <= _alternatives(o) for p in chosen for o in others):
+                continue  # whatever matches p matches o as well: this combination cannot happen
+            matcher = unnamed + "".join(f"(?!.*(?:{p}))" for p in others) + "".join(f"(?=.*(?:{p}))" for p in chosen)
+            entries.append((matcher, [h for h in hooks if h["claude"] in chosen]))
     return entries
 
 

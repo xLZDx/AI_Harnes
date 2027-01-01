@@ -450,8 +450,11 @@ TOOLS_UNDER_TEST = ["Bash", "PowerShell", "Read", "Grep", "Glob", "Edit", "Write
 
 # Hooks added after BASE_REF: the only difference from that build the comparisons below allow.
 ADDED_SINCE_BASE = {"evidence_guard.py": PRE,  # HK-EVIDENCE
-                    "event_log.py": POST}  # HK-CLOSE, docs/DESIGN_EVENT_FORMAT.md stage 4
-ADDED_CLAUDE_TOOLS = {"Bash", "PowerShell", "Edit", "Write", "MultiEdit", "NotebookEdit"}  # the matcher of both
+                    "event_log.py": POST,  # HK-CLOSE, docs/DESIGN_EVENT_FORMAT.md stage 4
+                    "gpt_request_form.py": PRE}  # HK-TAILS
+_SHELL_AND_EDIT = {"Bash", "PowerShell", "Edit", "Write", "MultiEdit", "NotebookEdit"}
+ADDED_CLAUDE_TOOLS = {"evidence_guard.py": _SHELL_AND_EDIT, "event_log.py": _SHELL_AND_EDIT,
+                      "gpt_request_form.py": {"mcp__pm-bridge__gpt_send", "mcp__pm-bridge__gpt_send_review"}}
 
 
 def without_added(cfg):
@@ -477,7 +480,7 @@ def test_c1_every_tool_runs_its_registry_checks_once():
             new = [scripts_of(e) for e in entries_for(cfg, event, tool)]
             assert not set(ADDED_SINCE_BASE) & set(old), (event, tool, "old", old)
             added = [s for e in new for s in e if s in ADDED_SINCE_BASE]
-            allowed = [n for n, ev in ADDED_SINCE_BASE.items() if ev == event and tool in ADDED_CLAUDE_TOOLS]
+            allowed = [n for n, ev in ADDED_SINCE_BASE.items() if ev == event and tool in ADDED_CLAUDE_TOOLS[n]]
             assert added == allowed, (event, tool, "added", added, "allowed", allowed)
             kept = [[s for s in e if s not in ADDED_SINCE_BASE] for e in new]
             assert sorted(s for e in kept for s in e) == sorted(old), (event, tool, "new", new, "old", old)

@@ -46,6 +46,10 @@ SCOPE_LINE = re.compile(r"^[\s*#>_]*HARNESS_REVIEW_SCOPE\s*:\s*(COMMIT|SPRINT)\s
 BASE_LINE = re.compile(r"^[\s*#>_]*BASE\s*:\s*`?([0-9a-f]{40}|[0-9a-f]{64})`?\s*$", re.I | re.M)
 TARGET_LINE = re.compile(r"^[\s*#>_]*TARGET\s*:\s*`?([0-9a-f]{40}|[0-9a-f]{64})`?\s*$", re.I | re.M)
 
+SPRINT_SCOPE_START = re.compile(r"^[^A-Za-z\n]*HARNESS_REVIEW_SCOPE[^\w\n]*SPRINT\b", re.I | re.M)  # undecorated text
+OTHER_SCOPE_LINE = re.compile(r"^[ \t]*HARNESS_REVIEW_SCOPE: (?:COMMIT|SUPERSEDE)\b", re.M)
+DELIVERY_BASE_LINE = re.compile(r"HARNESS_DELIVERY_BASE: (?:main|master) (?:[0-9a-f]{40}|[0-9a-f]{64}) [0-9a-f]{64}")
+
 
 def pm_root() -> Path:
     return Path(os.environ.get("HARNESS_PM_BRIDGE_ROOT") or DEFAULT_ROOT)
@@ -81,6 +85,36 @@ def registered_project(repo_main_root: Path) -> tuple[str | None, str]:
         return None, ("repository is not registered in PM Bridge" if not hits
                       else "repository is registered under more than one PM Bridge project")
     return hits[0], ""
+
+
+def request_form_problems(text: str) -> list[str]:
+    """What would make the ledger or the push gate refuse an approval of this full-sprint request, whatever the reply
+    says; [] for a well-formed one, for a request of another scope and for a text without a line that starts with a
+    full-sprint scope (in a list, a table or bold type too)."""
+    bare = DECORATION_RE.sub("", text.replace("__", ""))
+    if not SPRINT_SCOPE_START.search(bare) or OTHER_SCOPE_LINE.search(text):
+        return []
+    lines = [line.strip() for line in text.splitlines()]
+    declared = len(SCOPE_DECLARATION.findall(bare))
+    problems = []
+    if declared != 1:
+        problems.append(f"HARNESS_REVIEW_SCOPE is declared {declared} times")
+    elif not any(re.fullmatch(r"HARNESS_REVIEW_SCOPE: SPRINT \S+", line) for line in lines):
+        problems.append("the scope line is not exactly `HARNESS_REVIEW_SCOPE: SPRINT <sprint id>`")
+    for name, pattern in (("HEAD", HEAD_LINE), ("BASE", BASE_LINE), ("TARGET", TARGET_LINE)):
+        found = pattern.findall(text)
+        # every line of this header counts, whatever its value is; a placeholder such as `HEAD: <full id>` is no value
+        count = len(re.findall(rf"^[\s*#>_`]*{name}[*_`]*[ \t]*:(?![ \t*_`]*<)", text, re.I | re.M))
+        if count != 1:
+            problems.append(f"{count} lines `{name}: <full commit id>`")
+        elif len(found) != 1 or len(found[0]) not in (40, 64):
+            problems.append(f"the commit id of `{name}:` is not a full one")
+    delivery = [line for line in lines if line.startswith("HARNESS_DELIVERY_BASE:")]
+    if len(delivery) != 1:
+        problems.append(f"{len(delivery)} lines `HARNESS_DELIVERY_BASE:` (copy the line printed by `ledger.py delivery-scope`)")
+    elif not DELIVERY_BASE_LINE.fullmatch(delivery[0]):
+        problems.append("the `HARNESS_DELIVERY_BASE:` line is not the one printed by `ledger.py delivery-scope`")
+    return problems
 
 
 def find_pm_approve(request_id: str, sha: str, ledger_project: str, repo_main_root: Path,
