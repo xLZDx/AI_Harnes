@@ -81,9 +81,6 @@ VAR_REF_RE = re.compile(r"\$[A-Za-z_{(@*0-9]|%[A-Za-z_]\w*%|^![A-Za-z_]\w*!$")  
 # character that own_marks takes out of the command text first, so nothing written in a command can pass for it.
 SUBST = "$_\x01SUBST_"
 VAR_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
-# The one substitution the gate can answer itself, as the first command of the line: what follows it is judged in the top
-# folder of the session repository, see findings_of.
-TOP_CD_RE = re.compile(r'[ \t\n]*cd[ \t]+"\$\(git rev-parse --show-toplevel\)"[ \t]*(?P<end>&&|;|\r?\n)(?P<rest>.+)', re.S)
 HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:\"([^\"]+)\"|'([^']+)'|\\?([A-Za-z_][\w.-]*))")
 
 
@@ -91,17 +88,10 @@ class Cwd(str):
     """A working directory; `.given` is True when it came from a cd / git -C target in the command (not the session cwd),
     `.unknown` when that target could not be read (`cd $DIR`, `cd -`). The mark is set where the target is read and is
     never guessed from the text: a folder really named `$DIR` may exist beside the one the shell goes to. `.plain` asks
-    for the plain reading of the command, see findings_of. `.posix` is True when the session shell is bash, where a quoted
-    cd target is no pattern."""
+    for the plain reading of the command, see findings_of."""
     given = False
     unknown = False
     plain = False
-    posix = False
-
-
-class Quoted(str):
-    """A word written wholly inside one pair of quotes, so no shell expands a bracket or a brace in it. Any change of the
-    word gives an ordinary str, which is the safe side."""
 
 
 class PushDetail(str):
@@ -286,8 +276,7 @@ def drop_redirects(seg: str) -> str:
 
 def tokenize(seg: str) -> list[str]:
     toks = re.findall(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""", seg)
-    words = [re.sub(r"""["']""", "", t) if not re.search(r"\s", t) else t.strip("\"'") for t in toks]
-    return [Quoted(w) if re.fullmatch(r"""\"[^"']+\"|'[^"']+'""", t) else w for w, t in zip(words, toks)]
+    return [re.sub(r"""["']""", "", t) if not re.search(r"\s", t) else t.strip("\"'") for t in toks]
 
 
 def base(tok: str) -> str:
@@ -509,31 +498,9 @@ def resolve_dir(target: str, cur: str) -> Cwd:
     return mk_cwd(os.path.normpath(os.path.join(str(cur), t)), True)
 
 
-def _literal(target: str) -> bool:
-    """A Quoted target that the shell takes as written and that Windows does not silently shorten: no variable or percent
-    form, no leading `~`, no control character, no name that ends in a dot or any kind of space. It is relative or starts
-    with a drive, `D:/x` or `/d/x`: where another root such as /tmp or /mnt/d leads is not known here."""
-    root = r"[A-Za-z]:[/\\]|/[A-Za-z]/|(?![/\\~\s]|[A-Za-z]:)" + ("" if os.name == "nt" else "|/(?!/)")
-    return (isinstance(target, Quoted) and bool(re.match(root, target)) and not re.search(r"[$%\x00-\x1f]", target)
-            and all(name in (".", "..") or not re.search(r"[\s.]\Z", name) for name in re.split(r"[/\\]", target)))
-
-
-def _enters(path: str) -> bool:
-    """Whether a shell can go to this folder: an existing one may refuse it, and after a failed cd the commands behind
-    `;` or a new line run where the shell was. Only a real step says so, os.access does not read Windows rights."""
-    try:
-        was = os.getcwd()
-        os.chdir(path)
-        os.chdir(was)
-    except (OSError, ValueError):
-        return False
-    return True
-
-
 def read_dir(target: str, cur: str) -> Cwd:
     """The directory a cd / git -C target points to, marked `.unknown` when the target cannot be read as written; a
-    relative step from an unknown folder is unknown too, only a full absolute target ends that. A bracket, a brace or
-    `!x!` in a Quoted target is part of the name when the target is `_literal` and the shell can enter exactly that folder."""
+    relative step from an unknown folder is unknown too, only a full absolute target ends that."""
     t = target.strip().strip("\"'")
     home = os.path.expanduser("~")
     # only the plain forms: `${PWD##*}` or `${HOME:-x}` is not the folder. The closing brace may be cut off by then.
@@ -541,20 +508,14 @@ def read_dir(target: str, cur: str) -> Cwd:
     pwd_re = r"\$PWD(?![\w:])|\$\{PWD(?:\}|$)"
     left = re.sub(pwd_re, "\0", re.sub(home_re, "\0", t, flags=re.I))  # what is left must be readable as written
     lost = getattr(cur, "unknown", False)
-    unread = bool(re.search(r"[$`%*?]", left)) or t == "-" or bool(re.match(r"~[^/\\]", t)) or (lost and bool(re.search(pwd_re, t)))
+    unread = bool(re.search(r"[$`%*?\[{]|![^!]+!", left)) or t == "-" or bool(re.match(r"~[^/\\]", t)) or (lost and bool(re.search(pwd_re, t)))
     t = re.sub(home_re, lambda m: home.replace("\\", "/"), t, flags=re.I)
     t = re.sub(pwd_re, lambda m: str(cur).replace("\\", "/"), t)
     if t == "~" or t.startswith(("~/", "~\\")):
         t = home + t[1:]
     t = msys_path(t)
     # The path is always built from the current folder; whether the folder is known is said by the mark alone.
-    path = os.path.normpath(os.path.join(str(cur), t))
-    if re.search(r"[\[{]|![^!]+!", left):
-        steps = re.split(r"[/\\]+", t)
-        back = any(b == ".." and a != ".." for a, b in zip(steps, steps[1:]))  # `x/..` is gone from path, x may not exist
-        if back or not (_literal(target) and _enters(path)):
-            unread = True
-    return mk_cwd(path, True, unread or (lost and not os.path.isabs(t)))
+    return mk_cwd(os.path.normpath(os.path.join(str(cur), t)), True, unread or (lost and not os.path.isabs(t)))
 
 
 def folder(target: str, cur: str) -> Cwd:
@@ -685,7 +646,7 @@ def classify_plain(tokens: list[str], cwd: str, depth: int = 0, command_env: boo
         while i < len(rest):
             a = rest[i]
             if a == "-C" and i + 1 < len(rest):
-                gcwd = folder(str(rest[i + 1]) if depth else rest[i + 1], gcwd)  # inside another shell quotes may differ
+                gcwd = folder(rest[i + 1], gcwd)
                 i += 2
             elif a.startswith("-C") and len(a) > 2:
                 gcwd = folder(a[2:], gcwd)
@@ -898,43 +859,6 @@ def strip_case(toks: list[str]) -> list[str]:
 
 PS_COMMON_RE = re.compile(r"-(?:ea|wa|ev|wv|(?:error|warning|information|progress)(?:action|variable))", re.I)
 CD_WORDS = ("cd", "pushd", "popd", "set-location", "pop-location", "sl", "chdir")
-CD_WORD_RE = re.compile(r"(?i)\b(?:push-location|" + "|".join(CD_WORDS) + r")\b")
-# what may move the shell without a cd word, or build one: a variable, a substitution or a backtick, a brace expansion, a
-# drive alone (PowerShell), env or sudo with an option (-C), SetLocation, a text or a file run in this shell
-MOVE_RE = re.compile(r"(?im)[$`]|\{\S|(?<!\w)[a-z]:(?![\\/\w])|\b(?:env|sudo)(?:\.exe)?\s+-|setlocation"
-                     r"|(?<![\w./-])(?:source|eval|alias|iex|invoke-expression)(?![\w./-])|\.ps1\b|(?<![\w./\\-])\.(?:[ \t]+[^\s;|&)]|['\"])")
-FIRST_CD_RE = re.compile(r"""[ \t\n]*(?:(?P<open>\(|\{(?=[ \t\n]))[ \t\n]*)?(?P<verb>[A-Za-z-]+)[ \t]+(?:"[^"`$\n]*(?<!\\)"|'[^'\n]*')[ \t]*"""
-                         r"(?P<end>&&|;|\r?\n)")
-
-
-def _stays(rest: str, end: str, posix: bool) -> bool:
-    """Whether the shell surely stays in the folder of the first cd for all of `rest`; the one check for both forms of a
-    followed cd. Only plain text may follow: no other cd word, also not split by quotes or escapes (`c\\d`), nothing of
-    MOVE_RE, and no `&` but `&&` and `2>&1`, which could send the cd to the background. Quotes and comments are not told
-    apart: taking them out first can hide a real one. `end` is what ends the cd; some builds of bash take a CR there
-    for a part of the name."""
-    joined = re.sub(r"[\\`]\r?\n|[\\`'\"]", "", rest)
-    return not (any(r.search(t) for r in (CD_WORD_RE, MOVE_RE) for t in (rest, joined)) or (posix and "\r" in end)
-                or "&" in re.sub(r"(?<![\\`])&&|(?<![\\\S])[12]?>&[12](?![^\s;|)])", "", rest))
-
-
-def _moves_the_shell(command: str, posix: bool) -> bool:
-    """Whether the text is one cd to a quoted folder that surely moves the shell of everything after it. It is read from
-    the text as written, without a guess about quotes, comments, substitutions or heredocs: a cd word of this shell, the
-    folder and nothing else (an option or a redirection may stop the cd), then `;`, `&&` or a new line, and then only
-    what `_stays` allows. In bash a bracket before the cd may close at the very end."""
-    first = FIRST_CD_RE.match(command)
-    if not first:
-        return False
-    rest = command[first.end():].rstrip()
-    if posix:
-        pair = {"(": "()", "{": "{}"}.get(first["open"])
-        if first["verb"] not in ("cd", "pushd") or (
-                pair and (rest[-1:] != pair[1] or sum(rest.count(c) for c in pair) != 1)):
-            return False
-    elif first["open"] or first["verb"].lower() not in CD_WORDS or first["verb"].lower().startswith("pop"):
-        return False
-    return _stays(rest, first["end"], posix)
 
 
 def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -> list[tuple]:
@@ -952,27 +876,12 @@ def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -
     moved = any(base(w[0]) in CD_WORDS for w in (clean_tokens(tokenize(seg)) for seg in segments) if w)
     for inner in inners:
         found.extend(analyze(inner, mk_cwd(str(cwd), True, True) if moved and not plain else cwd, depth + 1, True))
-    heredoc = "<<" in command and re.search(r"(?i)\b(?:pwsh|powershell|cmd)\b", command)
-    sure = _moves_the_shell(command, getattr(cwd, "posix", False))
     for seg in segments:
         toks = clean_tokens(tokenize(drop_redirects(seg)))
         toks = clean_tokens(strip_case(toks)) if toks else toks
         if not toks:
             continue
         b = base(toks[0])
-        nested = depth or heredoc  # may be quoted by the rules of another shell
-        if b in CD_WORDS and len(toks) > 1:
-            last = tokenize(drop_redirects(seg))[-1]
-            if isinstance(last, Quoted) and last.startswith(toks[-1]):
-                toks[-1] = last  # clean_tokens took the closing brace of a quoted `b{x}` for a group
-            # PowerShell reads `[` in a cd target as a pattern; bash looks for a bare name in the folders of CDPATH first
-            other = r"(?!\.\.?/|/|[A-Za-z]:)" if getattr(cwd, "posix", False) else r".*\["
-            toks = [str(t) if not sure or re.match(other, t) else t for t in toks]
-        sure = False  # only the first command
-        if not getattr(cwd, "posix", False):
-            toks = [str(t) if re.match(r"/[A-Za-z](?:/|$)", t) else t for t in toks]  # /d/x is a folder for Git Bash only
-        if nested:
-            toks = [str(t) for t in toks]
         if plain and b in ("cd", "pushd", "set-location", "sl", "chdir") and len(toks) > 1:
             vals = [t for t in toks[1:] if not is_flag(t)]
             if len(vals) > 1 and vals[0].lower() == "/d":
@@ -998,46 +907,19 @@ def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -
 def findings_of(command: str, cwd: Cwd) -> list[tuple]:
     """Two readings of one command, and a finding of either counts. The strict one knows a word or a folder nobody can
     read; the plain one takes a substitution for an ordinary word (`npm $(echo exec) eslint` runs eslint) and a folder as
-    it is written. So the strict reading can only add refusals. A leading `cd "$(git rev-parse --show-toplevel)"` is taken
-    off first and the rest is judged in that folder, still as one part of a longer command."""
-    top = TOP_CD_RE.match(command)
-    where = _top_folder(cwd) if top and _stays(top["rest"], top["end"], cwd.posix) else None
-    if where is not None:
-        command, cwd = top["rest"], where
-    found = analyze(command, cwd, 0, where is not None)
+    it is written. So the strict reading can only add refusals."""
+    found = analyze(command, cwd)
     plain = mk_cwd(str(cwd), cwd.given)
     plain.plain = True
-    return found + [f for f in analyze(command, plain, 0, where is not None) if f not in found]
-
-
-def _top_folder(cwd: Cwd) -> Cwd | None:
-    """What `git rev-parse --show-toplevel` prints in the session folder, or None when git gives no folder in time or
-    the shell may go elsewhere."""
-    import _agentio
-    done = _agentio.run_git(["rev-parse", "--show-toplevel"], cwd=str(cwd), timeout=TOP_TIMEOUT_S)
-    if done.returncode == 124:
-        _top_late.append(True)
-    path = done.stdout.rstrip("\r\n")  # a space may belong to the name
-    if done.returncode != 0 or not path or not _enters(path):
-        return None
-    if "[" in path and not cwd.posix:  # a pattern for PowerShell, which may go to another folder
-        return None
-    top = mk_cwd(os.path.normpath(path), True)
-    top.posix = cwd.posix
-    return top
+    return found + [f for f in analyze(command, plain) if f not in found]
 
 
 # ---- R2: ledger ----------------------------------------------------------------------------------------------------
 
 MISSING_LEDGER = "harness installed but ledger missing"
 UNREAD_FOLDER = ("for example after popd, a cd without a target or with two, `cd -`, `cd ~user`, a cd or git -C with a "
-                 "variable, a substitution or a glob, a bash cd to a name with [ ], { } or !x! without ./ before it, or "
-                 "inside $(...) after a cd; after a cd to \"$(git rev-parse --show-toplevel)\" or to such a name only plain commands "
-                 "are read, without another cd, a variable, a backtick or a single &")
+                 "variable, a substitution or a glob, or inside $(...) after a cd")
 GIT_FAILED = "git could not be run or timed out"  # or failed without saying what the folder is
-TOP_TIMEOUT_S = 15.0  # the git call of _top_folder, a part of the push budget; 10.7 s was measured on a loaded machine
-_top_late: list[bool] = []  # set when that call of this decision ran out of time
-UNREAD = "the folder this command runs in cannot be read from the command"
 PUSH_BUDGET_S = 25.0  # all git calls of one push decision together; the client kills the hook after 30 s
 _push_deadline: list[float] = []  # set while decide() judges a push
 _push_late: list[str] = []  # the git calls of this decision that ran out of time
@@ -1195,7 +1077,7 @@ def push_problems(cwd: str, fallback: str = "", args: tuple[str, ...] | None = N
     led, why = _safe_find_ledger(cwd)
     if led is None and why == "not a git repository" and getattr(cwd, "unknown", False):
         last = str(cwd).replace(SUBST, "$(...)")[:120]
-        return [UNREAD + " (" + UNREAD_FOLDER + f"; read as far as `{last}`"
+        return ["the folder this command runs in cannot be read from the command (" + UNREAD_FOLDER + f"; read as far as `{last}`"
                 "), so the push target "
                 "cannot be resolved to a git repository and session-repository fallback is denied; use a plain absolute path or run "
                 "the command from the repository"]
@@ -1446,11 +1328,7 @@ def deny(reason: str) -> None:
 
 def decide(data: dict) -> str | None:
     """Deny reason, or None to allow. A substitution is shown as `$(...)`, never as the internal mark."""
-    _top_late.clear()
     reason = _judge(data)
-    if reason and _top_late and UNREAD in reason:
-        reason += (f" The folder is unread because `git rev-parse --show-toplevel` gave no answer within {TOP_TIMEOUT_S:g} s: "
-                   "if nothing else in this refusal applies, repeat the command.")
     return re.sub(re.escape(SUBST), lambda _m: "$(...)", reason, flags=re.I) if reason else reason
 
 
@@ -1461,16 +1339,14 @@ def _judge(data: dict) -> str | None:
         return None
     agent = str(data.get("agent_type") or "")
     cwd = mk_cwd(str(data.get("cwd") or os.getcwd()), False)
-    cwd.posix = _agentio.shell_kind(data) == "bash"
-    deadline = time.monotonic() + PUSH_BUDGET_S
     findings = findings_of(command, cwd)
     for kind, detail, fcwd in findings:
         if kind == "full-test":
             if detail.startswith("node --run ") and VAR_REF_RE.search(detail[len("node --run "):]):
                 return (f"{RULE4}: the script of `{detail}` cannot be read from the command, so it may be a prohibited one. "
                         "Write its name. " + ALTERNATIVE)
-            hint = (" If you did name a file: " + UNREAD + " (" + UNREAD_FOLDER + "), use a plain path."
-                    if getattr(fcwd, "unknown", False) else "")
+            hint = (" If you did name a file: the folder this command runs in cannot be read from the command ("
+                    + UNREAD_FOLDER + "), use a plain path." if getattr(fcwd, "unknown", False) else "")
             return (f"{RULE4}: `{detail}` would run a whole test suite. Name the specific test file instead.{hint} "
                     + ALTERNATIVE)
         if kind in ("lint", "typecheck", "verify"):
@@ -1487,6 +1363,7 @@ def _judge(data: dict) -> str | None:
         if kind == "py-script-test" and agent and agent not in TEST_AGENTS:
             return (f"{RULE4}: running a test script is allowed only for the main session or a test agent, not for the "
                     f"subagent `{agent}`. " + ALTERNATIVE)
+    deadline = time.monotonic() + PUSH_BUDGET_S
     for kind, detail, fcwd in findings:
         if kind in ("push", "pr-create"):
             _push_deadline[:] = [deadline]

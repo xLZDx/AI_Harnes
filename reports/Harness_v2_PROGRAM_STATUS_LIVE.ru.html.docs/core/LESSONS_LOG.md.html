@@ -1710,4 +1710,12 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: a repeated part that can start at every position of the same run of characters makes the time grow with the square of the length.
 - Layer that missed it: author when writing; the author&#x27;s own probe caught it.
 - Rule: time every new pattern of a guard on 40000 repeated characters of each kind it accepts before the commit, and keep that as a test.
+
+## 2027-01-01 — HK-FOLDERS: a permission that reading the text cannot prove was built for a whole day and withdrawn (FAILURE)
+
+- Kind: FAILURE
+- Facts: ten product commits, 91 tests and two full reviews for two convenience forms of cd; both were withdrawn. A plain path had always worked instead.
+- Root cause: the sprint started without asking whether the gate can know the folder at all once other commands follow the cd. It cannot: a script or a function may move the shell, and no reading of the text shows that.
+- Layer that missed it: author (planning). The second internal review already pointed at the class; the work went on form by form.
+- Rule: before lifting a refusal of a guard, write down what the guard would have to know and whether its input holds it. If not, keep the refusal and name the working alternative in the message.
 </pre></main></body></html>

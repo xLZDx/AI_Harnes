@@ -2590,4 +2590,13 @@ Before the commit both reviewers read this version and named more moves without 
 What a text check cannot see stays open as B258. code-reviewer and silent-failure-hunter: APPROVE for the product code.
 The repeat-work gate did not count the operator&#x27;s choice in the question dialog, only a written message; the commit waited for that message and the gate was not worked around.
 Tests: 91 cases, 12 of them red on 784f2bf. Known price of the dot rule: `git add . -A`, `git add . 2&gt;&amp;1` and `git diff . &gt; out.txt` after a followed cd are refused, `git add .` before `;`, `&amp;&amp;`, a pipe or a new line is not.
+
+## 2027-01-01 — HK-FOLDERS: both new cd forms are withdrawn after GPT-PM round 2
+
+Evidence: GPT-PM round 2 (request e84ef7ac-de36-4a9d-9b22-728ca1087b69, head c1ddfc8): CHANGES_REQUESTED. The three findings of round 1 are resolved; the disclosed group B258 (a script, a profile function or a built word that moves the shell after a followed cd) is a blocker, because main refuses these commands and the new forms allow them. HK-FOLDERS-2: no finding.
+Decision: as the operator had set for this case (&quot;Последняя попытка&quot;), the two forms are taken out instead of patched again. harness/hooks/rules_gate.py is main 636785c again except for the list in the refusal text (HK-FOLDERS-2). B241 and B243 are open again; the code and its 91 tests stay in the history at c1ddfc8. HK-FOLDERS-1 is delivered as: the forms stay refused, proved by tests.
+Rejected: the remedy GPT-PM proposed (refuse pushes and pull requests after such a cd), because it is one more attempt at the same permission; it is written down in B241.
+Kept from the sprint: the form check of a request with two scopes, the matcher rule of the audit, the complete refusal text and the repaired old tests. The entries above that describe the two forms are history.
+Tests: tests/test_hk_folders_gate.py is replaced by a short file, because the long one tested behaviour that is gone.
+PM Bridge did not start before this review: port 8765 was held by a server of another project of the operator. That server was left alone; the bridge was started with PM_BRIDGE_ORCHESTRATOR_PORT=38765 for that one process, no setting was changed.
 </pre></main></body></html>
