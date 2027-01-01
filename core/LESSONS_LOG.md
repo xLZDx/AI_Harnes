@@ -1684,3 +1684,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the first design asked what must be forbidden; the needed use, one plain `cd "folder"` before a command, was never written down.
 - Layer that missed it: author (design).
 - Rule: for a security permission write the one needed form first and accept only that, on the raw input. Widen it only for a real need. After a second finding of the same class change the design, do not add a condition.
+
+## 2027-01-01 — HK-FOLDERS: the folder was checked, the shell's own search and rights were not (FAILURE)
+
+- Kind: FAILURE
+- Facts: after eleven internal rounds GPT-PM found three more ways in which the gate judged a folder the shell does not enter: CDPATH, a folder that refuses entry, and an `&` hidden by a quote in a comment. The last one was known and had been put off as minor.
+- Root cause: tests and random runs varied the command text only. The environment of the shell and the rights of the folder were the same in every run; the tests even unset CDPATH.
+- Layer that missed it: author, tests and both internal reviewers; GPT-PM caught it.
+- Rule: when a guard predicts what a program will do, vary its environment variables and file rights too, not only its input. A known wrong answer of a guard is fixed in the sprint that adds it, not put in the backlog.

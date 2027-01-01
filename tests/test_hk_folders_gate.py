@@ -584,7 +584,7 @@ def test_form_a_quoted_literal_name_without_a_variable_is_still_read_in_bash():
     for name in ("b{x}", "r~{x}"):  # a `~` that does not lead is part of the name
         repository(session / name, True)
         allowed([f"{cd} {q}{t}{q} && {run}" for cd in ("cd", "pushd") for q in "\"'" for run in (NAMED, PR)
-                 for t in (name, (session / name).as_posix())], session)
+                 for t in (f"./{name}", (session / name).as_posix())], session)
 
 
 def test_heredoc_git_c_with_braces_fed_to_powershell_or_cmd_is_unreadable():
@@ -628,7 +628,8 @@ def unread_targets(base, name):
     folder_path = (base / name).as_posix()
     drive = os.path.splitdrive(folder_path)[0]
     assert len(drive) == 2, folder_path
-    return (*literal_names(name), f"{drive}{name}", f"//./{folder_path}", *other_roots(base / name))
+    # behind ./ too: bash refuses a bare name for CDPATH alone, which would hide the rule these names are about
+    return (*literal_names(name), *(f"./{t}" for t in literal_names(name)), f"{drive}{name}", f"//./{folder_path}", *other_roots(base / name))
 
 
 def git_bash_path(path):
@@ -660,6 +661,11 @@ def literal_world():
     return session
 
 
+def for_bash(targets):
+    """The same folders as a bash cd reads them: a bare relative name goes behind ./, out of the reach of CDPATH."""
+    return [t if t.startswith(("./", "../")) or os.path.isabs(t) else f"./{t}" for t in targets]
+
+
 def refused_as_unread(targets, session, shell):
     bad = []
     for t in targets:
@@ -674,7 +680,7 @@ def refused_as_unread(targets, session, shell):
 def test_literal_a_target_the_shell_may_not_follow_is_unread_for_a_named_test_and_a_pull_request():
     session = literal_world()
     refused_for_the_approval(PR, session)  # control: the session repository is not approved
-    allowed((f'cd "a{{x}}"; {PR}', f'cd "a[1]"; {PR}', f'cd "c!x!"; {PR}'), session)  # control: the neighbours are
+    allowed((f'cd "./a{{x}}"; {PR}', f'cd "./a[1]"; {PR}', f'cd "./c!x!"; {PR}'), session)  # control: the neighbours are
     bad = []
     for shell in SHELLS:
         bad += refused_as_unread(unread_targets(session, "a{x}"), session, shell)
@@ -738,7 +744,10 @@ def test_literal_a_git_bash_path_is_read_in_bash_only():
 def test_literal_controls_are_still_read_for_every_shell():
     session = literal_world()
     targets = (*read_targets(session, "a{x}"), *read_targets(session, "v1.2 {x}"))
-    allowed([f"cd {q}{t}{q}; {run}" for t in targets for q in "\"'" for run in (NAMED, PR)], session, shells=SHELLS)
+    allowed([f"cd {q}{t}{q}; {run}" for t in targets for q in "\"'" for run in (NAMED, PR)], session,
+            shells=("powershell", "codex"))
+    allowed([f"cd {q}{t}{q}; {run}" for t in for_bash(targets) for q in "\"'" for run in (NAMED, PR)], session,
+            shells=SHELLS)
     fx = literal_push("v1.2 {x}")
     parent, rest = fx.repo.parent, fx.good()[4:]
     bad = []
@@ -755,7 +764,7 @@ def test_literal_a_target_that_ends_in_a_unicode_space_is_unread():
     session = literal_world()
     fx = literal_push("a{x}")
     rest = fx.good()[4:]
-    targets = tuple(f"a{{x}}{mark}" for mark in ("\xa0", "\u2003", "\u3000", "\u2028", "\x85"))
+    targets = tuple(f"{lead}a{{x}}{mark}" for lead in ("", "./") for mark in ("\xa0", "\u2003", "\u3000", "\u2028", "\x85"))
     bad = []
     for shell in SHELLS:
         bad += refused_as_unread(targets, session, shell)
@@ -813,6 +822,8 @@ def test_literal_when_the_gate_knows_the_folder_git_bash_ends_in_it():
         raise h.Skip("no bash.exe of Git for Windows here")
     session = literal_world()
     controls, targets = compared_targets(session)
+    controls = for_bash(controls)
+    targets += controls
     for spell in (git_bash_path, upper_git_bash_path):
         controls.append(spell(session / "a{x}"))
         targets.append(controls[-1])
@@ -872,7 +883,8 @@ def test_back_a_quoted_target_that_steps_back_over_a_named_segment_is_refused():
     root = folders()
     base = (root / "good").as_posix()
     targets = [f"{base}/nope{{x}}/../b{{x}}", f"{base}/a[id]/..", f"{base}/a[id]/../b{{x}}", f"{base}/b{{x}}/../a[id]",
-               f"{base}/nope/../c!x!", "nope{x}/../b{x}", "a[id]/..", "a[id]\\..\\a[id]"]
+               f"{base}/nope/../c!x!", "nope{x}/../b{x}", "a[id]/..", "a[id]\\..\\a[id]",
+               "./nope{x}/../b{x}", "./a[id]/..", "./a[id]\\..\\a[id]"]
     refused([f'cd "{t}" && {run}' for t in targets for run in (NAMED, NODE)], root / "good", SUITE)
     unreadable_pr([f'cd "{t}" && {PR}' for t in targets], root / "good" / "a[id]")
     unread_git_c([f'git -C "{t}" push' for t in targets], root / "good")
@@ -927,18 +939,182 @@ def test_amp_redirections_and_double_ampersand_do_not_matter():
     allowed((f"{TOP} && {NAMED} && echo done", f"{TOP}; {PR} 2>&1"), sub)
 
 
-def test_amp_inside_quotes_does_not_stop_the_top_folder_form():
-    titles = ('--title "R&D"', "--title 'R&D'", '--title "a & b" --body "x&y"')
+def test_amp_inside_quotes_or_a_comment_stops_the_top_folder_form():
+    """An accepted price: quotes and comments are not told apart, so any single `&` after that cd leaves the folder
+    unread, approved or not."""
+    rests = ('gh pr create --title "R&D"', "gh pr create --title 'R&D'", 'gh pr create --title "a & b" --body "x&y"',
+             f"{PR} # a & b")
     for approved in (True, False):
         _repo, sub = top(approved)
-        for title in titles:
-            for command in (f"{TOP} && gh pr create {title}", f"{TOP}; gh pr create {title}"):
-                if approved:
-                    allowed((command,), sub, shells=SHELLS)
-                else:
-                    refused_for_the_approval(command, sub)
+        commands = [f"{TOP}{sep}{rest}" for sep in (" && ", "; ") for rest in rests]
+        unreadable_pr(commands, sub, SHELLS)
     _repo, sub = top(True)  # approved: following the cd would allow
-    unreadable_pr([f"{TOP} && gh pr create {title}{tail}" for title in titles for tail in (" &", " & true")], sub)
+    allowed((f'{TOP} && gh pr create --title "RandD"', f"{TOP}; {PR} # a and b"), sub, shells=SHELLS)  # control
+    unreadable_pr([f"{TOP} && {rest}{tail}" for rest in rests for tail in (" &", " & true")], sub)
+
+
+# `@` is the later command; in bash each of these runs it in the folder the shell was in before the cd
+AMP_HIDDEN = (f"{TOP} && # '\ntrue & # '\n@", f'{TOP} && # "\ntrue & # "\n@', f"{TOP} && echo \\&& @",
+              f"{TOP} && echo \\>&2\n@")
+
+
+def test_amp_a_background_sign_hidden_by_quotes_or_an_escape_is_not_followed():
+    """The test files stand in the top folder only, so judging there would allow them while bash stays in `sub`."""
+    repo, sub = top(True)
+    allowed((f"{TOP} && {NAMED}", f"{TOP} && {NODE}", f"{TOP} && {PR}"), sub)  # control: the top folder allows
+    ran = in_real_bash(sub, AMP_HIDDEN)
+    assert all(r == [os.path.normcase(os.path.realpath(sub))] for r in ran), ran  # real bash runs `@` in `sub`
+    for form in AMP_HIDDEN:
+        refused((form.replace("@", NAMED), form.replace("@", NODE)), sub, SUITE)
+        unreadable_pr((form.replace("@", PR),), sub)
+
+
+# ---- CDPATH: bash searches its folders before the session folder for a bare name -------------------------------------
+
+def cdpath_world(target_approved):
+    """(session, cdpath). `session/<name>` is a repository with the test files whose approval is `target_approved`; the
+    session repository and `cdpath/<name>`, where bash goes with CDPATH set, say the opposite."""
+    root = h.fresh("hk_folders_cdpath")
+    session = repository(root / "session", not target_approved, tests=False)
+    for name in LITERAL:
+        repository(session / name, target_approved)
+        (session / name / "in").mkdir()
+        repository(root / "cdpath" / name, not target_approved, tests=False)
+        (root / "cdpath" / name / "in").mkdir()
+    return session, root / "cdpath"
+
+
+def test_cdpath_a_bare_special_name_is_unread_in_bash_under_both_approval_states():
+    for approved in (True, False):
+        session, _cdpath = cdpath_world(approved)
+        prefixes = [p for name in LITERAL for t in (name, f"{name}/in", f"{name}/") for p in forms(t)]
+        unreadable_pr([p + PR for p in prefixes], session)
+        refused([p + NAMED for p in prefixes], session, SUITE)
+        for name in LITERAL:  # control: behind ./ the folder is read and judged by its own ledger
+            for cd in (f'cd "./{name}"; ', f"pushd './{name}' && "):
+                if approved:
+                    allowed((cd + PR, cd + NAMED), session)
+                else:
+                    refused_for_the_approval(cd + PR, session)
+        for name in ("b{x}", "c!x!"):  # PowerShell and Codex have no CDPATH
+            for shell in ("powershell", "codex"):
+                if approved:
+                    allowed((f'cd "{name}"; {PR}', f'cd "{name}"; {NAMED}'), session, shells=(shell,))
+                else:
+                    refused_for_the_approval(f'cd "{name}"; {PR}', session, shell)
+
+
+def test_cdpath_when_the_gate_knows_the_folder_git_bash_with_cdpath_ends_in_it():
+    bash = git_for_windows_bash()
+    if os.name != "nt" or bash is None:
+        raise h.Skip("no bash.exe of Git for Windows here")
+    session, cdpath = cdpath_world(True)
+    bare = [t for name in LITERAL for t in (name, f"{name}/in", f"{name}/")]
+    controls = [t for name in LITERAL for t in (f"./{name}", f"./{name}/in", f"../session/{name}",
+                                                (session / name).as_posix(), git_bash_path(session / name))]
+    targets = bare + controls
+    script = session.parent / "cdpath.sh"
+    lines = [f"export CDPATH='{git_bash_path(cdpath)}'", f"start='{session.as_posix()}'"]
+    lines += [f"cd \"$start\" && if cd '{t}' >/dev/null 2>&1; then pwd -W; else echo FAILED; fi" for t in targets]
+    script.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    done = subprocess.run([str(bash), "--noprofile", "--norc", script.as_posix()], capture_output=True, text=True,
+                          encoding="utf-8", timeout=60)
+    ended = done.stdout.splitlines()
+    assert len(ended) == len(targets), (done.stdout, done.stderr)
+    for t, folder_ in zip(bare, ended):  # the danger is real: bash goes to the folder of CDPATH
+        assert os.path.normcase(os.path.realpath(folder_)) == os.path.normcase(os.path.realpath(cdpath / t)), (t, folder_)
+    same_folder_where_known(session, True, controls, targets, done)
+
+
+# ---- an existing folder that refuses entry ---------------------------------------------------------------------------
+
+def can_enter(path):
+    was = os.getcwd()
+    try:
+        os.chdir(path)
+    except OSError:
+        return False
+    os.chdir(was)
+    return True
+
+
+@contextlib.contextmanager
+def no_entry(path):
+    """Take away the right to enter `path` (Windows, icacls), and give it back whatever happens."""
+    if os.name != "nt":
+        raise h.Skip("the denied right is made with icacls")
+    who = f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}"
+    try:
+        subprocess.run(["icacls", str(path), "/deny", f"{who}:(X)"], check=True, capture_output=True)
+        assert not can_enter(path), path  # control: the right is really gone
+        yield
+    finally:
+        subprocess.run(["icacls", str(path), "/remove:d", who], check=True, capture_output=True)
+    assert can_enter(path), path
+
+
+def entry_world(name, target_approved):
+    """(session, target): opposite approvals, the test files in the target only."""
+    session = repository(h.fresh("hk_folders_entry") / "session", not target_approved, tests=False)
+    return session, repository(session / name, target_approved)
+
+
+@about_time
+def test_enter_a_literal_folder_that_refuses_entry_is_unread_under_both_approval_states():
+    for name in LITERAL:
+        for approved in (True, False):
+            session, target = entry_world(name, approved)
+            good = f'cd "./{name}"; {PR}'
+            if approved:  # control: with the right the folder is read and judged
+                allowed((good, f'cd "./{name}"; {NAMED}'), session)
+            else:
+                refused_for_the_approval(good, session)
+            targets = (f"./{name}", target.as_posix(), git_bash_path(target))
+            with no_entry(target):
+                ran = in_real_bash(session, [f"cd '{t}'{sep}@" for t in targets for sep in ("; ", "\n")])
+                stayed = os.path.normcase(os.path.realpath(session))
+                assert all(r == [stayed] for r in ran), ran  # bash stays and runs the next command
+                bad = []
+                for t in targets:
+                    for prefix in (f'cd "{t}"; ', f"cd '{t}'\n", f'pushd "{t}" && '):
+                        bad += not_refused_as_unread(prefix + PR, session, "bash")
+                        bad += not_refused_as_unread(prefix + NAMED, session, "bash", SUITE)
+                if name != "a[id]":  # a bracket is never read for PowerShell
+                    for shell in ("powershell", "codex"):
+                        bad += not_refused_as_unread(f'cd "{name}"; {PR}', session, shell)
+                        bad += not_refused_as_unread(f'cd "{name}"; {NAMED}', session, shell, SUITE)
+                bad += not_refused_as_unread(f'git -C "{target.as_posix()}" push', session, "bash")
+                assert not bad, (approved, len(bad), bad[:6])
+
+
+@about_time
+def test_enter_a_top_folder_that_refuses_entry_is_not_followed():
+    """With the right taken away git itself fails from `sub`, so the second part hands the gate the folder as an answer
+    of git: the gate must not take a folder it cannot enter."""
+    for approved in (True, False):
+        repo = repository(h.fresh("hk_folders_entrytop") / "repo", approved)
+        (repo / "sub").mkdir()
+        other = repository(h.fresh("hk_folders_entryother") / "other", not approved, tests=False)
+        named = repository(h.fresh("hk_folders_entrynamed") / "named", approved)
+
+        def answer(real, args, cwd, timeout):
+            if list(args) == ["rev-parse", "--show-toplevel"]:
+                return subprocess.CompletedProcess(["git", *args], 0, named.as_posix() + "\n", "")
+            return real(args, cwd=cwd, timeout=timeout)
+
+        with no_entry(repo):
+            ran = in_real_bash(repo / "sub", (f"{TOP}; @", f"{TOP}\n@"))
+            assert all(r == [os.path.normcase(os.path.realpath(repo / "sub"))] for r in ran), ran
+            refused((f"{TOP}; {NAMED}", f"{TOP}\n{NAMED}"), repo / "sub", SUITE)
+            unreadable_pr((f"{TOP}; {PR}",), repo / "sub")
+        with tails.patched_git(answer):
+            allowed((f"{TOP}; {NAMED}",), other)  # control: the answered folder holds the file
+            with no_entry(named):
+                bad = []
+                for sep in ("; ", "\n", " && "):
+                    bad += not_refused_as_unread(f"{TOP}{sep}{PR}", other, "bash")
+                    bad += not_refused_as_unread(f"{TOP}{sep}{NAMED}", other, "bash", SUITE)
+                assert not bad, (approved, bad)
 
 
 # ---- a heredoc fed to another shell ----------------------------------------------------------------------------------
@@ -948,8 +1124,8 @@ def test_heredoc_a_bracket_cd_fed_to_powershell_or_cmd_is_not_read_literally():
     for folder in (session, session / "a[id]"):
         folder.mkdir(exist_ok=True)
         (folder / "a.test.mjs").write_text("", encoding="utf-8")
-    allowed((f'cd "a[id]" && {NODE}',), session)  # control: the same lines in the session's bash are read
-    commands = [f"{start} <<{mark}\ncd \"a[id]\"\n{NODE}\nEOF"
+    allowed((f'cd "./a[id]" && {NODE}',), session)  # control: the same lines in the session's bash are read
+    commands = [f"{start} <<{mark}\ncd \"./a[id]\"\n{NODE}\nEOF"
                 for start in ("pwsh -Command -", "pwsh", "powershell -Command -", "powershell.exe -Command -", "cmd",
                               "cmd.exe")
                 for mark in ("'EOF'", "EOF", '"EOF"')]
@@ -1101,14 +1277,14 @@ def test_late_the_next_decision_and_an_unrelated_unreadable_folder_keep_the_old_
 
 # ---- a cd to a literal folder that does not surely run in the shell of the later command -------------------------------
 
-CD = 'cd "a{x}"'  # `@` below is the later command
+CD = 'cd "./a{x}"'  # `@` below is the later command
 ELSEWHERE = (
     *(f"{start} <<{mark}\n{CD}\nEOF\n@" for start in ("bash", "sh -s", "zsh") for mark in ("'EOF'", "EOF")),
     f"({CD}; true); @", f"(true; {CD}; true); @", f"{CD} | true; @", f"true | {CD}; @", f"{CD} & @",
     f"{CD} 2>&1 | true; @", f"{CD} |& cat; @", f"false && {CD}; @", f"true || {CD}; @", f"if false; then {CD}; fi; @",
     f"for i in; do {CD}; done; @", f"while false; do {CD}; done; @")
 SAME_SHELL = (
-    f"{CD}; @", f"{CD} && @", f"{CD}\n@", 'pushd "a{x}"; @', f"{CD} && echo a >&2; @",
+    f"{CD}; @", f"{CD} && @", f"{CD}\n@", 'pushd "./a{x}"; @', f"{CD} && echo a >&2; @",
     f"{CD} && @ | cat", f"{CD} && @ 2>&1 | cat", f"{CD} && git commit -F - <<'EOF'\nA text body.\nEOF\n@",
     f"( {CD} && @ )", f"({CD} && @)", f"{{ {CD}; @; }}",  # one pair of brackets around the whole text
     f"{CD}; true # (note)\n@", f"{CD} && git commit -F - <<EOF\nrun it with bash\nEOF\n@",
@@ -1124,13 +1300,13 @@ ELSEWHERE_MORE = (
 # redirection on the cd are such prices, and so are another cd word anywhere after the first cd and a `&` in a heredoc body.
 REFUSED_THOUGH_IT_MOVES = (
     f"{{ {CD}; }}; @", f"{CD} || exit 1\n@", f"cd . && {CD} && @", f'{CD} && gh x --title "R&D"; @', f"{CD} \\\n&& @",
-    'cd -- "a{x}"; @', 'cd -P "a{x}" && @', f"{CD} 2>/dev/null; @", f"{CD} >/dev/null 2>&1; @",
+    'cd -- "./a{x}"; @', 'cd -P "./a{x}" && @', f"{CD} 2>/dev/null; @", f"{CD} >/dev/null 2>&1; @",
     f"{CD} && cd in && @", f"{CD} && pushd in && @", f"{CD} && cat <<EOF\nfish & chips\nEOF\n@")
 # bash does not move for these: a redirection that fails, an option or a word that is not its cd, `{` glued to the word,
 # and a `&` that an escape or a redirection does not take
 BASH_STAYS = (
-    f"{CD} 2>&3; @", 'pushd -n "a{x}"; @', 'cd -x "a{x}"; @', 'chdir "a{x}"; @', 'sl "a{x}"; @', 'CD "a{x}"; @',
-    '{cd "a{x}"\n@\n}', '{cd "a{x}"; @ # }', f"{CD} && echo \\>&\n@", f"{CD} && echo \\&& @", f"{CD} && echo 2>&1& @")
+    f"{CD} 2>&3; @", 'pushd -n "./a{x}"; @', 'cd -x "./a{x}"; @', 'chdir "./a{x}"; @', 'sl "./a{x}"; @', 'CD "./a{x}"; @',
+    '{cd "./a{x}"\n@\n}', '{cd "./a{x}"; @ # }', f"{CD} && echo \\>&\n@", f"{CD} && echo \\&& @", f"{CD} && echo 2>&1& @")
 # in bash the CR belongs to the command line, so a cd ended by CR LF is not read; whether it moves depends on the bash
 CR_LF = f"{CD}\r\n@"
 
@@ -1281,18 +1457,19 @@ def test_flow_text_hidden_in_a_comment_a_heredoc_or_an_odd_blank_does_not_carry_
 
 
 PS_SHELLS = ("powershell", "codex")
-PS_READ = (f"{CD}; @", f"{CD} && @", f"{CD}\r\n@",  # a CR LF is a plain new line for PowerShell
+PS_CD = 'cd "a{x}"'  # PowerShell has no CDPATH: the bare name is read
+PS_READ = (f"{PS_CD}; @", f"{PS_CD} && @", f"{PS_CD}\r\n@",  # a CR LF is a plain new line for PowerShell
            'pushd "a{x}"; @', 'chdir "a{x}"; @', 'sl "a{x}"; @', 'Set-Location "a{x}"; @')
-PS_UNREAD = (f"{CD} | Out-Null; @", f"if ($false) {{ {CD} }}; @", f"{CD}; & @", 'cd -P "a{x}"; @',
-             'cd -StackName "a{x}"; @', 'pushd -StackName "a{x}"; @', f"{CD} >/dev/null; @", 'popd "a{x}"; @',
-             f"{CD}; echo `a; cd ..; echo `b; @",
-             f"{CD} && echo `&&\necho `a; @")
+PS_UNREAD = (f"{PS_CD} | Out-Null; @", f"if ($false) {{ {PS_CD} }}; @", f"{PS_CD}; & @", 'cd -P "a{x}"; @',
+             'cd -StackName "a{x}"; @', 'pushd -StackName "a{x}"; @', f"{PS_CD} >/dev/null; @", 'popd "a{x}"; @',
+             f"{PS_CD}; echo `a; cd ..; echo `b; @",
+             f"{PS_CD} && echo `&&\necho `a; @")
 
 
 def test_flow_powershell_and_codex_read_a_first_plain_cd_by_each_of_their_words():
     session = literal_world()
     allowed([form.replace("@", run) for form in PS_READ for run in (PR, NAMED)], session, shells=PS_SHELLS)
-    allowed((f'pushd "a{{x}}"; {PR}', f'pushd "a{{x}}"; {NAMED}'), session)  # bash has `pushd` too
+    allowed((f'pushd "./a{{x}}"; {PR}', f'pushd "./a{{x}}"; {NAMED}'), session)  # bash has `pushd` too
     own = literal_world.__wrapped__()
     approve(own / "a{x}", False)
     for form in PS_READ:

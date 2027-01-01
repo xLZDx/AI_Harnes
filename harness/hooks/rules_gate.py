@@ -518,10 +518,22 @@ def _literal(target: str) -> bool:
             and all(name in (".", "..") or not re.search(r"[\s.]\Z", name) for name in re.split(r"[/\\]", target)))
 
 
+def _enters(path: str) -> bool:
+    """Whether a shell can go to this folder: an existing one may refuse it, and after a failed cd the commands behind
+    `;` or a new line run where the shell was. Only a real step says so, os.access does not read Windows rights."""
+    try:
+        was = os.getcwd()
+        os.chdir(path)
+        os.chdir(was)
+    except OSError:
+        return False
+    return True
+
+
 def read_dir(target: str, cur: str) -> Cwd:
     """The directory a cd / git -C target points to, marked `.unknown` when the target cannot be read as written; a
     relative step from an unknown folder is unknown too, only a full absolute target ends that. A bracket, a brace or
-    `!x!` in a Quoted target is part of the name when the target is `_literal` and exactly that folder exists."""
+    `!x!` in a Quoted target is part of the name when the target is `_literal` and the shell can enter exactly that folder."""
     t = target.strip().strip("\"'")
     home = os.path.expanduser("~")
     # only the plain forms: `${PWD##*}` or `${HOME:-x}` is not the folder. The closing brace may be cut off by then.
@@ -540,7 +552,7 @@ def read_dir(target: str, cur: str) -> Cwd:
     if re.search(r"[\[{]|![^!]+!", left):
         steps = re.split(r"[/\\]+", t)
         back = any(b == ".." and a != ".." for a, b in zip(steps, steps[1:]))  # `x/..` is gone from path, x may not exist
-        if back or not (_literal(target) and os.path.isdir(path)):
+        if back or not (_literal(target) and _enters(path)):
             unread = True
     return mk_cwd(path, True, unread or (lost and not os.path.isabs(t)))
 
@@ -891,6 +903,12 @@ FIRST_CD_RE = re.compile(r"""[ \t\n]*(?:(?P<open>\(|\{(?=[ \t\n]))[ \t\n]*)?(?P<
                          r"(?P<end>&&|;|\r?\n)")
 
 
+def _background(text: str) -> bool:
+    """Whether an `&` other than `&&` and `2>&1` stands in the text as written. Quotes and comments are not told apart
+    here, so an `&` in one of them counts too: taking quoted text out first can hide a real one."""
+    return "&" in re.sub(r"(?<![\\`])&&|(?<![\\\S])[12]?>&[12](?![^\s;|)])", "", text)
+
+
 def _moves_the_shell(command: str, posix: bool) -> bool:
     """Whether the text is one cd to a quoted folder that surely moves the shell of everything after it. It is read from
     the text as written, without a guess about quotes, comments, substitutions or heredocs: a cd word of this shell, the
@@ -908,7 +926,7 @@ def _moves_the_shell(command: str, posix: bool) -> bool:
             return False
     elif first["open"] or first["verb"].lower() not in CD_WORDS or first["verb"].lower().startswith("pop"):
         return False
-    return not (CD_WORD_RE.search(rest) or "&" in re.sub(r"(?<![\\`])&&|(?<![\\\S])[12]?>&[12](?![^\s;|)])", "", rest))
+    return not (CD_WORD_RE.search(rest) or _background(rest))
 
 
 def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -> list[tuple]:
@@ -939,8 +957,9 @@ def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -
             last = tokenize(drop_redirects(seg))[-1]
             if isinstance(last, Quoted) and last.startswith(toks[-1]):
                 toks[-1] = last  # clean_tokens took the closing brace of a quoted `b{x}` for a group
-            # PowerShell reads `[` in a cd target as a pattern
-            toks = [str(t) if not sure or ("[" in t and not getattr(cwd, "posix", False)) else t for t in toks]
+            # PowerShell reads `[` in a cd target as a pattern; bash looks for a bare name in the folders of CDPATH first
+            other = r"(?!\.\.?/|/|[A-Za-z]:)" if getattr(cwd, "posix", False) else r".*\["
+            toks = [str(t) if not sure or re.match(other, t) else t for t in toks]
         sure = False  # only the first command
         if not getattr(cwd, "posix", False):
             toks = [str(t) if re.match(r"/[A-Za-z](?:/|$)", t) else t for t in toks]  # /d/x is a folder for Git Bash only
@@ -974,9 +993,8 @@ def findings_of(command: str, cwd: Cwd) -> list[tuple]:
     it is written. So the strict reading can only add refusals. A leading `cd "$(git rev-parse --show-toplevel)"` is taken
     off first and the rest is judged in that folder, still as one part of a longer command."""
     top = TOP_CD_RE.match(command)
-    # an unquoted single `&` may leave the cd in a background shell
-    alone = top and not re.search(r"(?<![&>])&(?![&>])", re.sub(r"""\"[^"]*\"|'[^']*'""", "q", top["rest"]))
-    where = _top_folder(cwd) if alone else None
+    # a single `&` may leave the cd in a background shell
+    where = _top_folder(cwd) if top and not _background(top["rest"]) else None
     if where is not None:
         command, cwd = top["rest"], where
     found = analyze(command, cwd, 0, where is not None)
@@ -993,7 +1011,7 @@ def _top_folder(cwd: Cwd) -> Cwd | None:
     if done.returncode == 124:
         _top_late.append(True)
     path = done.stdout.strip()
-    if done.returncode != 0 or not path or not os.path.isdir(path):
+    if done.returncode != 0 or not path or not _enters(path):
         return None
     if "[" in path and not cwd.posix:  # a pattern for PowerShell, which may go to another folder
         return None
@@ -1006,7 +1024,8 @@ def _top_folder(cwd: Cwd) -> Cwd | None:
 
 MISSING_LEDGER = "harness installed but ledger missing"
 UNREAD_FOLDER = ("for example after popd, a cd without a target or with two, `cd -`, `cd ~user`, a cd or git -C with a "
-                 "variable, a substitution or a glob, or inside $(...) after a cd")
+                 "variable, a substitution or a glob, a bash cd to a name with [ ], { } or !x! without ./ before it, or "
+                 "inside $(...) after a cd")
 GIT_FAILED = "git could not be run or timed out"  # or failed without saying what the folder is
 TOP_TIMEOUT_S = 15.0  # the git call of _top_folder, a part of the push budget; 10.7 s was measured on a loaded machine
 _top_late: list[bool] = []  # set when that call of this decision ran out of time
