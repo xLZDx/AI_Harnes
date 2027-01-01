@@ -57,6 +57,9 @@ REPO_PATTERNS = (
     ((".git", "config"), False, "settings"),
     ((".git", "hooks"), True, "installed"),
     ((".harness-tools",), True, "installed"),
+    # by name as well, so that the PM Bridge log and registry stay protected when no setting names the checkout
+    (("pm-bridge", "state", "messages.jsonl"), False, "pm-log"),
+    (("pm-bridge", "config", "projects.json"), False, "settings"),
 )
 # names distinctive enough to deny when only the file name is left after an unresolved variable
 LONE_TAILS = {"ledger.json": "ledger", "settings.json": "settings", "settings.local.json": "settings",
@@ -235,6 +238,10 @@ class Guard:
         if pm.is_absolute():
             add(pm / "state" / "messages.jsonl", "pm-log")
             add(pm / "config" / "projects.json", "settings")
+        else:
+            log({"verdict": "warning", "where": "PM Bridge root is not configured; its files are protected by name only"})
+        if os.environ.get("PM_BRIDGE_STATE_DIR"):  # the log itself, whatever the state folder is called
+            add(Path(os.environ["PM_BRIDGE_STATE_DIR"]) / "messages.jsonl", "pm-log")
 
     # -- matching --------------------------------------------------------------------------------------------
 

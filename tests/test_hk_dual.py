@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 import uuid
 from pathlib import Path
 
@@ -22,6 +23,7 @@ _s.loader.exec_module(h)
 HOOKS = h.SRC / "harness" / "hooks"
 REAL_CONFIG = Path.home() / ".harness-hooks" / "config.json"  # read only, before any case changes HOME
 DROP = ("CLAUDE", "CODEX", "HARNESS", "PM_BRIDGE", "SESSION_", "ANTHROPIC")
+OLD_READER = "636785c"  # the last main commit whose gate did not read `promptId`
 
 
 def _box(name):
@@ -161,6 +163,136 @@ def test_pm_root_is_refused_when_nothing_names_it_even_beside_a_planted_registry
         assert got["project"] is None and not got["absolute"] and got["why"], (env, got)
 
 
+# --------------------------------------------------------------------- HK-DUAL-1: state saved by the OLD reader
+class _Session:
+    """One session whose plan gate marker the gate of OLD_READER wrote, before the gate of this tree takes over."""
+
+    def __init__(self, name):
+        self.box = _box("old_" + name)
+        tar = self.box / "old.tar"
+        made = h.git(h.SRC, "archive", "--format=tar", "-o", str(tar), OLD_READER, "harness")
+        assert made.rc == 0, made.all
+        with tarfile.open(tar) as t:
+            t.extractall(self.box / "old", filter="data")
+        self.old = self.box / "old" / "harness" / "hooks"
+        self.env = _env(self.box, CLAUDE_HOOK_STATE_DIR=str(self.box / "claude_state"))
+        self.transcript = self.box / "transcript.jsonl"
+        self.transcript.write_text("", encoding="utf-8")
+        self.rows = 0
+
+    def row(self, text):
+        prompt_id = str(uuid.uuid4())
+        with self.transcript.open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps({"type": "user", "timestamp": f"2026-12-01T12:00:{self.rows:02d}.000Z",
+                                 "uuid": str(uuid.uuid4()), "promptId": prompt_id,
+                                 "message": {"role": "user", "content": text}}) + "\n")
+        self.rows += 1
+        return prompt_id
+
+    def _gate(self, hooks, prompt_id, **event):
+        return _decision(_run([str(hooks / "plan_approval_gate.py"), "--harness-client=claude"], self.env, self.box,
+                              json.dumps({"session_id": "hkdual-old", "prompt_id": prompt_id,
+                                          "transcript_path": str(self.transcript), **event})))
+
+    def submit(self, prompt_id, text, hooks=HOOKS):
+        assert self._gate(hooks, prompt_id, hook_event_name="UserPromptSubmit", prompt=text) == "allow"
+
+    def leave(self, prompt_id, hooks=HOOKS):
+        return self._gate(hooks, prompt_id, hook_event_name="PreToolUse", tool_name="ExitPlanMode",
+                          tool_input={"plan": "p"}, tool_use_id="toolu_old", permission_mode="bypassPermissions")
+
+    def marker(self):
+        path, = (self.box / "claude_state" / "claude_plan_approval").glob("*.json")
+        return path
+
+    def frontier(self):
+        return json.loads(self.marker().read_text(encoding="utf-8"))["prompt_event_frontier"]
+
+    def change_frontier(self, **fields):
+        value = json.loads(self.marker().read_text(encoding="utf-8"))
+        value["prompt_event_frontier"].update(fields)
+        self.marker().write_text(json.dumps(value), encoding="utf-8")
+
+
+def _old_marker_on_the_go_row(name):
+    """The old gate recorded the GO itself and refused the exit: its frontier names the GO row without an id."""
+    s = _Session(name)
+    go = s.row("GO")
+    s.submit(go, "GO", hooks=s.old)
+    assert s.leave(go, hooks=s.old) == "deny"  # the defect that was in the field
+    assert s.frontier()["source_id"] and s.frontier()["prompt_id"] is None, s.frontier()
+    return s, go
+
+
+def _old_marker_before_the_go_row(name):
+    """The old gate recorded an earlier message; the GO row comes after the upgrade."""
+    s = _Session(name)
+    first = s.row("make a plan")
+    s.submit(first, "make a plan", hooks=s.old)
+    assert s.frontier()["source_id"] and s.frontier()["prompt_id"] is None, s.frontier()
+    return s
+
+
+def test_old_marker_on_the_go_row_lets_that_go_be_consumed_once():
+    s, go = _old_marker_on_the_go_row("same")
+    assert [s.leave(go), s.leave(go)] == ["allow", "deny"]
+
+
+def test_old_marker_on_an_earlier_row_lets_a_later_go_be_consumed_once():
+    s = _old_marker_before_the_go_row("later")
+    go = s.row("GO")
+    s.submit(go, "GO")
+    assert [s.leave(go), s.leave(go)] == ["allow", "deny"]
+
+
+def test_frontier_with_another_prompt_id_is_still_refused():
+    s, go = _old_marker_on_the_go_row("wrong_same")
+    s.change_frontier(prompt_id=str(uuid.uuid4()))
+    assert s.leave(go) == "deny"
+    s = _old_marker_before_the_go_row("wrong_later")
+    s.change_frontier(prompt_id=str(uuid.uuid4()))
+    go = s.row("GO")
+    s.submit(go, "GO")
+    assert s.leave(go) == "deny"
+
+
+def test_old_frontier_that_no_longer_matches_its_row_is_refused():
+    for name, change in (("line", {"source_line": 2}), ("time", {"source_timestamp": "2026-12-01T11:00:00.000Z"}),
+                         ("identity", {"source_id": "0" * 64})):
+        s, go = _old_marker_on_the_go_row("moved_" + name)
+        s.change_frontier(**change)
+        assert s.leave(go) == "deny", name
+
+
+# --------------------------------------------------------------------------------- HK-DUAL-2: the evidence guard
+def _guard(box, path, **env):
+    """'' when the guard lets a Write and a shell redirect to `path` pass; "deny" when it refuses both."""
+    got = []
+    for tool, tool_input in (("Write", {"file_path": str(path)}),
+                             ("Bash", {"command": f'echo x >> "{path.as_posix()}"'})):
+        cp = _run([str(HOOKS / "evidence_guard.py"), "--harness-client=claude"], _env(box, **env), box, json.dumps(
+            {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input, "cwd": str(box)}))
+        assert cp.returncode == 0 and "Traceback" not in cp.stderr, cp.stderr[-800:]
+        got.append(_decision(cp) if cp.stdout.strip() else "")
+    assert got[0] == got[1], (str(path), got)
+    return got[0]
+
+
+def test_guard_protects_pm_bridge_files_by_name_when_nothing_names_the_checkout():
+    box = _box("guard_none")
+    assert _guard(box, box / "x" / "pm-bridge" / "state" / "messages.jsonl") == "deny"
+    assert _guard(box, box / "x" / "pm-bridge" / "config" / "projects.json") == "deny"
+    assert _guard(box, box / "x" / "other" / "state" / "messages.jsonl") == ""  # control: not every such name
+    assert _guard(box, box / "x" / "other" / "config" / "projects.json") == ""
+
+
+def test_guard_protects_the_log_in_a_state_folder_of_any_name():
+    box = _box("guard_data")
+    log = box / "bridge" / "data" / "messages.jsonl"
+    assert _guard(box, log) == ""  # control: without the setting nothing names this file
+    assert _guard(box, log, PM_BRIDGE_STATE_DIR=str(log.parent)) == "deny"
+
+
 # ------------------------------------------------------------------------------------------- HK-DUAL-2: ask routing
 def test_ask_routing_gate_writes_its_decisions_under_the_hook_state_folder():
     box = _box("ask")
@@ -224,8 +356,7 @@ def test_scratch_cleanup_honours_the_variable_and_refuses_a_relative_one():
 # ------------------------------------------------------------------------------------- HK-DUAL-2: this machine
 def test_this_machines_config_resolves_the_same_folders_as_before():
     if not REAL_CONFIG.is_file():
-        print("SKIP machine config not installed on this machine")
-        return
+        raise h.Skip("machine config not installed on this machine")
     box = _box("machine")
     (box / "machine.json").write_bytes(REAL_CONFIG.read_bytes())  # a copy; state paths with ~ land in the temp HOME
     env = _env(box, HARNESS_HOOK_STATE=None)

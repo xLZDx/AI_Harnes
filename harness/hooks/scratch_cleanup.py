@@ -277,6 +277,8 @@ def main() -> None:
     root = os.path.normcase(os.path.normpath(SCRATCH_ROOT))
     if not os.path.isabs(SCRATCH_ROOT):
         out("refused", 1, reason="scratch root is not an absolute path")
+    if not os.path.isdir(SCRATCH_ROOT):
+        out("refused", 1, reason="scratch root does not exist", root=SCRATCH_ROOT)
     if is_link(SCRATCH_ROOT) or os.path.normcase(os.path.realpath(SCRATCH_ROOT)) != root:
         out("refused", 1, reason="scratch root is a link or redirected")
     if lock_ancestors(SCRATCH_ROOT) is None:  # handles stay open until the process exits
@@ -286,7 +288,7 @@ def main() -> None:
     target = os.path.normcase(os.path.normpath(raw))
     parent, name = os.path.split(target)
     if parent != root or not NAME_RE.fullmatch(name):
-        out("refused", 1, reason="path must be a direct child of the scratch root with a plain name")
+        out("refused", 1, reason="path must be a direct child of the scratch root with a plain name", root=SCRATCH_ROOT)
     if not os.path.isdir(target):
         out("refused", 1, reason="folder does not exist")
     if is_link(target) or os.path.normcase(os.path.realpath(target)) != target:
