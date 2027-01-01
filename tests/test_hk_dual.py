@@ -319,6 +319,13 @@ def test_guard_lets_a_bare_wildcard_pass_in_an_ordinary_project_and_still_refuse
                 assert _guard(box, root / tail, **env) == "deny", (name, str(root), tail)
 
 
+def test_guard_refuses_a_partial_glob_for_pm_bridge_when_nothing_names_the_checkout():
+    box = _box("guard_partial_glob")  # the files do not exist: only the names can be the reason for the refusal
+    for path in ("x/pm-bridg?/state/messages.jsonl", "x/pm-*/config/projects.json"):
+        for command in (f"echo x >> {path}", f"rm {path}"):
+            assert _shell(box, box, command) == "deny", command
+
+
 def _lookalike(box, name, kind, repo=False):
     """A folder (`repo`: a git repository) whose `pm-bridge` only looks like a checkout: neither PM Bridge file is
     in it. Removal cases need a plain folder: removing a repository is refused for its own .git/config."""
