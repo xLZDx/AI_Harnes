@@ -1691,3 +1691,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the case was accepted without being run against a hook with the lock removed.
 - Layer that missed it: tests; found by code-reviewer.
 - Rule: a concurrency case holds one side inside the critical section and is shown to fail with the lock removed.
+
+## 2027-01-01 — HK-DUAL2: a lock test that covers removal only (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the simultaneous plan exit case passes if the marker read moves outside the lock.
+- Root cause: the hold sits on the write and is longer than the lock wait.
+- Layer that missed it: tests; found by code-reviewer; recorded as B264.
+- Rule: name which lock regression a concurrency case catches.

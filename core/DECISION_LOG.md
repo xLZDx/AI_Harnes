@@ -2570,3 +2570,7 @@ Project: Harness_v2. Sprint: HK-DUAL2. Tasks: HK-DUAL2-1, HK-DUAL2-2, HK-DUAL2-3
 ## 2027-01-01 — HK-DUAL2: the simultaneous plan exit case now forces the overlap
 
 Project: Harness_v2. Sprint: HK-DUAL2. Tasks: HK-DUAL2-1, HK-DUAL2-2, HK-DUAL2-3. Review of 8cc2e36 (code-reviewer): no BLOCKER or MAJOR; one MINOR, the case relied on timing. Both gate processes now hold the marker replace for two seconds; one round replaces six. Against a copy of the hooks whose lock always grants, the case fails with two allows.
+
+## 2027-01-01 — HK-DUAL2: state before the second GPT-PM request
+
+Project: Harness_v2. Sprint: HK-DUAL2. Tasks: HK-DUAL2-1, HK-DUAL2-2, HK-DUAL2-3. Review of 2d09691 (code-reviewer): no BLOCKER or MAJOR; one MINOR recorded as B264. Recorded runs at 2d09691 passed for all three tasks. This commit changes only the backlog and this log.
