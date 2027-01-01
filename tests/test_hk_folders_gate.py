@@ -8,6 +8,7 @@ import functools
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import types
@@ -36,6 +37,56 @@ NAMED = "npx vitest run a.test.ts"  # a bare name is a test file only in a folde
 NODE = "node --test a.test.mjs"
 PR = "gh pr create --title t --body b"
 SHELLS = ("bash", "powershell", "codex")
+
+# The product's time limits, read before this file raises them: a case that is not about time must not fail because the
+# machine is loaded. The cases about time run inside `real_limits`.
+REAL_LIMITS = {(gate, "TOP_TIMEOUT_S"): gate.TOP_TIMEOUT_S, (gate, "PUSH_BUDGET_S"): gate.PUSH_BUDGET_S,
+               (agentio, "GIT_TIMEOUT_S"): agentio.GIT_TIMEOUT_S}
+for (_module, _name) in REAL_LIMITS:
+    setattr(_module, _name, 600.0)
+
+# Most of the time of a decision is its git processes. Outside `real_limits`, an identical git call of this process gets
+# the answer git gave before: every decision is still made by the gate, and no case changes a repository between two
+# decisions (the ledgers and test files it does change are read from disk each time).
+_real_run_git, _answers, _reuse = agentio.run_git, {}, [True]
+
+
+def _run_git_once(args, cwd=None, timeout=None):
+    if not _reuse[-1]:
+        return _real_run_git(args, cwd=cwd, timeout=timeout)
+    key = (tuple(args), str(cwd), tuple(sorted((k, v) for k, v in os.environ.items() if k.startswith("GIT_"))))
+    done = _answers.get(key)
+    if done is None:
+        done = _real_run_git(args, cwd=cwd, timeout=timeout)
+        if done.returncode not in (124, 127):  # a late or unstarted git is asked again
+            _answers[key] = done
+    return done
+
+
+agentio.run_git = _run_git_once
+
+
+@contextlib.contextmanager
+def real_limits():
+    """The product's own time limits and a real git process for every call."""
+    raised = {(module, name): getattr(module, name) for module, name in REAL_LIMITS}
+    for (module, name), value in REAL_LIMITS.items():
+        setattr(module, name, value)
+    _reuse.append(False)
+    try:
+        yield
+    finally:
+        _reuse.pop()
+        for (module, name), value in raised.items():
+            setattr(module, name, value)
+
+
+def about_time(case):
+    @functools.wraps(case)
+    def run():
+        with real_limits():
+            case()
+    return run
 
 
 def payload(command, cwd, agent=AGENT, shell="bash"):
@@ -554,6 +605,194 @@ def test_heredoc_git_c_with_braces_fed_to_powershell_or_cmd_is_unreadable():
         assert reason and UNAPPROVED_PUSH in reason, reason
 
 
+# ---- a quoted target that the shell does not take to the folder Windows would find ------------------------------------
+
+def literal_names(name):
+    """Quoted targets near the existing folder `name` (it holds `in`) that not every shell takes there. Python's strip and
+    Windows, which ignores trailing dots, would find the folder all the same."""
+    return (f" {name}", f"{name} ", f"{name}.", f"{name}..", f"{name}. ", f"{name}\t", f"{name}/in.", f"{name}./in",
+            f"{name} /in")
+
+
+def unread_targets(base, name):
+    """`literal_names` and the drive-relative and device forms of the folder `base / name`."""
+    folder_path = (base / name).as_posix()
+    drive = os.path.splitdrive(folder_path)[0]
+    assert len(drive) == 2, folder_path
+    return (*literal_names(name), f"{drive}{name}", f"//./{folder_path}")
+
+
+def git_bash_path(path):
+    drive, rest = os.path.splitdrive(path.as_posix())
+    return f"/{drive[0].lower()}{rest}"
+
+
+def read_targets(base, name):
+    """Controls: forms every shell takes to `base / name` or to its `in`."""
+    return (name, f"{name}/", f"{name}/.", f"./{name}", f"{name}/in", (base / name).as_posix(), str(base / name))
+
+
+@functools.lru_cache(maxsize=None)
+def literal_world():
+    """The dangerous layout: `a{x}`, `a[1]` and `v1.2 {x}` are approved repositories with the test files, in them and in
+    their `in`; the session repository around them has neither an approval nor a test file."""
+    session = repository(h.fresh("hk_folders_literal") / "session", False, tests=False)
+    for name in ("a{x}", "a[1]", "v1.2 {x}"):
+        repository(session / name, True)
+        (session / name / "in").mkdir()
+        for file in ("a.test.ts", "a.test.mjs"):
+            (session / name / "in" / file).write_text("", encoding="utf-8")
+    return session
+
+
+def refused_as_unread(targets, session, shell):
+    bad = []
+    for t in targets:
+        for q in "\"'":
+            prefix = f"cd {q}{t}{q}; "
+            bad += not_refused_as_unread(prefix + NAMED, session, shell, SUITE)
+            bad += not_refused_as_unread(prefix + PR, session, shell)
+    return bad
+
+
+def test_literal_a_target_the_shell_may_not_follow_is_unread_for_a_named_test_and_a_pull_request():
+    session = literal_world()
+    refused_for_the_approval(PR, session)  # control: the session repository is not approved
+    allowed((f'cd "a{{x}}"; {PR}', f'cd "a[1]"; {PR}'), session)  # control: the neighbours are
+    bad = []
+    for shell in SHELLS:
+        bad += refused_as_unread(unread_targets(session, "a{x}"), session, shell)
+    bad += refused_as_unread(unread_targets(session, "a[1]"), session, "bash")
+    assert not bad, (len(bad), bad)
+
+
+def literal_push(name):
+    """The push fixture with its approved repository in `name`, inside an unapproved session repository."""
+    fx = s46.Fx("folders_literal_push")
+    parent = h.fresh("hk_folders_literalpush")
+    moved = parent / name
+    fx.repo.rename(moved)
+    fx.repo = moved
+    (moved / "in").mkdir()
+    fx.registry([{"projectId": "proj", "repoRoots": [str(moved)]}])
+    repository(parent, False, tests=False)
+    fx.ledger["approval"]["head"] = fx.sha
+    fx.save()
+    return fx
+
+
+def test_literal_git_c_push_to_a_target_the_shell_may_not_follow_is_refused_as_unread():
+    bad = []
+    for name, shells in (("a{x}", SHELLS), ("a[1]", ("bash",))):
+        fx = literal_push(name)
+        parent, rest = fx.repo.parent, fx.good()[4:]
+        for shell in shells:  # control: the folder itself may be pushed
+            reason = push_decide(fx, f'git -C "{name}" {rest}', shell, parent)
+            assert reason is None, (name, shell, reason)
+        for t in unread_targets(parent, name):
+            for q in "\"'":
+                command = f"git -C {q}{t}{q} {rest}"
+                for shell in shells:
+                    reason = push_decide(fx, command, shell, parent)
+                    if not (reason and tails.FOLDER in reason):
+                        bad.append((shell, command, reason and reason[-200:]))
+    assert not bad, (len(bad), bad)
+
+
+def test_literal_a_git_bash_path_is_read_in_bash_only():
+    session = literal_world()
+    t = git_bash_path(session / "a{x}")
+    fx = literal_push("a{x}")
+    parent = fx.repo.parent
+    push_command = f'git -C "{git_bash_path(fx.repo)}" {fx.good()[4:]}'
+    allowed([f"cd {q}{t}{q}; {run}" for q in "\"'" for run in (NAMED, PR)], session)
+    reason = push_decide(fx, push_command, "bash", parent)
+    assert reason is None, reason
+    bad = []
+    for shell in ("powershell", "codex"):
+        bad += refused_as_unread((t,), session, shell)
+        reason = push_decide(fx, push_command, shell, parent)
+        if not (reason and tails.FOLDER in reason):
+            bad.append((shell, push_command, reason and reason[-200:]))
+    assert not bad, (len(bad), bad)
+
+
+def test_literal_controls_are_still_read_for_every_shell():
+    session = literal_world()
+    targets = (*read_targets(session, "a{x}"), *read_targets(session, "v1.2 {x}"))
+    allowed([f"cd {q}{t}{q}; {run}" for t in targets for q in "\"'" for run in (NAMED, PR)], session, shells=SHELLS)
+    fx = literal_push("v1.2 {x}")
+    parent, rest = fx.repo.parent, fx.good()[4:]
+    bad = []
+    for t in read_targets(parent, "v1.2 {x}"):
+        for shell in SHELLS:
+            reason = push_decide(fx, f'git -C "{t}" {rest}', shell, parent)
+            if reason is not None:
+                bad.append((shell, t, reason[-200:]))
+    assert not bad, (len(bad), bad)
+
+
+def test_literal_a_target_that_ends_in_a_unicode_space_is_unread():
+    """Git Bash and PowerShell 7 keep such a character in the name and find no folder; Python's strip drops it."""
+    session = literal_world()
+    fx = literal_push("a{x}")
+    rest = fx.good()[4:]
+    targets = tuple(f"a{{x}}{mark}" for mark in ("\xa0", "\u2003", "\u3000", "\u2028", "\x85"))
+    bad = []
+    for shell in SHELLS:
+        bad += refused_as_unread(targets, session, shell)
+        for t in targets:
+            command = f'git -C "{t}" {rest}'
+            reason = push_decide(fx, command, shell, fx.repo.parent)
+            if not (reason and tails.FOLDER in reason):
+                bad.append((shell, command, reason and reason[-200:]))
+    assert not bad, (len(bad), ascii(bad[:6]))
+
+
+def git_for_windows_bash():
+    """bash.exe beside the git on PATH; the `bash` on PATH may be the one of WSL."""
+    git = shutil.which("git")
+    roots = Path(git).resolve().parents if git else ()
+    return next((root / "bin" / "bash.exe" for root in roots if (root / "bin" / "bash.exe").is_file()), None)
+
+
+def test_literal_when_the_gate_knows_the_folder_git_bash_ends_in_it():
+    bash = git_for_windows_bash()
+    if os.name != "nt" or bash is None:
+        raise h.Skip("no bash.exe of Git for Windows here")
+    session = literal_world()
+    controls = [t for name in ("a{x}", "v1.2 {x}") for t in read_targets(session, name)]
+    controls.append(git_bash_path(session / "a{x}"))
+    targets = controls + [t for name in ("a{x}", "a[1]") for t in unread_targets(session, name)]
+    assert not any("'" in t for t in targets)
+    script = session.parent / "cd.sh"
+    lines = ["unset CDPATH", f"start='{session.as_posix()}'"]
+    lines += [f"cd \"$start\" && if cd '{t}' 2>/dev/null; then pwd -W; else echo FAILED; fi" for t in targets]
+    script.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    done = subprocess.run([str(bash), "--noprofile", "--norc", script.as_posix()], capture_output=True, text=True,
+                          encoding="utf-8", timeout=60)
+    ended = done.stdout.split("\n")[:-1]
+    assert done.returncode == 0 and len(ended) == len(targets), (done.returncode, done.stdout, done.stderr)
+
+    def real(path):
+        return os.path.normcase(os.path.realpath(path))
+
+    known, bad = set(), []
+    for t, shell_folder in zip(targets, ended):
+        cur = gate.mk_cwd(str(session), False)
+        cur.posix = True
+        found = gate.analyze(f"cd '{t}'; {NAMED}", cur)
+        assert len(found) == 1, (t, found)
+        where = found[0][2]
+        if getattr(where, "unknown", False):
+            continue
+        known.add(t)
+        if shell_folder == "FAILED" or real(shell_folder) != real(str(where)):
+            bad.append((t, "gate: " + str(where), "bash: " + shell_folder))
+    assert not bad, (len(bad), bad)
+    assert set(controls) <= known, set(controls) - known  # the comparison is not empty
+
+
 # ---- recorded decision: behaviour unchanged ---------------------------------------------------------------------------
 
 def test_kept_a_session_folder_with_a_percent_or_a_backtick_is_a_known_folder():
@@ -672,6 +911,14 @@ def test_heredoc_a_bracket_cd_fed_to_powershell_or_cmd_is_not_read_literally():
 
 # ---- the git call of the top-folder form counts against the push budget ----------------------------------------------
 
+def test_budget_the_product_limits_are_15_s_and_25_s_inside_the_30_s_of_the_client():
+    top_limit, budget = REAL_LIMITS[(gate, "TOP_TIMEOUT_S")], REAL_LIMITS[(gate, "PUSH_BUDGET_S")]
+    hooks = json.loads((TESTS.parent / "harness" / "hooks" / "registry.json").read_text(encoding="utf-8"))["hooks"]
+    client = [hook["timeout"] for hook in hooks if hook["script"] == "rules_gate.py"]
+    assert (top_limit, budget, client) == (15.0, 25.0, [30]), (top_limit, budget, client)
+    assert top_limit < budget < client[0]
+
+
 def pr_with_a_clock(used):
     """(reason, time limits of the git calls after the top-folder call) of a pull request whose top-folder call takes
     `used` seconds of a faked clock."""
@@ -698,6 +945,7 @@ def pr_with_a_clock(used):
     return reason, limits
 
 
+@about_time
 def test_budget_later_git_calls_get_only_what_the_top_folder_call_left():
     budget = 25.0
     for used in (0.0, 2.0, 15.0, 22.0, 24.0):
@@ -706,6 +954,7 @@ def test_budget_later_git_calls_get_only_what_the_top_folder_call_left():
         assert all(t is not None and 0 < t <= budget - used for t in limits), (used, limits)
 
 
+@about_time
 def test_budget_used_up_by_the_top_folder_call_refuses_the_pull_request():
     reason, limits = pr_with_a_clock(26.0)
     assert reason and "ran out of time" in reason and not limits, (reason, limits)
@@ -739,6 +988,7 @@ def top_decide(command, cwd, seconds=0.0, answer=None, shell="bash"):
     return reason, limit[0]
 
 
+@about_time
 def test_late_an_answer_that_takes_up_to_15_seconds_is_used():
     _repo, sub = top(True)
     for seconds in (3.1, 10.7, 15.0):
@@ -748,6 +998,7 @@ def test_late_an_answer_that_takes_up_to_15_seconds_is_used():
             assert limit is not None and 15.0 <= limit < 25.0, limit
 
 
+@about_time
 def test_late_every_refusal_that_says_the_folder_is_unread_stays_whole_and_ends_with_the_sentence():
     repo, _sub = top(True)
     cases = ((NAMED, SUITE), (NODE, SUITE), ("npm test", SUITE), (PR, tails.FOLDER), ("git push", tails.FOLDER),
@@ -763,6 +1014,7 @@ def test_late_every_refusal_that_says_the_folder_is_unread_stays_whole_and_ends_
     assert not bad, bad
 
 
+@about_time
 def test_late_the_sentence_is_absent_when_git_failed_or_answered():
     repo, sub = top(True)
     unapproved, unapproved_sub = top(False)
@@ -780,12 +1032,14 @@ def test_late_the_sentence_is_absent_when_git_failed_or_answered():
     assert not bad, bad
 
 
+@about_time
 def test_late_the_sentence_is_absent_from_a_lint_refusal():
     repo, _sub = top(True)
     reason, _limit = top_decide(f"{TOP} && npm run lint", repo, 15.1)
     assert reason and "is lint" in reason and NO_ANSWER not in reason, reason
 
 
+@about_time
 def test_late_the_next_decision_and_an_unrelated_unreadable_folder_keep_the_old_text():
     repo, _sub = top(True)
     late, _limit = top_decide(f"{TOP} && {PR}", repo, 15.1)

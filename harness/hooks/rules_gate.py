@@ -509,13 +509,18 @@ def resolve_dir(target: str, cur: str) -> Cwd:
     return mk_cwd(os.path.normpath(os.path.join(str(cur), t)), True)
 
 
+def _literal(target: str) -> bool:
+    """A Quoted target that every shell takes as written and that Windows does not silently shorten: no variable or
+    percent form, no leading `~`, no control character, no name that ends in a dot or any kind of space, no `D:x` or `//./x`."""
+    return (isinstance(target, Quoted) and not re.search(r"[$%\x00-\x1f]|^[~\s]|^[A-Za-z]:(?![/\\])|^[/\\]{2}[.?]", target)
+            and all(name in (".", "..") or not re.search(r"[\s.]\Z", name) for name in re.split(r"[/\\]", target)))
+
+
 def read_dir(target: str, cur: str) -> Cwd:
     """The directory a cd / git -C target points to, marked `.unknown` when the target cannot be read as written; a
     relative step from an unknown folder is unknown too, only a full absolute target ends that. A bracket, a brace or
-    `!x!` in a Quoted target is part of the name when exactly that folder exists and the target holds no variable or `~`,
-    which the shell may leave as written."""
+    `!x!` in a Quoted target is part of the name when the target is `_literal` and exactly that folder exists."""
     t = target.strip().strip("\"'")
-    literal = isinstance(target, Quoted) and not re.search(r"[$%]|^~", t)
     home = os.path.expanduser("~")
     # only the plain forms: `${PWD##*}` or `${HOME:-x}` is not the folder. The closing brace may be cut off by then.
     home_re = r"\$(?:env:)?(?:HOME|USERPROFILE)(?![\w:])|\$\{(?:env:)?(?:HOME|USERPROFILE)(?:\}|$)|%USERPROFILE%"
@@ -533,7 +538,7 @@ def read_dir(target: str, cur: str) -> Cwd:
     if re.search(r"[\[{]|![^!]+!", left):
         steps = re.split(r"[/\\]+", t)
         back = any(b == ".." and a != ".." for a, b in zip(steps, steps[1:]))  # `x/..` is gone from path, x may not exist
-        if back or not (literal and os.path.isdir(path)):
+        if back or not (_literal(target) and os.path.isdir(path)):
             unread = True
     return mk_cwd(path, True, unread or (lost and not os.path.isabs(t)))
 
@@ -910,6 +915,8 @@ def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -
                 toks[-1] = last  # clean_tokens took the closing brace of a quoted `b{x}` for a group
             # PowerShell reads `[` in a cd target as a pattern
             toks = [str(t) if "[" in t and not getattr(cwd, "posix", False) else t for t in toks]
+        if not getattr(cwd, "posix", False):
+            toks = [str(t) if re.match(r"/[A-Za-z](?:/|$)", t) else t for t in toks]  # /d/x is a folder for Git Bash only
         if nested:
             toks = [str(t) for t in toks]
         if plain and b in ("cd", "pushd", "set-location", "sl", "chdir") and len(toks) > 1:

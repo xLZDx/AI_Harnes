@@ -1654,4 +1654,12 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the literal reading was decided on the prepared text instead of on the word as written, and the generator had each form alone but not two of them in one word.
 - Layer that missed it: author, tests, generator and the earlier reviews; the last code-reviewer caught it.
 - Rule: a permission that depends on how a word is written is decided on the word as written, before any replacement. For every &quot;stays refused when ... also holds X&quot; write one case per X combined with the new permission, and put the combination into the generator.
+
+## 2027-01-01 — HK-FOLDERS: compare a guard with the real shell, not only with its old version (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: three reviews in a row each found one more form in which the gate knew another folder than the shell. The generator compared the new gate with the old one, which cannot tell whether a new permission is right.
+- Root cause: the permission was written as &quot;allowed except ...&quot; and grew an exception per finding.
+- Layer that missed it: author and the generator; the reviewers and a fuzz run against bash and PowerShell caught it.
+- Rule: write a permission as a short list of what is certain, and test it against the real program: for random inputs, whenever the guard claims to know the answer, the program must give the same one.
 </pre></main></body></html>
