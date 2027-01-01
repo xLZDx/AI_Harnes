@@ -1659,3 +1659,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the entry was added without reading every reader of the table.
 - Layer that missed it: author, the cases of the fix (no removal case); found by the closing review.
 - Rule: before adding a new shape to a shared table, read every loop over it; a guard fix needs a case that must stay allowed.
+
+## 2027-01-01 — HK-DUAL2: a name check without the wildcard anchor refused ordinary globs (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the new PM_FILES loop matched a bare `*` against `pm-bridge`, which the neighbouring loop prevents.
+- Root cause: the loop was written beside a similar one without copying its anchor argument.
+- Layer that missed it: author, two test rounds; found by the final review.
+- Rule: a guard check gets a case with wildcards that must stay allowed.

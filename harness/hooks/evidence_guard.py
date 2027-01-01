@@ -268,7 +268,7 @@ class Guard:
         if _temp_exempt(form, self.own):
             return None
         for want, category in PM_FILES:
-            if len(parts) >= len(want) and all(self._comp(g, w) for g, w in zip(parts[-len(want):], want)):
+            if len(parts) >= len(want) and all(self._comp(g, w, j == 0) for j, (g, w) in enumerate(zip(parts[-len(want):], want))):
                 return category
         for want, is_dir, category in REPO_PATTERNS:
             k = len(want)

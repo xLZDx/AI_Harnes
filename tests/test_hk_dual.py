@@ -293,13 +293,30 @@ def test_guard_protects_the_log_in_a_state_folder_of_any_name():
     assert _guard(box, log, PM_BRIDGE_STATE_DIR=str(log.parent)) == "deny"
 
 
-def _shell(box, cwd, command):
-    """The guard's decision on one Bash command run in `cwd`, with nothing naming the PM Bridge checkout."""
-    cp = _run([str(HOOKS / "evidence_guard.py"), "--harness-client=claude"], _env(box), box, json.dumps(
+def _shell(box, cwd, command, **env):
+    """The guard's decision on one Bash command run in `cwd`; only `env` can name the PM Bridge checkout."""
+    cp = _run([str(HOOKS / "evidence_guard.py"), "--harness-client=claude"], _env(box, **env), box, json.dumps(
         {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command},
          "cwd": str(cwd)}))
     assert cp.returncode == 0 and "Traceback" not in cp.stderr, cp.stderr[-800:]
     return _decision(cp) if cp.stdout.strip() else ""
+
+
+def test_guard_lets_a_bare_wildcard_pass_in_an_ordinary_project_and_still_refuses_the_pm_bridge_files():
+    box = _box("guard_bare_star")
+    project = box / "project"
+    for made in ("dist/a/b/c.json", "runs/a/b/c.jsonl"):
+        (project / made).parent.mkdir(parents=True)
+        (project / made).write_text("{}\n", encoding="utf-8")
+    checkout = box / "named" / "pm-bridge"
+    _registry(checkout, box / "repo", "configured")
+    for name, env in (("unnamed", {}), ("configured", {"HARNESS_PM_BRIDGE_ROOT": str(checkout)})):
+        for command in ("rm dist/*/*/*.json", "rm runs/*/*/*.jsonl"):
+            assert _shell(box, project, command, **env) == "", (name, command)
+        # the configured checkout and one that only its name gives away
+        for root in (checkout, box / "x" / "pm-bridge"):
+            for tail in ("state/messages.jsonl", "config/projects.json"):
+                assert _guard(box, root / tail, **env) == "deny", (name, str(root), tail)
 
 
 def _lookalike(box, name, kind, repo=False):
