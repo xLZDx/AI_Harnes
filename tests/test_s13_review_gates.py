@@ -108,34 +108,41 @@ def test_rules_gate_allows_named_test_files_for_test_agents_and_denies_others():
 
 
 # ------------------------------------------------------------------ rules_gate: push / PR approval
-def test_rules_gate_denies_grouped_and_git_bash_pushes_to_unapproved_repo():
-    repo = enf.make_gate_repo("rv-push-bad", "stale", [("done", False)])
+def grouped_and_git_bash(made, push_says=None, pr_says=None):
+    """The accepted push and gh pr create in grouped and Git Bash spellings: allowed when no phrase is given, else
+    denied with it (so the Git Bash path was resolved to the repo and its ledger read). A bare push (core/DECISION_LOG.md
+    'HK-PUSHURL B100/B103/B107') and a `cd &&` push (wrapper correction: 'retaining standalone git/git-C') are refused
+    for their form on any repo."""
+    repo, env, words = made
     gb = gitbash(repo)
     assert gb.startswith("/") and ":" not in gb, gb
-    cases = [("(git push)", repo), (f"cd {gb} && git push", hv2.TMP), (f"git -C {gb} push", hv2.TMP),
-             (f"git -C {gb} push origin main", hv2.TMP), (f"cd {gb} && git push origin main", hv2.TMP),
-             ("cd /nonexistent/zz && git push", hv2.TMP)]
+    cases = [(f"git {words}", repo, push_says), (f"git -C {gb} {words}", hv2.TMP, push_says),
+             (f"(git {words})", repo, push_says),
+             (enf.PR, repo, pr_says), (f"({enf.PR})", repo, pr_says), (f"cd {gb} && {enf.PR}", hv2.TMP, pr_says),
+             ("git push", repo, enf.FORM), ("(git push)", repo, enf.FORM),
+             (f"cd {gb} && git push", hv2.TMP, enf.COMPOUND), (f"cd {gb} && git {words}", hv2.TMP, enf.COMPOUND),
+             (f"git -C {gb} push", hv2.TMP, enf.FORM), (f"git -C {gb} push origin main", hv2.TMP, enf.FORM),
+             (f"cd {gb} && git push origin main", hv2.TMP, enf.COMPOUND),
+             ("cd /nonexistent/zz && git push", hv2.TMP, "the explicit push target"),
+             (f"git -C /nonexistent/zz {words}", hv2.TMP, "the explicit push target")]
     fails = []
-    for cmd, cwd in cases:
-        d, reason, r = enf.gate(cmd, "claude", "", cwd)
-        if not d:
-            fails.append(f"NOT denied: {cmd!r} cwd={cwd} out={r.out!r} err={r.err!r}")
-        elif gb in cmd and "HEAD" not in reason:  # the Git Bash path must be resolved to the real repo, not just fail somewhere
-            fails.append(f"denied without reading the repo's ledger: {cmd!r} -> {reason[:200]!r}")
+    for cmd, cwd, says in cases:
+        d, reason, r = enf.gate(cmd, "claude", "", cwd, env)
+        if says is None:
+            if d or r.out.strip():
+                fails.append(f"wrongly denied: {cmd!r} cwd={cwd}: {reason[:200]}")
+        elif not d or says not in reason:
+            fails.append(f"want denial with {says!r}: {cmd!r} cwd={cwd} out={r.out!r} err={r.err!r}")
     check(fails)
+
+
+def test_rules_gate_denies_grouped_and_git_bash_pushes_to_unapproved_repo():
+    grouped_and_git_bash(enf.delivery("rv-push-bad", "stale", [("done", False)]),
+                         "approval head does not equal the outgoing source commit", "not to the current HEAD")
 
 
 def test_rules_gate_allows_git_bash_push_and_grouped_push_to_approved_repo():
-    repo = enf.make_gate_repo("rv-push-ok", "head", [("verified", False), ("done", False)])
-    gb = gitbash(repo)
-    cases = [("git push", repo), ("(git push)", repo), (f"cd {gb} && git push", hv2.TMP), (f"git -C {gb} push", hv2.TMP),
-             ("gh pr create --title t --body b", repo)]
-    fails = []
-    for cmd, cwd in cases:
-        d, reason, r = enf.gate(cmd, "claude", "", cwd)
-        if d:
-            fails.append(f"wrongly denied: {cmd!r} cwd={cwd}: {reason[:200]}")
-    check(fails)
+    grouped_and_git_bash(enf.delivery("rv-push-ok", "head", [("verified", False), ("done", False)]))
 
 
 def test_rules_gate_dry_run_and_non_harness_git_bash_target_still_allowed():
@@ -149,29 +156,27 @@ def test_rules_gate_dry_run_and_non_harness_git_bash_target_still_allowed():
     check(fails)
 
 
-def _malformed(name, text):
-    repo = enf.make_gate_repo(name, "head", [("done", False)])
-    (repo / ".harness" / "ledger.json").write_text(text, encoding="utf-8")
-    return repo
-
-
 def test_rules_gate_pr_create_denied_with_malformed_ledger():
-    head_hint = "abc"
-    good = enf.make_gate_repo("rv-led-good", "head", [("done", False)])
-    d, reason, r = enf.gate("gh pr create --title t", "claude", "", good)
-    assert not d, ("control: valid ledger must allow", reason)
+    # variant: ledger text, phrase for the accepted push, phrase for gh pr create
+    unreadable = "ledger unreadable or malformed"
     variants = {
-        "invalid-json": "{not json",
-        "list-top-level": "[]",
-        "approval-string": json.dumps({"version": 1, "project": "p", "sprints": [], "events": [], "approval": head_hint}),
+        "invalid-json": ("{not json", unreadable, unreadable),
+        "list-top-level": ("[]", unreadable, unreadable),
+        "approval-string": (json.dumps({"version": 1, "project": "p", "sprints": [], "events": [], "approval": "abc"}),
+                            "no correlated GPT-PM approval", unreadable),
     }
     fails = []
-    for key, text in variants.items():
-        repo = _malformed("rv-led-" + key, text)
-        for cmd in ("gh pr create --title t --body b", "git push"):
-            d, reason, r = enf.gate(cmd, "claude", "", repo)
-            if not d:
-                fails.append(f"[{key}] NOT denied: {cmd!r} out={r.out!r} err={r.err!r}")
+    for key, (text, push_says, pr_says) in variants.items():
+        repo, env, words = enf.delivery("rv-led-" + key, "head", [("done", False)])
+        cases = ((f"git {words}", push_says), ("gh pr create --title t --body b", pr_says))
+        for cmd, _ in cases:  # control: the valid ledger allows
+            d, reason, r = enf.gate(cmd, "claude", "", repo, env)
+            assert not d and not r.out.strip(), ("control: valid ledger must allow", key, cmd, reason)
+        (repo / ".harness" / "ledger.json").write_text(text, encoding="utf-8")
+        for cmd, says in cases:
+            d, reason, r = enf.gate(cmd, "claude", "", repo, env)
+            if not d or says not in reason:
+                fails.append(f"[{key}] want denial with {says!r}: {cmd!r} out={r.out!r} err={r.err!r}")
     check(fails)
 
 
@@ -305,23 +310,24 @@ def prepush_push(name, with_guard):
         {"version": 1, "project": name, "sprints": [], "events": [],
          "approval": {"head": hv2.head(repo), "by": "GPT-PM", "at": "2026-11-12T00:00:00+00:00", "evidence": "test", "request_id": "11111111-2222-4333-8444-555555555555", "reply_id": "r1"}}), encoding="utf-8")
     assert hv2.git(repo, "config", "core.hooksPath", hooks.as_posix()).rc == 0
-    r = hv2.git(repo, "push", "origin", "main", env={"HARNESS_PYTHON": PY})
-    remote = hv2.git(bare, "rev-parse", "--verify", "-q", "refs/heads/main")
-    return r, remote.rc == 0
+    r = hv2.git(repo, "push", "origin", "main:refs/heads/" + enf.BRANCH, env={"HARNESS_PYTHON": PY})
+    remote = hv2.git(bare, "rev-parse", "--verify", "-q", "refs/heads/" + enf.BRANCH)
+    return r, remote.rc == 0, repo
 
 
 def test_prepush_refuses_when_workflow_guard_is_missing():
-    r, pushed = prepush_push("rv-pp-noguard", with_guard=False)
+    r, pushed, _ = prepush_push("rv-pp-noguard", with_guard=False)
     assert r.rc != 0, r.all
     assert "build.py --install-project" in r.all, r.all
     assert "workflow_guard.py" in r.all, r.all
-    assert not pushed, "remote must not receive main"
+    assert not pushed, "remote must not receive the branch"
 
 
 def test_prepush_accepts_when_workflow_guard_is_present():
-    r, pushed = prepush_push("rv-pp-guard", with_guard=True)
+    r, pushed, repo = prepush_push("rv-pp-guard", with_guard=True)
     assert r.rc == 0, r.all
-    assert pushed, "remote must receive main"
+    assert pushed, "remote must receive the branch"
+    enf.refuses_new_main(repo)
 
 
 # ------------------------------------------------------------------ session_close_gate: age cap on pending agents

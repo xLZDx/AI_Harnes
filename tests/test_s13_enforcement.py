@@ -19,8 +19,8 @@ PY = hv2.PY
 
 
 # ------------------------------------------------------------------ helpers
-def hook(script, payload, client="claude"):
-    r = hv2.run([PY, "-s", "-X", "utf8", str(RUNNER), script, f"--harness-client={client}"], hv2.TMP,
+def hook(script, payload, client="claude", env=None):
+    r = hv2.run([PY, "-s", "-X", "utf8", str(RUNNER), script, f"--harness-client={client}"], hv2.TMP, env,
                 inp=json.dumps(payload))
     return r
 
@@ -33,9 +33,9 @@ def shell_payload(command, client="claude", agent_type="", cwd=None):
     return p
 
 
-def gate(command, client="claude", agent_type="", cwd=None):
+def gate(command, client="claude", agent_type="", cwd=None, env=None):
     """(denied, reason, raw result)."""
-    r = hook("rules_gate.py", shell_payload(command, client, agent_type, cwd), client)
+    r = hook("rules_gate.py", shell_payload(command, client, agent_type, cwd), client, env)
     assert r.rc == 0, (command, r.rc, r.all)
     if not r.out.strip():
         return False, "", r
@@ -132,7 +132,7 @@ def make_gate_repo(name, approval, tasks):
     for i, (state, blocked) in enumerate(tasks, 1):
         t = {"id": f"S1-T{i}", "title": f"task {i}", "state": state}
         if blocked:
-            t["blocked"] = {"class": "OPERATOR", "cause": "needs operator"}
+            t["blocked"] = {"class": "OPERATOR", "cause": "needs operator", "at": "2026-11-12T00:00:00+00:00"}
         ts.append(t)
     ap = None
     # S14-T6: a real approval carries the PM Bridge request id; "typed" is the same approval without it (never accepted)
@@ -149,53 +149,104 @@ def make_gate_repo(name, approval, tasks):
     return repo
 
 
-def push_forms(repo):
-    """(command, cwd) variants of git push and gh pr create."""
+# The only accepted push is a standalone literal-URL one (core/DECISION_LOG.md 'HK-PUSHURL B94' and 'B100/B103/B107');
+# wrapped and compound pushes are refused (the wrapper-correction entry: 'retaining standalone git/git-C').
+FLAGS = "--no-follow-tags --recurse-submodules=no"
+BRANCH = "sprint/s1"
+PR = "gh pr create --title t --body b"
+FORM = "push form not accepted"
+COMPOUND = "compound push is unsupported"
+DONE = [("done", False)]
+
+
+def delivery(name, approval, tasks):
+    """make_gate_repo plus what the accepted push needs: a local bare remote with main on the first commit, the sprint's
+    branch, and the PM Bridge registry and log of the approval. Returns (repo, gate env, words after `git`)."""
+    repo = make_gate_repo(name, approval, tasks)
+    bare = hv2.fresh(name + "-origin")
+    assert hv2.git(bare, "init", "-q", "--bare", "-b", "main").rc == 0
+    url = bare.as_uri()
+    assert hv2.git(repo, "remote", "add", "origin", url).rc == 0
+    base, cur = hv2.git(repo, "rev-parse", "HEAD~1").out.strip(), hv2.head(repo)
+    assert hv2.git(repo, "push", "-q", "origin", base + ":refs/heads/main").rc == 0
+    led = hv2.load_ledger(repo)
+    led["sprints"][0]["branch"] = BRANCH
+    (repo / ".harness" / "ledger.json").write_text(json.dumps(led), encoding="utf-8")
+    pm = hv2.fresh(name + "-pm")
+    (pm / "config").mkdir()
+    (pm / "state").mkdir()
+    (pm / "config" / "projects.json").write_text(
+        json.dumps({"projects": [{"projectId": name, "repoRoots": [str(repo)]}]}), encoding="utf-8")
+    rid = "11111111-2222-4333-8444-555555555555"  # the request id of make_gate_repo's approval
+    rows = [{"direction": "outbound", "reviewRequestId": rid, "project": name,
+             "text": f"HARNESS_REVIEW_SCOPE: SPRINT S1\nHEAD: {cur}\nBASE: {base}\nTARGET: {base}\n"},
+            {"direction": "inbound", "reviewRequestId": rid, "project": name, "correlated": True, "replyId": "r1",
+             "text": f"VERDICT: APPROVE\nHEAD: {cur}\n"}]
+    log = pm / "state" / "messages.jsonl"
+    log.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    env = {"HARNESS_PM_BRIDGE_ROOT": str(pm), "HARNESS_PM_BRIDGE_MESSAGES": str(log)}
+    return repo, env, f"push {FLAGS} {url} {cur}:refs/heads/{BRANCH}"
+
+
+def _expect(made, push_says=None, pr_says=None, client="claude"):
+    """The accepted push and gh pr create: allowed when no phrase is given, else denied with that check's own phrase.
+    Every other push form is denied for its form, whatever the ledger says."""
+    repo, env, words = made
     rp = repo.as_posix()
-    out = []
-    for base in ("git push", "gh pr create --title t --body b"):
-        out.append((base, repo))
-        out.append((f"cd {rp} && {base}", hv2.TMP))
-    out.append((f"git -C {rp} push", hv2.TMP))
-    out.append((f"git -C {rp} push origin main", hv2.TMP))
-    return out
-
-
-def _expect(repo, want_denied, must_mention=None):
+    cases = [(f"git {words}", repo, push_says), (f"git -C {rp} {words}", hv2.TMP, push_says),
+             (PR, repo, pr_says), (f"cd {rp} && {PR}", hv2.TMP, pr_says),
+             ("git push", repo, FORM), (f"cd {rp} && git push", hv2.TMP, COMPOUND),
+             (f"git -C {rp} push", hv2.TMP, FORM), (f"git -C {rp} push origin main", hv2.TMP, FORM),
+             (f"cd {rp} && git {words}", hv2.TMP, COMPOUND)]
     fails = []
-    for cmd, cwd in push_forms(repo):
-        denied, reason, r = gate(cmd, "claude", cwd=cwd)
-        if denied != want_denied:
-            fails.append(f"want_denied={want_denied} got {denied}: {cmd!r} cwd={cwd} out={r.out!r} err={r.err!r}")
-        elif denied and must_mention and must_mention.lower() not in reason.lower():
-            fails.append(f"reason lacks {must_mention!r}: {cmd!r} -> {reason!r}")
+    for cmd, cwd, says in cases:
+        denied, reason, r = gate(cmd, client, cwd=cwd, env=env)
+        if says is None:
+            if denied or r.out.strip():
+                fails.append(f"wrongly denied: {cmd!r} cwd={cwd} out={r.out!r} err={r.err!r}")
+        elif not denied or says not in reason:
+            fails.append(f"want denial with {says!r}: {cmd!r} cwd={cwd} out={r.out!r} err={r.err!r}")
     check(fails)
 
 
 def test_r2_denied_without_approval():
-    _expect(make_gate_repo("r2a", None, [("done", False)]), True, "approval")
+    _expect(delivery("r2a", None, DONE), "no correlated GPT-PM approval", "no GPT-PM approval is recorded")
+    _expect(delivery("r2a2", "head", DONE))
 
 
 def test_r2_denied_when_approval_bound_to_other_head():
-    _expect(make_gate_repo("r2b", "stale", [("done", False)]), True, "HEAD")
+    _expect(delivery("r2b", "stale", DONE), "approval head does not equal the outgoing source commit",
+            "not to the current HEAD")
+    _expect(delivery("r2b2", "head", DONE))
 
 
 def test_r2_denied_when_approval_has_no_request_id():
-    _expect(make_gate_repo("r2t", "typed", [("done", False)]), True, "request id")
+    _expect(delivery("r2t", "typed", DONE), "no correlated GPT-PM approval", "no PM Bridge request id")
     # twin: the same repo with the request id is allowed
-    _expect(make_gate_repo("r2t2", "head", [("done", False)]), False)
+    _expect(delivery("r2t2", "head", DONE))
 
 
 def test_r2_denied_when_task_todo():
-    _expect(make_gate_repo("r2c", "head", [("verified", False), ("todo", False)]), True, "S1-T2")
+    says = "nor explicitly blocked or dispositioned: S1-T2 (todo)"
+    _expect(delivery("r2c", "head", [("verified", False), ("todo", False)]), says, says)
+    _expect(delivery("r2c2", "head", [("verified", False), ("verified", False)]))
 
 
 def test_r2_denied_when_task_implemented():
-    _expect(make_gate_repo("r2d", "head", [("done", False), ("implemented", False)]), True, "S1-T2")
+    says = "nor explicitly blocked or dispositioned: S1-T2 (implemented)"
+    _expect(delivery("r2d", "head", [("done", False), ("implemented", False)]), says, says)
+    _expect(delivery("r2d2", "head", [("done", False), ("done", False)]))
 
 
 def test_r2_allowed_when_approved_and_all_verified_done_or_blocked():
-    _expect(make_gate_repo("r2e", "head", [("verified", False), ("done", False), ("todo", True)]), False)
+    made = delivery("r2e", "head", [("verified", False), ("done", False), ("todo", True)])
+    _expect(made)
+    # a blocked marker without `at` does not count (core/DECISION_LOG.md 'HK-D02.1', stricter blocked marker)
+    led = hv2.load_ledger(made[0])
+    del led["sprints"][0]["tasks"][2]["blocked"]["at"]
+    (made[0] / ".harness" / "ledger.json").write_text(json.dumps(led), encoding="utf-8")
+    says = "invalid blocked marker for task S1-T3"
+    _expect(made, says, says)
 
 
 def test_r2_dry_run_allowed_even_without_approval():
@@ -217,16 +268,18 @@ def test_r2_repo_without_ledger_allowed():
 
 
 def test_r2_codex_shell_push_gate():
-    bad = make_gate_repo("r2h", "stale", [("done", False)])
-    ok = make_gate_repo("r2i", "head", [("done", False)])
-    for repo, want in ((bad, True), (ok, False)):
-        rp = repo.as_posix()
-        for cmd, cwd in [("git push", repo), (f"git -C {rp} push", hv2.TMP), (f"cd {rp} && git push", hv2.TMP)]:
-            denied, reason, r = gate(cmd, "codex", cwd=cwd)
-            assert denied == want, (want, cmd, r.out, r.err)
+    _expect(delivery("r2h", "stale", DONE), "approval head does not equal the outgoing source commit",
+            "not to the current HEAD", client="codex")
+    _expect(delivery("r2i", "head", DONE), client="codex")
 
 
 # ------------------------------------------------------------------ R1 git side: workflow_guard + pre-push hook
+def refuses_new_main(repo):
+    """Creating main on a remote is refused by design (core/DECISION_LOG.md 'HK-D02.1 review round 2')."""
+    r = hv2.git(repo, "push", "origin", "main", env={"HARNESS_PYTHON": PY})
+    assert r.rc != 0 and "protected branch creation requires a separate bootstrap" in r.all, r.all
+
+
 def push_with_workflow(name, workflow_text):
     repo = hv2.mk_repo(name)
     hv2.commit(repo, ".github/workflows/ci.yml", workflow_text, "add workflow")
@@ -245,9 +298,9 @@ def push_with_workflow(name, workflow_text):
         {"version": 1, "project": name, "sprints": [], "events": [],
          "approval": {"head": h, "by": "GPT-PM", "at": "2026-11-12T00:00:00+00:00", "evidence": "test", "request_id": "11111111-2222-4333-8444-555555555555", "reply_id": "r1"}}), encoding="utf-8")
     assert hv2.git(repo, "config", "core.hooksPath", hooks.as_posix()).rc == 0
-    r = hv2.git(repo, "push", "origin", "main", env={"HARNESS_PYTHON": PY})
-    remote_has = hv2.git(bare, "rev-parse", "--verify", "-q", "refs/heads/main")
-    return r, remote_has.rc == 0, h, hv2.git(bare, "rev-parse", "refs/heads/main").out.strip()
+    r = hv2.git(repo, "push", "origin", "main:refs/heads/" + BRANCH, env={"HARNESS_PYTHON": PY})
+    remote_has = hv2.git(bare, "rev-parse", "--verify", "-q", "refs/heads/" + BRANCH)
+    return r, remote_has.rc == 0, h, remote_has.out.strip(), repo
 
 
 BAD_WORKFLOWS = {
@@ -260,12 +313,12 @@ BAD_WORKFLOWS = {
 def test_prepush_refuses_auto_trigger_workflows():
     fails = []
     for key, text in BAD_WORKFLOWS.items():
-        r, pushed, head, remote_head = push_with_workflow("wf-" + key.replace("_", ""), text)
+        r, pushed, head, remote_head, _ = push_with_workflow("wf-" + key.replace("_", ""), text)
         msg = r.all
         if r.rc == 0:
             fails.append(f"{key}: push accepted, expected refusal: {msg}")
         if pushed:
-            fails.append(f"{key}: remote has main although push should be refused")
+            fails.append(f"{key}: remote has the branch although push should be refused")
         if ".github/workflows/ci.yml" not in msg:
             fails.append(f"{key}: message does not name the file: {msg}")
         if "workflow_dispatch" not in msg:
@@ -275,9 +328,10 @@ def test_prepush_refuses_auto_trigger_workflows():
 
 def test_prepush_accepts_workflow_dispatch_only():
     text = "name: ci\non: workflow_dispatch\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"
-    r, pushed, head, remote_head = push_with_workflow("wf-ok", text)
+    r, pushed, head, remote_head, repo = push_with_workflow("wf-ok", text)
     assert r.rc == 0, r.all
     assert pushed and remote_head == head, (remote_head, head, r.all)
+    refuses_new_main(repo)
 
 
 # ------------------------------------------------------------------ R4: agent visibility

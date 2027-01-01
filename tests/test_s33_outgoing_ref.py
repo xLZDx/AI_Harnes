@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -311,5 +312,38 @@ class OutgoingReferenceTests(unittest.TestCase):
         self.assertEqual(before["sprints"], after["sprints"])
 
 
+class Indented:
+    """unittest's log, written as it goes so that a hung case can be seen, and indented: its own `FAIL: ...` headers
+    would otherwise be counted a second time."""
+    at_line_start = True
+
+    def write(self, text):
+        for line in text.splitlines(True):
+            sys.stdout.write("  " + line if self.at_line_start else line)
+            self.at_line_start = line.endswith("\n")
+        sys.stdout.flush()
+
+    def flush(self):
+        sys.stdout.flush()
+
+
+def main() -> int:
+    """unittest, then the lines `ledger.py` judges: `OK:`, or one `FAIL <name>` per failed case and `FAILED: <n>`."""
+    result = unittest.main(exit=False, testRunner=unittest.TextTestRunner(stream=Indented(), verbosity=2)).result
+    broken = [case for case, _ in result.failures + result.errors] + result.unexpectedSuccesses
+    failed = sorted({getattr(case, "test_case", case).id() for case in broken})  # a failed subTest counts as its case
+    # whole cases only: a skipped class or subTest is not one of the cases counted in testsRun
+    skipped_cases = [c for c, _ in result.skipped if isinstance(c, unittest.TestCase) and not hasattr(c, "test_case")]
+    if not failed and result.testsRun == len(skipped_cases):
+        failed = ["no test was run"]
+    for case, why in result.skipped:
+        print(f"SKIPPED {case.id()}: {why}")
+    for name in failed:
+        print(f"FAIL {name}")
+    skipped = f", {len(result.skipped)} skipped" if result.skipped else ""
+    print(f"{'FAILED' if failed else 'OK'}: {len(failed)} failing of {result.testsRun}{skipped}")
+    return 1 if failed else 0
+
+
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    sys.exit(main())
