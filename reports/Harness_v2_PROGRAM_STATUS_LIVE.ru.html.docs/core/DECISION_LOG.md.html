@@ -2542,4 +2542,12 @@ Project: Harness_v2. Sprint: HK-DUAL. Tasks: HK-DUAL-1, HK-DUAL-2. Reviewers: co
 - Accepted risk: a caller can set CLAUDE_WORKTREE_SCRATCH_ROOT for one cleanup call, as the task asks for the variable to be honoured; the clean, merged, unused and ownership checks and the move-only behaviour stay.
 - Backlog: B257 (repeat-work gate counts once after the upgrade, already recorded), B260.
 - `tests/test_hk_dual.py` now has 19 cases, 4 of which fail without the review fixes; the machine-config case raises a skip instead of returning. Not recorded run on the fixed tree: test_hooks_dual 47 passed, test_hk_dual 19, evidence and close files passed; the only failures are two of test_s42_operator_override (B213) and one of test_s54_hook_speed (B259), both on 636785c too.
+- Closing review of 37262ee (code-reviewer): the three-part patterns in REPO_PATTERNS refused removal of folders that merely hold `pm-bridge/config/` or `state/`, because the scans check two parts. Replaced by a direct check of the two files; folder operations without a configured root are B261. Recorded run at 37262ee passed for all three tasks and is repeated after this change.
+
+## 2027-01-01 — HK-DUAL2: one sprint and a linear branch for delivery
+
+Project: Harness_v2. Sprint: HK-DUAL2 (replaces HK-DUAL and HK-INJECTED for delivery). Tasks: HK-DUAL2-1 (repeat-work gate, was HK-INJECTED-1), HK-DUAL2-2 (promptId and plan gate), HK-DUAL2-3 (drive literals and evidence guard).
+- `ledger.py approve` refuses commits of two open sprints, `link-commit` refuses a commit of another sprint and `record-supersession` needs a replacement that is already on the protected base. So the commits are cherry-picked onto `hk-dual-linear` from main under one new sprint; the merge commit 842308a is not carried. `hk-injected-turn` is not edited. Agreed with the session that owns HK-INJECTED, which rejected delivering it first because its test file stays red on its own.
+- After the merge HK-DUAL and HK-INJECTED are closed with --force as superseded by HK-DUAL2.
+- The guard&#x27;s name check now also covers an unresolved variable and `find -delete`, which the first narrow form missed (found by functional-test-reviewer).
 </pre></main></body></html>

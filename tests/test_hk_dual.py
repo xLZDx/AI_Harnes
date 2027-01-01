@@ -293,6 +293,64 @@ def test_guard_protects_the_log_in_a_state_folder_of_any_name():
     assert _guard(box, log, PM_BRIDGE_STATE_DIR=str(log.parent)) == "deny"
 
 
+def _shell(box, cwd, command):
+    """The guard's decision on one Bash command run in `cwd`, with nothing naming the PM Bridge checkout."""
+    cp = _run([str(HOOKS / "evidence_guard.py"), "--harness-client=claude"], _env(box), box, json.dumps(
+        {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command},
+         "cwd": str(cwd)}))
+    assert cp.returncode == 0 and "Traceback" not in cp.stderr, cp.stderr[-800:]
+    return _decision(cp) if cp.stdout.strip() else ""
+
+
+def _lookalike(box, name, kind, repo=False):
+    """A folder (`repo`: a git repository) whose `pm-bridge` only looks like a checkout: neither PM Bridge file is
+    in it. Removal cases need a plain folder: removing a repository is refused for its own .git/config."""
+    tree = h.new_repo(box / name) if repo else box / name
+    if kind == "config":
+        (tree / "pm-bridge" / "config").mkdir(parents=True)
+        (tree / "pm-bridge" / "config" / "other.md").write_text("x\n", encoding="utf-8")
+    else:
+        (tree / "pm-bridge" / "state").mkdir(parents=True)
+    return tree
+
+
+def test_guard_allows_removing_a_folder_that_only_looks_like_a_pm_bridge_checkout():
+    box = _box("guard_lookalike")
+    for kind in ("config", "state"):
+        tree = _lookalike(box, kind, kind)
+        for folder in (tree, tree / "pm-bridge", tree / "pm-bridge" / kind):
+            assert _shell(box, box, f'rm -rf "{folder.as_posix()}"') == "", (kind, str(folder))
+        above = box / ("above_" + kind)  # the look-alike is found only by the scan below the removed folder
+        (above / "sub").mkdir(parents=True)
+        tree.rename(above / "sub" / "tree")
+        assert _shell(box, box, f'rm -rf "{above.as_posix()}"') == "", (kind, "above")
+
+
+def test_guard_allows_git_checkout_in_a_tree_that_only_looks_like_a_pm_bridge_checkout():
+    box = _box("guard_checkout")
+    for kind in ("config", "state"):
+        tree = _lookalike(box, kind, kind, repo=True)
+        assert _shell(box, tree, "git checkout .") == "", kind
+        assert _shell(box, tree / "pm-bridge", "git checkout .") == "", kind
+    held = h.new_repo(box / "held")  # control: the same command is refused where the tree holds a protected file
+    (held / ".harness").mkdir()
+    (held / ".harness" / "ledger.json").write_text("{}", encoding="utf-8")
+    assert _shell(box, held, "git checkout .") == "deny"
+
+
+def test_guard_refuses_removing_a_folder_with_a_ledger_repository_below_a_pm_bridge_folder():
+    box = _box("guard_below")
+    for name, beside in (("bare", None), ("beside_config", "config"), ("beside_state", "state")):
+        holder = box / name
+        repo = holder / "pm-bridge" / "repo"  # no .git: only the ledger can be the reason for the refusal
+        (repo / ".harness").mkdir(parents=True)
+        (repo / ".harness" / "ledger.json").write_text("{}", encoding="utf-8")
+        if beside:
+            (holder / "pm-bridge" / beside).mkdir()
+        for folder in (holder, holder / "pm-bridge"):
+            assert _shell(box, box, f'rm -rf "{folder.as_posix()}"') == "deny", (name, str(folder))
+
+
 # ------------------------------------------------------------------------------------------- HK-DUAL-2: ask routing
 def test_ask_routing_gate_writes_its_decisions_under_the_hook_state_folder():
     box = _box("ask")
