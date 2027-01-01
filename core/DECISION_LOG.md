@@ -2565,3 +2565,11 @@ Three sends of the same request had failed before, because ChatGPT was out of us
 - B03: a folder may exist and still refuse entry; bash then stays where it was and runs what stands after `;` or a new line. os.path.isdir and os.access do not see this, a real os.chdir does (measured with a denied right). Decision: _enters() steps into the folder and back, for the literal folder and for the top folder.
 Tests: tests/test_hk_folders_gate.py, 73 cases; five new, one turned round (an `&` in quotes now refuses, B02), cases with a bare name in bash now use `./` because the bare form is refused for another reason. Six are red on bc47317.
 Random commands in the real shells on this version: Git Bash with CDPATH set 878 with a literal folder and 738 with the top folder, PowerShell 7 and 5.1 1051 each; the only two in a wrong folder are B255 (an escaped quote hides a later cd), which is older than this sprint.
+
+## 2027-01-01 — HK-FOLDERS: internal review of the round 1 fixes (938ae24)
+
+silent-failure-hunter APPROVE with three minors, code-reviewer CHANGES; both named the same CR LF case. Fixed:
+- cd "$(git rev-parse --show-toplevel)" ended by CR LF is no longer followed in bash. Git Bash here drops the CR and does move (measured, -c and script file), other builds keep it in the name and stay; the literal folder already refused it. PowerShell and Codex on Windows still follow it. Two old cases that expected bash to follow CR LF now assert it for PowerShell and Codex only.
+- Only space, tab and new line may stand before that cd. Python takes U+00A0, U+2003, form feed and vertical tab for blanks too, bash looks for a command of that name and stays (measured).
+- _enters() also answers False on ValueError (a NUL in the folder); the hook turned the error into an allow.
+Left as it is: when the way back fails, _enters() answers False, so the decision refuses; git calls name their folder and the hook group restores it.

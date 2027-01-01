@@ -83,7 +83,7 @@ SUBST = "$_\x01SUBST_"
 VAR_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 # The one substitution the gate can answer itself, as the first command of the line: what follows it is judged in the top
 # folder of the session repository, see findings_of.
-TOP_CD_RE = re.compile(r'\s*cd[ \t]+"\$\(git rev-parse --show-toplevel\)"[ \t]*(?:&&|;|\r?\n)(?P<rest>.+)', re.S)
+TOP_CD_RE = re.compile(r'[ \t\n]*cd[ \t]+"\$\(git rev-parse --show-toplevel\)"[ \t]*(?P<end>&&|;|\r?\n)(?P<rest>.+)', re.S)
 HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:\"([^\"]+)\"|'([^']+)'|\\?([A-Za-z_][\w.-]*))")
 
 
@@ -525,7 +525,7 @@ def _enters(path: str) -> bool:
         was = os.getcwd()
         os.chdir(path)
         os.chdir(was)
-    except OSError:
+    except (OSError, ValueError):
         return False
     return True
 
@@ -993,8 +993,9 @@ def findings_of(command: str, cwd: Cwd) -> list[tuple]:
     it is written. So the strict reading can only add refusals. A leading `cd "$(git rev-parse --show-toplevel)"` is taken
     off first and the rest is judged in that folder, still as one part of a longer command."""
     top = TOP_CD_RE.match(command)
-    # a single `&` may leave the cd in a background shell
-    where = _top_folder(cwd) if top and not _background(top["rest"]) else None
+    # a single `&` may leave the cd in a background shell; before CR LF some builds of bash take the CR for a part of the name
+    sure = top and not _background(top["rest"]) and not (cwd.posix and "\r" in top["end"])
+    where = _top_folder(cwd) if sure else None
     if where is not None:
         command, cwd = top["rest"], where
     found = analyze(command, cwd, 0, where is not None)

@@ -81,6 +81,18 @@ def real_limits():
             setattr(module, name, value)
 
 
+def real_git(case):
+    """A real git process for every call, with the raised time limits."""
+    @functools.wraps(case)
+    def run():
+        _reuse.append(False)
+        try:
+            case()
+        finally:
+            _reuse.pop()
+    return run
+
+
 def about_time(case):
     @functools.wraps(case)
     def run():
@@ -147,6 +159,7 @@ def unreadable_pr(commands, cwd, shells=("bash",)):
 # ---- the top folder of the session repository ------------------------------------------------------------------------
 
 SEPARATORS = (" && ", "; ", "\n", "\r\n", " ;", "&&")
+BASH_SEPARATORS = tuple(s for s in SEPARATORS if "\r" not in s)  # bash does not follow a top cd ended by CR LF
 
 
 @functools.lru_cache(maxsize=None)
@@ -164,7 +177,8 @@ def test_top_control_without_the_cd_the_file_is_not_in_the_session_folder():
 
 def test_top_a_named_test_by_a_test_agent_is_allowed_after_each_separator():
     _repo, sub = top(True)
-    allowed([TOP + sep + NAMED for sep in SEPARATORS], sub, shells=SHELLS)
+    allowed([TOP + sep + NAMED for sep in BASH_SEPARATORS], sub)
+    allowed([TOP + sep + NAMED for sep in SEPARATORS], sub, shells=("powershell", "codex"))
     allowed((f"{TOP} && {NODE}", f"  {TOP} && {NAMED}"), sub)
 
 
@@ -183,7 +197,8 @@ def test_top_a_whole_suite_is_refused_for_everyone():
 
 def test_top_a_pull_request_is_judged_for_that_repository():
     _repo, sub = top(True)
-    allowed([TOP + sep + PR for sep in SEPARATORS], sub, shells=SHELLS)
+    allowed([TOP + sep + PR for sep in BASH_SEPARATORS], sub)
+    allowed([TOP + sep + PR for sep in SEPARATORS], sub, shells=("powershell", "codex"))
     _repo, sub = top(False)
     for sep in SEPARATORS[:3]:
         refused_for_the_approval(TOP + sep + PR, sub)
@@ -1059,7 +1074,7 @@ def entry_world(name, target_approved):
     return session, repository(session / name, target_approved)
 
 
-@about_time
+@real_git
 def test_enter_a_literal_folder_that_refuses_entry_is_unread_under_both_approval_states():
     for name in LITERAL:
         for approved in (True, False):
@@ -1087,7 +1102,7 @@ def test_enter_a_literal_folder_that_refuses_entry_is_unread_under_both_approval
                 assert not bad, (approved, len(bad), bad[:6])
 
 
-@about_time
+@real_git
 def test_enter_a_top_folder_that_refuses_entry_is_not_followed():
     """With the right taken away git itself fails from `sub`, so the second part hands the gate the folder as an answer
     of git: the gate must not take a folder it cannot enter."""
@@ -1115,6 +1130,59 @@ def test_enter_a_top_folder_that_refuses_entry_is_not_followed():
                     bad += not_refused_as_unread(f"{TOP}{sep}{PR}", other, "bash")
                     bad += not_refused_as_unread(f"{TOP}{sep}{NAMED}", other, "bash", SUITE)
                 assert not bad, (approved, bad)
+
+
+# ---- the blanks and line ends around the top cd -----------------------------------------------------------------------
+
+def test_top_a_cd_ended_by_cr_lf_is_unread_in_bash_and_followed_for_powershell_and_codex():
+    """Some builds of bash keep the CR in the folder name. Git Bash here drops it, so no real shell is asked."""
+    _repo, sub = top(True)
+    command = f"{TOP}\r\n"
+    refused((command + NAMED, command + NODE), sub, SUITE)
+    unreadable_pr((command + PR,), sub)
+    allowed((command + NAMED, command + PR), sub, shells=("powershell", "codex"))
+    allowed((f"{TOP}\n{NAMED}", f"{TOP}\n{PR}"), sub, shells=SHELLS)  # control: a plain new line is read
+
+
+def test_top_a_blank_bash_does_not_know_before_the_cd_leaves_the_folder_unread():
+    """For bash such a character is a part of the command name, so there is no cd and `@` runs in `sub`."""
+    _repo, sub = top(True)
+    forms_ = [f"{blank}{TOP}{sep}@" for blank in ("\xa0", "\u2003", "\f", "\v") for sep in ("; ", "\n")]
+    ran = in_real_bash(sub, forms_)
+    assert all(r == [os.path.normcase(os.path.realpath(sub))] for r in ran), ran
+    for form in (*forms_, *(f.replace("; @", " && @") for f in forms_[::2])):
+        refused((form.replace("@", NAMED), form.replace("@", NODE)), sub, SUITE)
+        unreadable_pr((form.replace("@", PR),), sub)
+
+
+def test_top_ordinary_blanks_and_new_lines_before_the_cd_still_work():
+    repo, sub = top(True)
+    leads = ("  ", "\t", "\n", " \n\t ")
+    ran = in_real_bash(sub, [f"{lead}{TOP}; @" for lead in leads])
+    assert all(r == [os.path.normcase(os.path.realpath(repo))] for r in ran), ran
+    allowed([f"{lead}{TOP}{sep}{run}" for lead in leads for sep in ("; ", " && ") for run in (NAMED, PR)], sub,
+            shells=SHELLS)
+
+
+# ---- a NUL character in a target -------------------------------------------------------------------------------------
+
+def test_nul_a_target_or_session_step_with_a_nul_character_is_refused_without_an_error():
+    """An error in the gate would be turned into an allow by the hook."""
+    _repo, sub = top(True)
+    commands = ('cd "x\0"; git -C "./a{y}" push', f'cd "x\0"; {PR}', f'cd "x\0" && {NAMED}',
+                'git -C "./a\0{y}" push', f'cd "./a\0{{y}}"; {PR}', f'cd "x\0"; cd "./a{{y}}"; {PR}')
+    bad = []
+    for command in commands:
+        for shell in SHELLS:
+            try:
+                reason = decide(command, sub, AGENT, shell)
+            except Exception as error:  # reported per command
+                reason = None
+                bad.append((shell, command, repr(error)))
+                continue
+            if reason is None:
+                bad.append((shell, command, "allowed"))
+    assert not bad, (len(bad), bad)
 
 
 # ---- a heredoc fed to another shell ----------------------------------------------------------------------------------

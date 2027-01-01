@@ -1692,3 +1692,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: tests and random runs varied the command text only. The environment of the shell and the rights of the folder were the same in every run; the tests even unset CDPATH.
 - Layer that missed it: author, tests and both internal reviewers; GPT-PM caught it.
 - Rule: when a guard predicts what a program will do, vary its environment variables and file rights too, not only its input. A known wrong answer of a guard is fixed in the sprint that adds it, not put in the backlog.
+
+## 2027-01-01 — HK-FOLDERS: a rule fixed in one of two sibling forms (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the literal-folder form refused CR LF and odd blanks; the top-folder form beside it accepted both, as it had accepted the hidden background sign.
+- Root cause: two patterns for the same question, "does this cd move the shell", and findings were applied to the one they named.
+- Layer that missed it: author; both reviewers caught it.
+- Rule: after a finding, apply it to every other place that answers the same question before asking for a new review.
