@@ -1804,3 +1804,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the sprint started without asking whether the gate can know the folder at all once other commands follow the cd. It cannot: a script or a function may move the shell, and no reading of the text shows that.
 - Layer that missed it: author (planning). The second internal review already pointed at the class; the work went on form by form.
 - Rule: before lifting a refusal of a guard, write down what the guard would have to know and whether its input holds it. If not, keep the refusal and name the working alternative in the message.
+
+## 2027-01-02 — HK-FOLDERS: a stale build folder and a moved main cost one more round of tests (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: main moved while the regression ran, so all runs were repeated on the merged head. There test_hooks_dual.py was red, because the ignored folder out/ still held the build from before the merge; ten files had to run again.
+- Root cause: the live main was compared only before the send, not before the long regression, and no step after a merge rebuilds out/.
+- Layer that missed it: author; the tests caught the stale build, the comparison before the send caught the moved main.
+- Rule: before a long regression compare the live main with the base, and after every merge or change of harness/ run tools/build.py before the tests.

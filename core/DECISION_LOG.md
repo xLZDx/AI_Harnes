@@ -2672,3 +2672,11 @@ PM Bridge did not start before this review: port 8765 was held by a server of an
 main moved while round 3 was being prepared, so nothing was sent for 27824507. The product code merged without a conflict; both sprints changed harness/hooks/_pm_approval.py in different functions. In the logs the entries of main come first, then the entries of this sprint.
 Both sides had used B256 to B260. The rows of this sprint are B265 to B269 now, also in the entries above; commit messages and the GPT-PM requests dba58c6a and e84ef7ac still say B258 for what is B267 now.
 Recorded regression at 27824507: 38 of 39 files green, tests/test_s54_hook_group.py red in run 18e674a3d6fcef48 on a stalled machine (a check limited to 30 s took 54 s, other cases failed each time), green in d5d7403cf2c7681b. The file and the code it tests are the same as on main.
+
+## 2027-01-02 — HK-FOLDERS delivered and installed
+
+GPT-PM round 3: APPROVE for fbc3d244c5ce14f24eac5c7e5be585c8118de78e (request b7e0b3ac-7a20-48d0-98db-4427aaf1ffbc), on the condition that the files that read out/ are green on the fresh build; they are (3505486ff43c6228, bd1135ab3096758a). Ledger: both tasks verified and reviewed, regression of 41 files and the approval recorded at that head, sprint closed.
+Merge: pull request 57 of xLZDx/AI_Harnes, merge commit 4451da5b8da1aef8dea590112f4185832efc4e81, with --match-head-commit; state MERGED, no automatic merge request. Its tree equals the approved head.
+Installed from that tree: Claude, Codex and Antigravity, backups D:/Backup/harness-snap-20270102-folders-claude, -codex, -antigravity. Before it, three more installed files differed from the build only in their line ends. Audit: Claude, Codex and Cline current; Antigravity has all hooks, skills and registrations and stays "stale" for one copy of the rules that somebody else extended (B270).
+Live probes of the installed checks, Claude and Codex, 14 of 14 as expected: a request with two scopes is refused, one with only a COMMIT scope passes, both withdrawn cd forms and `cd -` before a pull request are refused with the new text, a whole suite is refused, git status passes.
+NOT_RUN: a live probe in Antigravity and in a new Claude or Codex session; running sessions keep the hook settings they started with.
