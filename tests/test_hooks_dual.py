@@ -21,6 +21,7 @@ import subprocess
 import sys
 import time
 import types
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -340,11 +341,24 @@ PATCH = "*** Begin Patch\n*** Update File: src/a.py\n@@\n-a = 1\n+a = 2\n*** End
 
 def test_go_gate_edit_needs_go_claude_parity_and_codex_apply_patch_match():
     sb = SB("go")
-    put_tx(sb, [("user", "please change the value in src/a.py to 2")])
+    request = "please change the value in src/a.py to 2"
+    put_tx(sb, [("user", "please look at src/a.py and tell me the value")])
     c, x = pl(sb, PRE, tool="Edit", ti={"file_path": "src/a.py", "old_string": "1", "new_string": "2"},
               xtool="apply_patch", xti={"command": PATCH})
     r = trio(sb, "go_gate.py", c, x, "deny")
     assert "GO" in r["newx"].out or "ГО" in r["newx"].out, r["newx"].dump()
+    # a quoted request, a request from an older turn and a request cancelled in the same message authorize nothing
+    for items in ([("user", f'the log says "{request}"')],
+                  [("user", request), ("assistant", "done"), ("user", "what is left to do?")],
+                  [("user", f"{request}, but do not edit anything yet")]):
+        put_tx(sb, items)
+        trio(sb, "go_gate.py", c, x, "deny")
+    # a direct request in the latest operator message needs no GO: the one intended difference from the original hook
+    put_tx(sb, [("user", request)])
+    for side, payload, want in (("old", c, "deny"), ("new", c, "allow"), ("newx", x, "allow")):
+        res = run_hook(sb, side, "go_gate.py", payload)
+        assert res.kind == want, res.dump()
+        assert side != "newx" or not codex_out_problems(res), res.dump()
     put_tx(sb, [("user", "GO")])
     trio(sb, "go_gate.py", c, x, "allow")
     put_tx(sb, [("user", "GO"), ("assistant", "starting"), ("user", "Да все верно, делай именно так ГО")])
@@ -568,6 +582,74 @@ def test_repeat_work_gate_escalation_waits_for_a_new_operator_message():
     trio(sb, "repeat_work_gate.py", c, x, "allow")  # operator wrote: allowed and re-armed
     put_tx(sb, [("user", "start the job"), ("assistant", "asked"), ("user", "yes, try once more")])
     trio(sb, "repeat_work_gate.py", c, x, "deny")  # tripped again (n still >= 8, humans == none tripped)
+
+
+_REMINDER = {"type": "text", "text": "<system-reminder>\nToday's date is 2027-01-01.\n</system-reminder>\n"}
+_REMINDER2 = {"type": "text", "text": "<system-reminder>second injected note</system-reminder>"}
+_TYPED = {"type": "text", "text": "yes, try once more"}
+_IMAGE = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "aGk="}}
+
+
+def _tripped_gate(sb_name):
+    """A Claude session whose repeat-work gate has escalated after one operator message.
+    Returns (run, add_user_row): run() gives the ported hook's decision, add_user_row(content) appends a desktop-app
+    row (put_tx cannot express block lists, turnOrigin or origin); origin= replaces turnOrigin with an origin kind. The original hook is not an oracle for these rows."""
+    sb = SB(sb_name)
+    r = _history(sb, "h8", 8)
+    put_tx(sb, [("user", "start the job")])
+    c, _ = pl(sb, PRE, tool="Bash", ti=bash('git commit -m "zzzzzz yyyyyy"'), cwd=r, sid="rwsess09")
+
+    def run():
+        return run_hook(sb, "new", "repeat_work_gate.py", c)
+
+    def add_user_row(content, origin=None):
+        who = {"origin": {"kind": origin}} if origin else {"turnOrigin": "human"}
+        row = {"type": "user", **who, "timestamp": _ts(10), "message": {"role": "user", "content": content}}
+        with sb.tp_claude.open("a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    res = run()
+    assert res.kind == "deny", res.dump()
+    return run, add_user_row
+
+
+# id -> (content of the appended user row, origin kind or None)
+_TYPED_ROWS = {
+    "reminder_then_typed": ([_REMINDER, _TYPED], None),
+    "two_reminders_then_typed": ([_REMINDER, _REMINDER2, _TYPED], None),
+    "image_reminder_then_typed": ([_IMAGE, _REMINDER, _TYPED], None),
+    "human_origin_reminder_then_typed": ([_REMINDER, _TYPED], "human"),
+}
+_INJECTED_ROWS = {
+    "one_reminder_block_alone": ([_REMINDER], None),
+    "reminder_blocks_alone": ([_REMINDER, _REMINDER2], None),
+    "string_starting_with_reminder": (_REMINDER["text"] + "yes, try once more", None),
+    "reminder_then_task_notification": (
+        [_REMINDER, {"type": "text", "text": "<task-notification>job done</task-notification>"}], None),
+    "reminders_then_request_interrupted": (
+        [_REMINDER, _REMINDER2, {"type": "text", "text": "[Request interrupted by user]"}], None),
+    "peer_origin_reminder_then_text": ([_REMINDER, _TYPED], "peer"),
+    "task_origin_reminder_then_text": ([_REMINDER, _TYPED], "task-notification"),
+}
+
+
+def test_repeat_work_gate_typed_text_after_injected_reminders_rearms():
+    for case, (content, origin) in _TYPED_ROWS.items():
+        run, add_user_row = _tripped_gate("rwtyped_" + case)
+        add_user_row(content, origin)
+        res = run()
+        assert res.kind == "allow", f"{case}: {res.dump()}"
+
+
+def test_repeat_work_gate_injected_only_row_is_not_an_operator_message():
+    for case, (content, origin) in _INJECTED_ROWS.items():
+        run, add_user_row = _tripped_gate("rwinjected_" + case)
+        add_user_row(content, origin)
+        res = run()
+        assert res.kind == "deny", f"{case}: {res.dump()}"
+        add_user_row([_TYPED])  # control: the same transcript does re-arm on a typed row
+        res = run()
+        assert res.kind == "allow", f"{case}: {res.dump()}"
 
 
 def test_repeat_work_gate_survives_corrupt_state_file():
@@ -930,15 +1012,33 @@ def test_agent_model_gate_claude_payload_is_not_taken_for_codex_when_codex_home_
 # ----------------------------------------------------------------------------------------------- plan_approval_gate (Claude only)
 def test_plan_approval_gate_is_claude_only_and_not_weaker():
     sb = SB("pa")
-    put_tx(sb, [("user", "make a plan")])
-    c, x = pl(sb, PRE, tool="ExitPlanMode", ti={"plan": "p"}, extra={"permission_mode": "bypassPermissions"})
+    rows = {"claude": [], "codex": []}
+
+    def say(text):
+        """Append one operator row (never rewrite earlier ones, as a real transcript), then deliver its
+        UserPromptSubmit event to every side. Returns the prompt id the host uses for this turn."""
+        prompt_id, ts = str(uuid.uuid4()), _ts(len(rows["claude"]))
+        rows["claude"].append({"type": "user", "timestamp": ts, "promptId": prompt_id,
+                               "message": {"role": "user", "content": text}})
+        rows["codex"].append({"type": "response_item", "timestamp": ts, "promptId": prompt_id, "payload": {
+            "type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}})
+        for path, client in ((sb.tp_claude, "claude"), (sb.tp_codex, "codex")):
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows[client]), encoding="utf-8", newline="\n")
+        c, x = pl(sb, "UserPromptSubmit", prompt=text, extra={"prompt_id": prompt_id})
+        trio(sb, "plan_approval_gate.py", c, x, "allow")  # recording a prompt never blocks it
+        return prompt_id
+
+    def exit_plan(prompt_id, mode):
+        return pl(sb, PRE, tool="ExitPlanMode", ti={"plan": "p"}, extra={
+            "permission_mode": mode, "prompt_id": prompt_id, "tool_use_id": "toolu_pa"})
+
     # a Codex-shaped payload that still says ExitPlanMode cannot occur (Codex has no such tool and the hook is not
     # registered there); the gate decides by tool_name, so it denies exactly like Claude: never weaker
+    c, x = exit_plan(say("make a plan"), "bypassPermissions")
     trio(sb, "plan_approval_gate.py", c, x, "deny")
-    put_tx(sb, [("user", "GO")])
+    c, x = exit_plan(say("GO"), "bypassPermissions")
     trio(sb, "plan_approval_gate.py", c, x, "allow")
-    put_tx(sb, [("user", "make a plan")])
-    c, x = pl(sb, PRE, tool="ExitPlanMode", ti={"plan": "p"}, extra={"permission_mode": "default"})
+    c, x = exit_plan(say("make a plan"), "default")
     trio(sb, "plan_approval_gate.py", c, x, "allow")
     reg = json.loads((NEW / "registry.json").read_text(encoding="utf-8"))
     pa = [e for e in reg["hooks"] if e["script"] == "plan_approval_gate.py"]
@@ -1173,7 +1273,12 @@ def test_build_hook_config_function_matches_registry_for_both_clients():
 def test_built_hook_scripts_exist_and_equal_sources():
     for client in ("claude", "codex"):
         d = OUT / client / "hooks"
+        # build.py leaves these out on purpose: the Antigravity adapter, and for Codex the Claude-only group runner
+        other = {"antigravity_adapter.py"} | ({"run_hook_group.py"} if client == "codex" else set())
         for f in sorted(NEW.glob("*.py")):
+            if f.name in other:
+                assert not (d / f.name).exists(), f"{client}: {f.name} must not be built"
+                continue
             assert (d / f.name).is_file(), f"{client}: {f.name} not built"
             assert (d / f.name).read_bytes() == f.read_bytes(), f"{client}/{f.name} is stale versus harness/hooks"
         assert isinstance(json.loads((d / "evidence_skip.json").read_text(encoding="utf-8")), list)

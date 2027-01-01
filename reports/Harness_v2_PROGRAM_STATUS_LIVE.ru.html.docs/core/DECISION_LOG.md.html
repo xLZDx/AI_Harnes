@@ -426,8 +426,7 @@ The Harness_v2 primary checkout has unrelated dirty source/test deletion; it is 
 - tests/test_s13_closing_claim.py 40 tests OK: 0 failing (functional-test-reviewer): the operator&#x27;s real complaint message blocked, each open phrase, operator-only exceptions per line, Blockers endings, ledger states, running-agent coverage only for the named whole task id, git dirt rules, subagent skip, kill switch, loop release, Codex transcript read, robustness. Defects found by the tests and fixed at closing_claim_gate.py:186: substring id match (S1-T1 inside S1-T10), then the whole-id regex rejected a sentence-final period.
 
 ## 2026-11-12 Citation verification for closing_claim_gate defect fix
-- Engineering report cited closing_claim_gate.py:186 if running and tid in message: as a substring-match bug: S1-T1 inside S1-T10 incorrectly passes the check. Verification: the citation supports the claim (line 186 uses in operator for substring matching). Status: defect fixed in working tree with regex match (
-e.search(r&quot;(?&lt;![\w.-])&quot; + re.escape(tid) + r&quot;(?![\w-])(?!\.[\w-])&quot;, message)) for whole-id matching, and test 	est_task_id_that_is_only_a_prefix_of_another_named_id_is_not_covered now passes: 40 tests, 0 failing.
+- Engineering report cited closing_claim_gate.py:186 if running and tid in message: as a substring-match bug: S1-T1 inside S1-T10 incorrectly passes the check. Verification: the citation supports the claim (line 186 uses in operator for substring matching). Status: defect fixed in working tree with regex match (e.search(r&quot;(?&lt;![\w.-])&quot; + re.escape(tid) + r&quot;(?![\w-])(?!\.[\w-])&quot;, message)) for whole-id matching, and test 	est_task_id_that_is_only_a_prefix_of_another_named_id_is_not_covered now passes: 40 tests, 0 failing.
 
 ## 2026-11-12 S13 GPT-PM round 2 (REVISE, 1 MAJOR) fixed
 - Round 2 (request 8a2e4c61-5d7b-4f19-a3c2-9e0b7d6f5a12): F1 quoted triggers CLOSED, F2 missing ledger CLOSED, closing_claim_gate no BLOCKER/MAJOR; F3 partially closed: concurrent dead-owner recovery could move a live lock aside. Decision: replace the ownership and takeover scheme with an OS lock (msvcrt.locking on byte 0 / fcntl.flock) that the kernel releases when the holder exits, so there is no takeover step at all; the lock file is never deleted; a sidecar .lock.owner names the holder for error messages only. Rejected: a takeover guard file (the same race one level up). Proof by the engineer on real processes: live holder blocks with a timeout naming the path, killed holder released at once, 20 rounds of two racers with zero overlap, an old JSON lock file does not block, two concurrent imports keep both sections. Correction: the closing_claim test file has 39 tests, not 40.
@@ -490,8 +489,7 @@ Decisions:
 - S14-T5: the judge is a text-only call: `--tools &quot;&quot; --setting-sources &quot;&quot; --strict-mcp-config --max-turns 1 --no-session-persistence --disable-slash-commands`, cwd = temp folder, env HARNESS_HOOK_CHILD=1; run_hook.py runs no hook for such a child. `--bare` rejected: it accepts only ANTHROPIC_API_KEY auth.
 - S14-T6: `ledger.py approve --request-id` checks PM Bridge state/messages.jsonl for a correlated bare APPROVE naming this HEAD; push checks ignore an approval without request_id; `ledger.py reopen` undoes a wrong close. Ran `reopen S14` (approval dropped, verify/review cleared). Residual risk: messages.jsonl is a local file an agent could write; recorded in docs/BACKLOG.md B12.
 - S14-T7: verify pass / review accepted need `--by &lt;role&gt;` and a finished run of that role after the task commit in the agent_visibility state.
-- S14 keeps its branch and PR #4 (one PR per sprint); the remote branch holds unreviewed code until a real GPT-PM APPROVE; nothing is merged. The commits stay in history (rule 5). Their files moved out of the repo: D:\Backup
-unaway-judge-20261112 (s14_review.txt, s14_full_diff.diff, s14_diff_stat.txt).
+- S14 keeps its branch and PR #4 (one PR per sprint); the remote branch holds unreviewed code until a real GPT-PM APPROVE; nothing is merged. The commits stay in history (rule 5). Their files moved out of the repo: D:\Backupunaway-judge-20261112 (s14_review.txt, s14_full_diff.diff, s14_diff_stat.txt).
 - PM Bridge (3cd22c2): GPT-PM was told &quot;a review covers exactly ONE task&quot;; now one sprint (operator: &quot;ты должен был снять это ограничение&quot;).
 
 ## 2026-11-12 S14-T6 approve checked against the PM Bridge reply
@@ -2509,4 +2507,73 @@ Reviews of the round 1 fix (rules_gate.py 0d005c36, _pm_approval.py 5ba0c711): c
 
 The regression at 9a759a4 was green (26 files, exit 0). While it ran, another session merged PR #54 (HK-REPORT, main at 09b94f03): tools/report.py, tools/plan_ledger.py, three report tests, logs and backlog. This sprint changes harness/hooks and tools/build.py, so no code conflict. Both sides had taken B244 and B245; the rows of this sprint are B248 and B249 now. The logs keep the entries of both sides byte by byte.
 On the merged head the sprint&#x27;s seven recorded files run again together with the three report tests. The 19 plain files are not repeated: harness/, tools/ledger.py and tools/build.py are the same as at 9a759a4.
+
+## 2027-01-01 — HK-INJECTED: a typed message behind injected reminders counts as the operator&#x27;s
+
+Project: Harness_v2. Sprint: HK-INJECTED. Task: HK-INJECTED-1. In ERP sprint A2B the repeat-work gate stayed tripped after the operator typed a message: the desktop app had put a reminder block before the typed text, `is_human()` joined all blocks and rejected the row by its prefix. A read of local Claude transcripts showed the shape: each reminder is its own text block that starts and ends with the tags, the typed text is a separate block (about 290 such rows with turnOrigin human). Decision: drop only leading blocks that are a whole reminder, then apply the unchanged checks, so a row of injected text only still does not count. Rejected: cutting reminder text inside a block or a string content (a quoted closing tag would leave injected text that counts as the operator), and counting a row when any block is typed (a task notification after a reminder would count). The same reading in `_turn.py` and `question_policy.py` is not changed here: backlog B256.
+
+Review addition: a row whose `origin.kind` is not human is rejected as well (`_agentio._untrusted_origin`), because stripping the reminder blocks would otherwise let another session&#x27;s message behind a reminder count as the operator. Accepted and recorded as B257: a block tripped under the old rule can release once after the installation.
+
+## 2027-01-01 — HK-INJECTED: new repeat-work gate tests rewritten without pytest
+
+Project: Harness_v2. Sprint: HK-INJECTED. Task: HK-INJECTED-1. The first recorded test run failed `tests/test_hooks_dual.py` with `ModuleNotFoundError: No module named &#x27;pytest&#x27;`: this sprint&#x27;s new tests imported pytest for `parametrize`, while the ledger runner starts the file as a plain script (`python -E -s`) and the file&#x27;s own runner calls each `test_*` function without arguments. The two parametrized tests are now two functions that loop over the same case tables (4 typed rows, 7 injected rows) with the same assertions; each case gets its own sandbox and its id is in the assertion message. No case was dropped. Checked by hand, not as ledger evidence: the repeat-work cases pass (5 of 5), and the typed-row test fails against the `repeat_work_gate.py` of 636785c. Rejected: installing pytest into the system interpreter, because the runner must not depend on a package the file never needed before.
+
+## 2027-01-01 — HK-INJECTED: two obsolete cases in test_hooks_dual corrected (B171, B213)
+
+Project: Harness_v2. Sprint: HK-INJECTED. Task: HK-INJECTED-1. Only tests changed; no product code.
+- `test_go_gate_edit_needs_go_claude_parity_and_codex_apply_patch_match` used a direct edit request as its refusal case. Since 639499b (2026-12-01) such a request in the latest operator message authorizes Edit/Write without a GO, while the original hook used as the oracle still refuses it. The refusal case is now a read-only message; a quoted request, a request from an older turn and a request cancelled in the same message are refused as well; the direct request is asserted as the one intended difference (original refuses, port allows for both clients).
+- `test_built_hook_scripts_exist_and_equal_sources` required every source file in every built client. `tools/build.py` leaves out `antigravity_adapter.py` (since 09555d0) and, for Codex, `run_hook_group.py` (since 2c2514b) on purpose. The test now asserts that these are absent and that every other source is built and equal.
+- Not changed, product defects: `test_no_hard_coded_drive_path_in_hook_string_literals` (drive literals in `_pm_approval.py`, `ask_routing_gate.py`, `scratch_cleanup.py`) and `test_plan_approval_gate_is_claude_only_and_not_weaker` (its payload is also outdated, but with current payloads the literal GO path reads `prompt_id` from a transcript row, while Claude Code writes `promptId`).
+
+## 2027-01-01 — HK-DUAL: the two product defects behind the red cases of test_hooks_dual (B171, B213)
+
+Project: Harness_v2. Sprint: HK-DUAL. Tasks: HK-DUAL-1, HK-DUAL-2.
+- Evidence for HK-DUAL-1: in local Claude transcripts no row carries `prompt_id`; of 7583 prompt ids recorded from UserPromptSubmit payloads by the plan gate, 7501 equal a `promptId` of a user row of the same session, and no recorded receipt had ever been consumed. The row reader now takes `promptId` or `prompt_id`; values that disagree or are not strings identify nothing, so the gate still refuses them. Row UUIDs are still never used.
+- HK-DUAL-2: the PM Bridge root is HARNESS_PM_BRIDGE_ROOT, else the parent of PM_BRIDGE_STATE_DIR when that folder is named `state`, else refused. Rejected: a new machine config key, because it needs an edit of a protected settings file on every machine before the next push. `scratch_cleanup.py` takes the same root as `worktree_policy.py` and refuses a root that is not absolute. Accepted consequence: the root is no longer fixed in the file; the clean, merged, ownership and move-only checks are unchanged. `ask_routing_gate.py` (a library since S47, not registered) keeps its log under the hook state folder; the old folder did not exist on this machine.
+- `hk-injected-turn` was merged into this branch, so that the whole file can pass in one recorded run and both changes are delivered by one pull request.
+- Changed existing test: `test_plan_approval_gate_is_claude_only_and_not_weaker` sent no prompt_id, tool_use_id or UserPromptSubmit receipt, which the gate needs since ecbfec9. It now sends them, appends rows with `promptId` and `timestamp`, and keeps every earlier assertion. New file `tests/test_hk_dual.py` (13 cases, 7 of them fail on 636785c).
+- Uncommitted-diff run by functional-test-reviewer (not recorded in the ledger): test_hooks_dual 45 passed, 2 failed only because `out/` was not built. Outside the scope and also failing on 636785c: two cases of test_s42_operator_override (B213) and one of test_s54_hook_speed (B259); one case of test_s48_review_findings failed under load and passed alone.
+
+## 2027-01-01 — HK-DUAL: internal review of 228edc4 and the fixes
+
+Project: Harness_v2. Sprint: HK-DUAL. Tasks: HK-DUAL-1, HK-DUAL-2. Reviewers: code-reviewer, silent-failure-hunter, python-reviewer, reliability-reviewer. Recorded run at 228edc4 by functional-test-reviewer: test_hooks_dual.py and test_hk_dual.py passed for HK-DUAL-1, HK-DUAL-2 and HK-INJECTED-1.
+- Accepted and fixed (MAJOR, two reviewers): a plan gate marker written before this change holds a frontier with no prompt id, so the new reading refused every later GO of that session. Such a frontier is accepted when identity, line and timestamp of its row match, and the id is recorded.
+- Accepted and fixed (MAJOR, confirmed in code): with no setting naming the PM Bridge checkout, evidence_guard silently protected neither the message log nor the registry. Both are now protected by name under a `pm-bridge` folder, the log also inside PM_BRIDGE_STATE_DIR, and the guard writes a warning. The refusal text names both settings, and two scratch_cleanup refusals name the root.
+- Accepted risk: a caller can set CLAUDE_WORKTREE_SCRATCH_ROOT for one cleanup call, as the task asks for the variable to be honoured; the clean, merged, unused and ownership checks and the move-only behaviour stay.
+- Backlog: B257 (repeat-work gate counts once after the upgrade, already recorded), B260.
+- `tests/test_hk_dual.py` now has 19 cases, 4 of which fail without the review fixes; the machine-config case raises a skip instead of returning. Not recorded run on the fixed tree: test_hooks_dual 47 passed, test_hk_dual 19, evidence and close files passed; the only failures are two of test_s42_operator_override (B213) and one of test_s54_hook_speed (B259), both on 636785c too.
+- Closing review of 37262ee (code-reviewer): the three-part patterns in REPO_PATTERNS refused removal of folders that merely hold `pm-bridge/config/` or `state/`, because the scans check two parts. Replaced by a direct check of the two files; folder operations without a configured root are B261. Recorded run at 37262ee passed for all three tasks and is repeated after this change.
+
+## 2027-01-01 — HK-DUAL2: one sprint and a linear branch for delivery
+
+Project: Harness_v2. Sprint: HK-DUAL2 (replaces HK-DUAL and HK-INJECTED for delivery). Tasks: HK-DUAL2-1 (repeat-work gate, was HK-INJECTED-1), HK-DUAL2-2 (promptId and plan gate), HK-DUAL2-3 (drive literals and evidence guard).
+- `ledger.py approve` refuses commits of two open sprints, `link-commit` refuses a commit of another sprint and `record-supersession` needs a replacement that is already on the protected base. So the commits are cherry-picked onto `hk-dual-linear` from main under one new sprint; the merge commit 842308a is not carried. `hk-injected-turn` is not edited. Agreed with the session that owns HK-INJECTED, which rejected delivering it first because its test file stays red on its own.
+- After the merge HK-DUAL and HK-INJECTED are closed with --force as superseded by HK-DUAL2.
+- The guard&#x27;s name check now also covers an unresolved variable and `find -delete`, which the first narrow form missed (found by functional-test-reviewer).
+- `tests/test_hk_dual.py` has 25 cases; run by functional-test-reviewer on e597c0b plus the new cases: test_hk_dual 25, test_hooks_dual 47, test_hk_evidence 33, test_hk_evidence_adversarial 14, test_hk_close_guard_runner 39, no failures. The remaining guard limit without a configured root is B261.
+
+## 2027-01-01 — HK-DUAL2: closing record of the sprint
+
+Project: Harness_v2. Sprint: HK-DUAL2. Tasks: HK-DUAL2-1, HK-DUAL2-2, HK-DUAL2-3. The product code is that of e597c0b. Internal review (code-reviewer, silent-failure-hunter, python-reviewer, reliability-reviewer, and a closing code-reviewer) is closed: every MAJOR is fixed; B257, B258, B260 and B261 stay open. Not tested: two ExitPlanMode calls at the same moment and a crash during the marker write; both are covered by reasoning about the file lock and the atomic write only. This commit names all three tasks, so that the recorded run and the verify of the sprint bind to one head.
+- Final review of 8844fd0 (code-reviewer): no BLOCKER or MAJOR. Fixed: the name check let a bare `*` stand for `pm-bridge`, so `rm dist/*/*/*.json` was refused. Accepted as recorded before: the caller can set CLAUDE_WORKTREE_SCRATCH_ROOT. The recorded run 962aaf8668a5e74d at 8844fd0 failed 4 of 47 cases of test_hooks_dual while running four to five times slower than usual; three later runs on the same head passed; the assertion messages were lost (B262).
+- The wildcard fix has one case in `tests/test_hk_dual.py` (26 cases), failing with the previous guard; its `_shell` helper got optional environment arguments, existing callers unchanged. This commit names HK-DUAL2-1, HK-DUAL2-2 and HK-DUAL2-3.
+- Review of 30f5fb7 (code-reviewer, MAJOR, confirmed in code): the anchor rule also rejected partial globs such as `pm-bridg?`, which main refused through its default root. It now applies only to a component made of `*` and `?`; that one difference from main without a configured root is part of B261.
+- The partial-glob case is the 27th of `tests/test_hk_dual.py`; it fails with the guard of 30f5fb7. Recorded runs at 30f5fb7 passed for all three tasks. This commit names HK-DUAL2-1, HK-DUAL2-2 and HK-DUAL2-3.
+
+## 2027-01-01 — HK-DUAL2: GPT-PM review of 9e089da returned REVISE
+
+Project: Harness_v2. Sprint: HK-DUAL2. Tasks: HK-DUAL2-1, HK-DUAL2-2, HK-DUAL2-3. Request f7b9d714-c769-4de7-9eb3-861ba301321e.
+- F01 (MAJOR, confirmed in code): a transcript row with one valid prompt id and an explicit `null` in the other spelling was accepted. Fixed in `_agentio.py`: every present spelling must be the same string.
+- F02 (MINOR, fixed): an empty text block before a reminder block stopped the repeat-work gate from seeing the typed text.
+- F03 (MINOR, recorded as B263): the reminder check looks only at the two ends of a block.
+- F04 (MAJOR verification gap): no code change. `consume_operator_go` and `consume_operator_message` read, check and write the marker inside one OS file lock, replace the file atomically and return true only after the write. New cases in `tests/test_hk_dual.py` run two plan exits at once (one allow, one deny) and fail the marker write (deny, marker unchanged).
+- The PM Bridge daemon moved to port 38765 outside this session; port 8765 stays held by another project.
+
+## 2027-01-01 — HK-DUAL2: the simultaneous plan exit case now forces the overlap
+
+Project: Harness_v2. Sprint: HK-DUAL2. Tasks: HK-DUAL2-1, HK-DUAL2-2, HK-DUAL2-3. Review of 8cc2e36 (code-reviewer): no BLOCKER or MAJOR; one MINOR, the case relied on timing. Both gate processes now hold the marker replace for two seconds; one round replaces six. Against a copy of the hooks whose lock always grants, the case fails with two allows.
+
+## 2027-01-01 — HK-DUAL2: state before the second GPT-PM request
+
+Project: Harness_v2. Sprint: HK-DUAL2. Tasks: HK-DUAL2-1, HK-DUAL2-2, HK-DUAL2-3. Review of 2d09691 (code-reviewer): no BLOCKER or MAJOR; one MINOR recorded as B264. Recorded runs at 2d09691 passed for all three tasks. This commit changes only the backlog and this log.
 </pre></main></body></html>

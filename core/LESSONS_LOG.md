@@ -1611,3 +1611,91 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the comparison looked at refused or allowed, not at the kind of the refusal.
 - Layer that missed it: author, tests, internal reviewers.
 - Rule: an additional check runs after the old one and only when the old one has no answer; compare the old and the new classification itself, not only the final decision.
+
+## 2027-01-01 — HK-INJECTED: the operator's message was read as injected text (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the repeat-work gate stayed tripped after a typed message, because the client had put a reminder block before it and the reader judged the joined blocks by their first characters.
+- Root cause: the reader assumed one row is either typed or injected; the tests wrote string content only.
+- Layer that missed it: author, tests, reviewers.
+- Rule: when a reader tells typed text from injected text, judge each content block, and test the block shapes copied from a real transcript.
+
+## 2027-01-01 — HK-INJECTED: new tests could not run under the ledger runner (FAILURE)
+
+- Kind: FAILURE
+- Facts: the new tests used `pytest.mark.parametrize` in a file that is run as a plain script, so the whole file failed at import in the first recorded run.
+- Root cause: the tests were written without reading how the file discovers and starts its cases.
+- Layer that missed it: author, reviewers.
+- Rule: before adding a test to a file, read its `__main__` block and write the test in the form that runner executes.
+
+## 2027-01-01 — HK-INJECTED: old red cases hid two product defects (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: four cases of test_hooks_dual were red on main for weeks as "known"; two were obsolete tests, two are product defects, one of them in the literal GO path of the plan approval gate.
+- Root cause: a red case was recorded in the backlog by count and never classified.
+- Layer that missed it: author, sprint verify runs.
+- Rule: when a case is red on main, name it obsolete test, environment or product defect in the backlog before treating it as known.
+
+## 2027-01-01 — HK-DUAL: the literal GO never worked because the fixtures invented the transcript field (FAILURE)
+
+- Kind: FAILURE
+- Facts: the plan approval gate read `prompt_id` from transcript rows; Claude Code writes `promptId`. No receipt was ever consumed.
+- Root cause: the reader and its test fixtures were written from the hook payload's spelling, not from a real transcript row.
+- Layer that missed it: author, tests (fixtures built the same wrong shape), reviewers.
+- Rule: a reader of a host file is tested with a row shaped like a real one; check the field names in a real transcript or payload before writing the reader and the fixture.
+
+## 2027-01-01 — HK-DUAL: repairing a reader left the state it had saved behind (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: after `promptId` was read, a marker saved by the old reader no longer matched its own row, and GO stayed refused in every open session; removing the PM Bridge default also removed a guard's protection without a message.
+- Root cause: tests started from an empty state folder, and the readers of a changed value were not listed.
+- Layer that missed it: author, tests; found by reviewers.
+- Rule: when a reader or a default changes, test from state saved by the old code and list every consumer of the value before the commit.
+
+## 2027-01-01 — HK-DUAL: a longer pattern put into a table built for shorter ones (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: three-part entries were added to REPO_PATTERNS of evidence_guard; the folder scans check only the second part, so folders without any protected file were refused.
+- Root cause: the entry was added without reading every reader of the table.
+- Layer that missed it: author, the cases of the fix (no removal case); found by the closing review.
+- Rule: before adding a new shape to a shared table, read every loop over it; a guard fix needs a case that must stay allowed.
+
+## 2027-01-01 — HK-DUAL2: a name check without the wildcard anchor refused ordinary globs (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the new PM_FILES loop matched a bare `*` against `pm-bridge`, which the neighbouring loop prevents.
+- Root cause: the loop was written beside a similar one without copying its anchor argument.
+- Layer that missed it: author, two test rounds; found by the final review.
+- Rule: a guard check gets a case with wildcards that must stay allowed.
+
+## 2027-01-01 — HK-DUAL2: narrowing a wildcard rule opened partial globs (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the fix for `dist/*/*/*.json` also stopped refusing `pm-bridg?` and `pm-*` when no setting names the checkout.
+- Root cause: the fix had an allowed case and no refused twin for partial globs.
+- Layer that missed it: author; found by the review of the delta.
+- Rule: a guard change gets both cases in one step: the command that must pass and its nearest neighbour that must stay refused.
+
+## 2027-01-01 — HK-DUAL2: an explicit null passed the conflicting-spelling check (FAILURE)
+
+- Kind: FAILURE
+- Facts: the prompt id reader dropped `null` values before comparing the two spellings, so `{"promptId": x, "prompt_id": null}` identified a row.
+- Root cause: "value is not None" was used where "key is present" was meant, and the refusal cases covered a wrong type but not null.
+- Layer that missed it: author, tests and four internal review rounds; found by GPT-PM.
+- Rule: a strict check over optional keys tests presence with `in`, and its refusal cases include an explicit null.
+
+## 2027-01-01 — HK-DUAL2: a concurrency case that could pass without the lock (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the case released two processes together and repeated six rounds, but nothing made them overlap inside the critical section.
+- Root cause: the case was accepted without being run against a hook with the lock removed.
+- Layer that missed it: tests; found by code-reviewer.
+- Rule: a concurrency case holds one side inside the critical section and is shown to fail with the lock removed.
+
+## 2027-01-01 — HK-DUAL2: a lock test that covers removal only (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the simultaneous plan exit case passes if the marker read moves outside the lock.
+- Root cause: the hold sits on the write and is longer than the lock wait.
+- Layer that missed it: tests; found by code-reviewer; recorded as B264.
+- Rule: name which lock regression a concurrency case catches.

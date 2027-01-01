@@ -444,9 +444,11 @@ def _observe_prompt_frontier(value: dict, transcript_path: str,
                             if len(anchor_positions) == 1 else None)
         anchor_timestamp_utc = _utc_timestamp(anchor_timestamp)
         frontier_timestamp_utc = _utc_timestamp(frontier_timestamp)
+        # A frontier saved without a prompt id (the reader did not know `promptId` before HK-DUAL) still names its row
+        # by identity, line and timestamp; the row's id is then recorded.
         anchor_is_stable = (len(anchor_positions) == 1
                             and exact_anchor_positions == anchor_positions
-                            and anchor_prompt == frontier_prompt
+                            and (frontier_prompt is None or anchor_prompt == frontier_prompt)
                             and (frontier_timestamp is None
                                  or anchor_timestamp_utc == frontier_timestamp_utc))
         if not anchor_is_stable:
@@ -497,7 +499,11 @@ def _observe_prompt_frontier(value: dict, transcript_path: str,
             candidate_position = candidate_positions[0]
             if candidate_position == anchor_position:
                 if candidate_prompt != frontier_prompt:
-                    return False, False
+                    if frontier_prompt is not None:
+                        return False, False
+                    next_frontier = {"source_id": candidate_id, "source_line": candidate_line,
+                                     "prompt_id": candidate_prompt,
+                                     "source_timestamp": candidate_timestamp_saved}
             elif candidate_position > anchor_position:
                 next_frontier = {"source_id": candidate_id, "source_line": candidate_line,
                                  "prompt_id": candidate_prompt,
