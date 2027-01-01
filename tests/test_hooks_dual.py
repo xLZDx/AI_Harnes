@@ -24,8 +24,6 @@ import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import pytest
-
 _s = importlib.util.spec_from_file_location("hv2", Path(__file__).resolve().parent / "hv2.py")
 h = importlib.util.module_from_spec(_s)
 sys.modules["hv2"] = h
@@ -601,38 +599,43 @@ def _tripped_gate(sb_name):
     return run, add_user_row
 
 
-@pytest.mark.parametrize("content, origin", [
-    pytest.param([_REMINDER, _TYPED], None, id="reminder_then_typed"),
-    pytest.param([_REMINDER, _REMINDER2, _TYPED], None, id="two_reminders_then_typed"),
-    pytest.param([_IMAGE, _REMINDER, _TYPED], None, id="image_reminder_then_typed"),
-    pytest.param([_REMINDER, _TYPED], "human", id="human_origin_reminder_then_typed"),
-])
-def test_repeat_work_gate_typed_text_after_injected_reminders_rearms(content, origin):
-    run, add_user_row = _tripped_gate("rwtyped")
-    add_user_row(content, origin)
-    res = run()
-    assert res.kind == "allow", res.dump()
+# id -> (content of the appended user row, origin kind or None)
+_TYPED_ROWS = {
+    "reminder_then_typed": ([_REMINDER, _TYPED], None),
+    "two_reminders_then_typed": ([_REMINDER, _REMINDER2, _TYPED], None),
+    "image_reminder_then_typed": ([_IMAGE, _REMINDER, _TYPED], None),
+    "human_origin_reminder_then_typed": ([_REMINDER, _TYPED], "human"),
+}
+_INJECTED_ROWS = {
+    "one_reminder_block_alone": ([_REMINDER], None),
+    "reminder_blocks_alone": ([_REMINDER, _REMINDER2], None),
+    "string_starting_with_reminder": (_REMINDER["text"] + "yes, try once more", None),
+    "reminder_then_task_notification": (
+        [_REMINDER, {"type": "text", "text": "<task-notification>job done</task-notification>"}], None),
+    "reminders_then_request_interrupted": (
+        [_REMINDER, _REMINDER2, {"type": "text", "text": "[Request interrupted by user]"}], None),
+    "peer_origin_reminder_then_text": ([_REMINDER, _TYPED], "peer"),
+    "task_origin_reminder_then_text": ([_REMINDER, _TYPED], "task-notification"),
+}
 
 
-@pytest.mark.parametrize("content, origin", [
-    pytest.param([_REMINDER], None, id="one_reminder_block_alone"),
-    pytest.param([_REMINDER, _REMINDER2], None, id="reminder_blocks_alone"),
-    pytest.param(_REMINDER["text"] + "yes, try once more", None, id="string_starting_with_reminder"),
-    pytest.param([_REMINDER, {"type": "text", "text": "<task-notification>job done</task-notification>"}], None,
-                 id="reminder_then_task_notification"),
-    pytest.param([_REMINDER, _REMINDER2, {"type": "text", "text": "[Request interrupted by user]"}], None,
-                 id="reminders_then_request_interrupted"),
-    pytest.param([_REMINDER, _TYPED], "peer", id="peer_origin_reminder_then_text"),
-    pytest.param([_REMINDER, _TYPED], "task-notification", id="task_origin_reminder_then_text"),
-])
-def test_repeat_work_gate_injected_only_row_is_not_an_operator_message(content, origin):
-    run, add_user_row = _tripped_gate("rwinjected")
-    add_user_row(content, origin)
-    res = run()
-    assert res.kind == "deny", res.dump()
-    add_user_row([_TYPED])  # control: the same transcript does re-arm on a typed row
-    res = run()
-    assert res.kind == "allow", res.dump()
+def test_repeat_work_gate_typed_text_after_injected_reminders_rearms():
+    for case, (content, origin) in _TYPED_ROWS.items():
+        run, add_user_row = _tripped_gate("rwtyped_" + case)
+        add_user_row(content, origin)
+        res = run()
+        assert res.kind == "allow", f"{case}: {res.dump()}"
+
+
+def test_repeat_work_gate_injected_only_row_is_not_an_operator_message():
+    for case, (content, origin) in _INJECTED_ROWS.items():
+        run, add_user_row = _tripped_gate("rwinjected_" + case)
+        add_user_row(content, origin)
+        res = run()
+        assert res.kind == "deny", f"{case}: {res.dump()}"
+        add_user_row([_TYPED])  # control: the same transcript does re-arm on a typed row
+        res = run()
+        assert res.kind == "allow", f"{case}: {res.dump()}"
 
 
 def test_repeat_work_gate_survives_corrupt_state_file():

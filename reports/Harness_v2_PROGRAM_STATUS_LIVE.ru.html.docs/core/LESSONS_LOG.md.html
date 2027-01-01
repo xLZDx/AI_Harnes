@@ -1621,4 +1621,12 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the reader assumed one row is either typed or injected; the tests wrote string content only.
 - Layer that missed it: author, tests, reviewers.
 - Rule: when a reader tells typed text from injected text, judge each content block, and test the block shapes copied from a real transcript.
+
+## 2027-01-01 — HK-INJECTED: new tests could not run under the ledger runner (FAILURE)
+
+- Kind: FAILURE
+- Facts: the new tests used `pytest.mark.parametrize` in a file that is run as a plain script, so the whole file failed at import in the first recorded run.
+- Root cause: the tests were written without reading how the file discovers and starts its cases.
+- Layer that missed it: author, reviewers.
+- Rule: before adding a test to a file, read its `__main__` block and write the test in the form that runner executes.
 </pre></main></body></html>
