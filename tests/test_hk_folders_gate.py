@@ -51,12 +51,12 @@ def decide(command, cwd, agent=AGENT, shell="bash"):
 
 
 def allowed(commands, cwd, agent=AGENT, shells=("bash",)):
-    bad = [(s, c, r[:260]) for c in commands for s in shells for r in [decide(c, cwd, agent, s)] if r is not None]
+    bad = [(s, c, r) for c in commands for s in shells for r in [decide(c, cwd, agent, s)] if r is not None]
     assert not bad, bad
 
 
 def refused(commands, cwd, needle="", agent=AGENT, shells=("bash",)):
-    bad = [(s, c, r and r[:260]) for c in commands for s in shells for r in [decide(c, cwd, agent, s)]
+    bad = [(s, c, r) for c in commands for s in shells for r in [decide(c, cwd, agent, s)]
            if r is None or needle not in r]
     assert not bad, bad
 
@@ -560,7 +560,7 @@ def pr_with_a_clock(used):
 
 def test_budget_later_git_calls_get_only_what_the_top_folder_call_left():
     budget = 25.0
-    for used in (0.0, 2.0, 22.0, 24.0):
+    for used in (0.0, 2.0, 15.0, 22.0, 24.0):
         reason, limits = pr_with_a_clock(used)
         assert reason is None and limits, (used, reason, limits)
         assert all(t is not None and 0 < t <= budget - used for t in limits), (used, limits)
@@ -569,6 +569,91 @@ def test_budget_later_git_calls_get_only_what_the_top_folder_call_left():
 def test_budget_used_up_by_the_top_folder_call_refuses_the_pull_request():
     reason, limits = pr_with_a_clock(26.0)
     assert reason and "ran out of time" in reason and not limits, (reason, limits)
+
+
+# ---- a top-folder call that is slow or late ---------------------------------------------------------------------------
+
+LATE_TOP = (" The folder is unread because `git rev-parse --show-toplevel` gave no answer within 15 s: if nothing else in "
+            "this refusal applies, repeat the command.")
+NO_ANSWER = "gave no answer"
+
+
+def top_decide(command, cwd, seconds=0.0, answer=None, shell="bash"):
+    """(reason, time limit of the top-folder call). That call, the first of the decision, takes `seconds` of simulated
+    time and ends with code 124 when its limit is shorter; `answer`: (code, text) it gives instead of git's."""
+    limit = []
+
+    def run_git(real, args, where, timeout):
+        if limit or list(args) != ["rev-parse", "--show-toplevel"]:
+            return real(args, cwd=where, timeout=timeout)
+        limit.append(timeout)
+        if timeout is not None and seconds > timeout:
+            return subprocess.CompletedProcess(["git", *args], 124, "", "simulated")
+        if answer is not None:
+            return subprocess.CompletedProcess(["git", *args], answer[0], answer[1], "simulated")
+        return real(args, cwd=where, timeout=None)
+
+    with tails.patched_git(run_git):
+        reason = decide(command, cwd, AGENT, shell)
+    assert limit, ("the top-folder call was not made", command, reason)
+    return reason, limit[0]
+
+
+def test_late_an_answer_that_takes_up_to_15_seconds_is_used():
+    _repo, sub = top(True)
+    for seconds in (3.1, 10.7, 15.0):
+        for command in (f"{TOP} && {NAMED}", f"{TOP} && {PR}"):
+            reason, limit = top_decide(command, sub, seconds)
+            assert reason is None, (seconds, command, reason)
+            assert limit is not None and 15.0 <= limit < 25.0, limit
+
+
+def test_late_every_refusal_that_says_the_folder_is_unread_stays_whole_and_ends_with_the_sentence():
+    repo, _sub = top(True)
+    cases = ((NAMED, SUITE), (NODE, SUITE), ("npm test", SUITE), (PR, tails.FOLDER), ("git push", tails.FOLDER),
+             ("git push origin main", tails.FOLDER))
+    bad = []
+    for rest, original in cases:
+        for shell in SHELLS:
+            command = f"{TOP} && {rest}"
+            failed, _limit = top_decide(command, repo, answer=(128, ""), shell=shell)
+            late, _limit = top_decide(command, repo, 15.1, shell=shell)
+            if not (failed and original in failed and tails.FOLDER in failed and late == failed + LATE_TOP):
+                bad.append((shell, command, failed, late))
+    assert not bad, bad
+
+
+def test_late_the_sentence_is_absent_when_git_failed_or_answered():
+    repo, sub = top(True)
+    unapproved, unapproved_sub = top(False)
+    bad = []
+    for command in (f"{TOP} && {NAMED}", f"{TOP} && {PR}"):
+        for answer in ((128, ""), (127, ""), (0, "")):
+            reason, _limit = top_decide(command, repo, answer=answer)
+            if not (reason and tails.FOLDER in reason and NO_ANSWER not in reason):
+                bad.append((answer, command, reason))
+    for command, cwd, old in ((f"{TOP} && {PR}", unapproved_sub, "Missing: "),
+                              (f"{TOP} && popd && {PR}", sub, tails.FOLDER)):
+        reason, _limit = top_decide(command, cwd, 10.7)
+        if not (reason and old in reason and NO_ANSWER not in reason):
+            bad.append(("answered", command, reason))
+    assert not bad, bad
+
+
+def test_late_the_sentence_is_absent_from_a_lint_refusal():
+    repo, _sub = top(True)
+    reason, _limit = top_decide(f"{TOP} && npm run lint", repo, 15.1)
+    assert reason and "is lint" in reason and NO_ANSWER not in reason, reason
+
+
+def test_late_the_next_decision_and_an_unrelated_unreadable_folder_keep_the_old_text():
+    repo, _sub = top(True)
+    late, _limit = top_decide(f"{TOP} && {PR}", repo, 15.1)
+    assert late and late.endswith(LATE_TOP), late  # control: the decision before was late
+    for command in (f"popd; {PR}", f"popd && {NAMED}"):
+        reason = decide(command, repo)
+        assert reason and tails.FOLDER in reason and NO_ANSWER not in reason, (command, reason)
+        assert "rev-parse" not in reason, (command, reason)
 
 
 if __name__ == "__main__":

@@ -1636,3 +1636,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Layer that missed it: author and the choice of regression files; the recorded runner caught it.
 - Rule: a test that is red on main is repaired in the next sprint that touches the same gate. Before a wide recorded regression, run the known red files first: one red file costs the whole run.
 - Also: two agents shared one scratch folder and one started the other's script. Give every agent a subfolder of its own in its brief.
+
+## 2027-01-01 — HK-FOLDERS: a time limit chosen without a measurement (FAILURE)
+
+- Kind: FAILURE
+- Facts: the new git call got a limit of 3 s because a normal call takes 0.06 s. On a machine that runs the tests of several projects one call took 10.7 s, so correct commands were refused, with a text that did not name the time, and three recorded runs were red.
+- Root cause: the limit was taken from the idle case, not from the load this gate works under and not from the budget that is available.
+- Layer that missed it: author, tests (simulated answers only) and reviewers; recorded runs on a loaded machine caught it. The first red runs were read as noise and repeated once before the limit was questioned.
+- Rule: choose a time limit from the budget that is left and from a measurement under load, and let a refusal caused by time say so. The second red run of the same kind means fix, not repeat.

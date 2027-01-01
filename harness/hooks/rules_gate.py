@@ -952,6 +952,8 @@ def _top_folder(cwd: Cwd) -> Cwd | None:
     the shell may go elsewhere."""
     import _agentio
     done = _agentio.run_git(["rev-parse", "--show-toplevel"], cwd=str(cwd), timeout=TOP_TIMEOUT_S)
+    if done.returncode == 124:
+        _top_late.append(True)
     path = done.stdout.strip()
     if done.returncode != 0 or not path or not os.path.isdir(path):
         return None
@@ -968,7 +970,9 @@ MISSING_LEDGER = "harness installed but ledger missing"
 UNREAD_FOLDER = ("for example after popd, a cd without a target or with two, `cd -`, `cd ~user`, a cd or git -C with a "
                  "variable, a substitution or a glob, or inside $(...) after a cd")
 GIT_FAILED = "git could not be run or timed out"  # or failed without saying what the folder is
-TOP_TIMEOUT_S = 3.0  # the git call of _top_folder, a part of the push budget
+TOP_TIMEOUT_S = 15.0  # the git call of _top_folder, a part of the push budget; 10.7 s was measured on a loaded machine
+_top_late: list[bool] = []  # set when that call of this decision ran out of time
+UNREAD = "the folder this command runs in cannot be read from the command"
 PUSH_BUDGET_S = 25.0  # all git calls of one push decision together; the client kills the hook after 30 s
 _push_deadline: list[float] = []  # set while decide() judges a push
 _push_late: list[str] = []  # the git calls of this decision that ran out of time
@@ -1126,7 +1130,7 @@ def push_problems(cwd: str, fallback: str = "", args: tuple[str, ...] | None = N
     led, why = _safe_find_ledger(cwd)
     if led is None and why == "not a git repository" and getattr(cwd, "unknown", False):
         last = str(cwd).replace(SUBST, "$(...)")[:120]
-        return ["the folder this command runs in cannot be read from the command (" + UNREAD_FOLDER + f"; read as far as `{last}`"
+        return [UNREAD + " (" + UNREAD_FOLDER + f"; read as far as `{last}`"
                 "), so the push target "
                 "cannot be resolved to a git repository and session-repository fallback is denied; use a plain absolute path or run "
                 "the command from the repository"]
@@ -1377,7 +1381,11 @@ def deny(reason: str) -> None:
 
 def decide(data: dict) -> str | None:
     """Deny reason, or None to allow. A substitution is shown as `$(...)`, never as the internal mark."""
+    _top_late.clear()
     reason = _judge(data)
+    if reason and _top_late and UNREAD in reason:
+        reason += (f" The folder is unread because `git rev-parse --show-toplevel` gave no answer within {TOP_TIMEOUT_S:g} s: "
+                   "if nothing else in this refusal applies, repeat the command.")
     return re.sub(re.escape(SUBST), lambda _m: "$(...)", reason, flags=re.I) if reason else reason
 
 
@@ -1396,8 +1404,8 @@ def _judge(data: dict) -> str | None:
             if detail.startswith("node --run ") and VAR_REF_RE.search(detail[len("node --run "):]):
                 return (f"{RULE4}: the script of `{detail}` cannot be read from the command, so it may be a prohibited one. "
                         "Write its name. " + ALTERNATIVE)
-            hint = (" If you did name a file: the folder this command runs in cannot be read from the command ("
-                    + UNREAD_FOLDER + "), use a plain path." if getattr(fcwd, "unknown", False) else "")
+            hint = (" If you did name a file: " + UNREAD + " (" + UNREAD_FOLDER + "), use a plain path."
+                    if getattr(fcwd, "unknown", False) else "")
             return (f"{RULE4}: `{detail}` would run a whole test suite. Name the specific test file instead.{hint} "
                     + ALTERNATIVE)
         if kind in ("lint", "typecheck", "verify"):
