@@ -1683,3 +1683,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: "value is not None" was used where "key is present" was meant, and the refusal cases covered a wrong type but not null.
 - Layer that missed it: author, tests and four internal review rounds; found by GPT-PM.
 - Rule: a strict check over optional keys tests presence with `in`, and its refusal cases include an explicit null.
+
+## 2027-01-01 — HK-DUAL2: a concurrency case that could pass without the lock (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the case released two processes together and repeated six rounds, but nothing made them overlap inside the critical section.
+- Root cause: the case was accepted without being run against a hook with the lock removed.
+- Layer that missed it: tests; found by code-reviewer.
+- Rule: a concurrency case holds one side inside the critical section and is shown to fail with the lock removed.

@@ -2568,4 +2568,8 @@ Project: Harness_v2. Sprint: HK-DUAL2. Tasks: HK-DUAL2-1, HK-DUAL2-2, HK-DUAL2-3
 - F03 (MINOR, recorded as B263): the reminder check looks only at the two ends of a block.
 - F04 (MAJOR verification gap): no code change. `consume_operator_go` and `consume_operator_message` read, check and write the marker inside one OS file lock, replace the file atomically and return true only after the write. New cases in `tests/test_hk_dual.py` run two plan exits at once (one allow, one deny) and fail the marker write (deny, marker unchanged).
 - The PM Bridge daemon moved to port 38765 outside this session; port 8765 stays held by another project.
+
+## 2027-01-01 — HK-DUAL2: the simultaneous plan exit case now forces the overlap
+
+Project: Harness_v2. Sprint: HK-DUAL2. Tasks: HK-DUAL2-1, HK-DUAL2-2, HK-DUAL2-3. Review of 8cc2e36 (code-reviewer): no BLOCKER or MAJOR; one MINOR, the case relied on timing. Both gate processes now hold the marker replace for two seconds; one round replaces six. Against a copy of the hooks whose lock always grants, the case fails with two allows.
 </pre></main></body></html>

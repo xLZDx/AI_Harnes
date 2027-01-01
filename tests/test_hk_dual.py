@@ -151,12 +151,42 @@ def _together(box, env, args, payloads):
                 proc.kill()
 
 
+# Runs the gate with every os.replace onto the marker held back, so the process that consumes the GO stays between
+# reading and writing the marker while the other one runs. It leaves the time each process had its payload and was
+# about to enter the gate, and the time each delayed write was let go.
+SLOW_REPLACE = ("import io,os,sys,time,runpy,pathlib\n"
+                "gate, marker, traces = sys.argv[1:4]\n"
+                "sys.path.insert(0, os.path.dirname(gate))\n"
+                "import _agentio\n"  # loaded before the payload is taken, so that start-up time is not in the window
+                "real = os.replace\n"
+                "def note(kind):\n"
+                "    pathlib.Path(traces, f'{kind}_{os.getpid()}').write_text(repr(time.time()), encoding='utf-8')\n"
+                "def replace(src, dst, *a, **k):\n"
+                "    if os.path.normcase(os.fspath(dst)) == os.path.normcase(marker):\n"
+                "        time.sleep(2.0)\n"
+                "        note('released')\n"
+                "    return real(src, dst, *a, **k)\n"
+                "os.replace = replace\n"
+                "sys.stdin = io.TextIOWrapper(io.BytesIO(sys.stdin.buffer.read()), encoding='utf-8')\n"
+                "note('ready')\n"
+                "sys.argv = [gate, '--harness-client=claude']\n"
+                "runpy.run_path(gate, run_name='__main__')\n")
+
+
 def test_two_plan_exits_started_together_consume_one_go_once():
-    for n in range(6):
-        box, env, gate, base = _plan_setup(f"race{n}", lambda i: {"promptId": i})
-        done = _together(box, env, gate, [_exit_payload(base, 0), _exit_payload(base, 1)])
-        got = sorted(_decision(cp) for cp in done)
-        assert got == ["allow", "deny"], (n, got, [cp.stdout for cp in done])
+    box, env, gate, base = _plan_setup("race", lambda i: {"promptId": i})
+    marker, = (box / "claude_state" / "claude_plan_approval").glob("*.json")
+    wrapper, traces = box / "slow_replace.py", box / "traces"
+    wrapper.write_text(SLOW_REPLACE, encoding="utf-8")
+    traces.mkdir()
+    done = _together(box, env, [str(wrapper), gate[0], str(marker), str(traces)],
+                     [_exit_payload(base, 0), _exit_payload(base, 1)])
+    got = sorted(_decision(cp) for cp in done)
+    times = {kind: [float(p.read_text(encoding="utf-8")) for p in traces.glob(kind + "_*")]
+             for kind in ("ready", "released")}
+    # the overlap really happened: both were at the gate before the first delayed write was let go
+    assert len(times["ready"]) == 2 and times["released"] and max(times["ready"]) < min(times["released"]), times
+    assert got == ["allow", "deny"], (got, [cp.stdout for cp in done])
 
 
 # Runs the gate with every os.replace onto the marker failing, and leaves a trace that the failure was reached.
