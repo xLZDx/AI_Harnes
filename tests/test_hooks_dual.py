@@ -24,6 +24,8 @@ import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 _s = importlib.util.spec_from_file_location("hv2", Path(__file__).resolve().parent / "hv2.py")
 h = importlib.util.module_from_spec(_s)
 sys.modules["hv2"] = h
@@ -568,6 +570,69 @@ def test_repeat_work_gate_escalation_waits_for_a_new_operator_message():
     trio(sb, "repeat_work_gate.py", c, x, "allow")  # operator wrote: allowed and re-armed
     put_tx(sb, [("user", "start the job"), ("assistant", "asked"), ("user", "yes, try once more")])
     trio(sb, "repeat_work_gate.py", c, x, "deny")  # tripped again (n still >= 8, humans == none tripped)
+
+
+_REMINDER = {"type": "text", "text": "<system-reminder>\nToday's date is 2027-01-01.\n</system-reminder>\n"}
+_REMINDER2 = {"type": "text", "text": "<system-reminder>second injected note</system-reminder>"}
+_TYPED = {"type": "text", "text": "yes, try once more"}
+_IMAGE = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "aGk="}}
+
+
+def _tripped_gate(sb_name):
+    """A Claude session whose repeat-work gate has escalated after one operator message.
+    Returns (run, add_user_row): run() gives the ported hook's decision, add_user_row(content) appends a desktop-app
+    row (put_tx cannot express block lists, turnOrigin or origin); origin= replaces turnOrigin with an origin kind. The original hook is not an oracle for these rows."""
+    sb = SB(sb_name)
+    r = _history(sb, "h8", 8)
+    put_tx(sb, [("user", "start the job")])
+    c, _ = pl(sb, PRE, tool="Bash", ti=bash('git commit -m "zzzzzz yyyyyy"'), cwd=r, sid="rwsess09")
+
+    def run():
+        return run_hook(sb, "new", "repeat_work_gate.py", c)
+
+    def add_user_row(content, origin=None):
+        who = {"origin": {"kind": origin}} if origin else {"turnOrigin": "human"}
+        row = {"type": "user", **who, "timestamp": _ts(10), "message": {"role": "user", "content": content}}
+        with sb.tp_claude.open("a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    res = run()
+    assert res.kind == "deny", res.dump()
+    return run, add_user_row
+
+
+@pytest.mark.parametrize("content, origin", [
+    pytest.param([_REMINDER, _TYPED], None, id="reminder_then_typed"),
+    pytest.param([_REMINDER, _REMINDER2, _TYPED], None, id="two_reminders_then_typed"),
+    pytest.param([_IMAGE, _REMINDER, _TYPED], None, id="image_reminder_then_typed"),
+    pytest.param([_REMINDER, _TYPED], "human", id="human_origin_reminder_then_typed"),
+])
+def test_repeat_work_gate_typed_text_after_injected_reminders_rearms(content, origin):
+    run, add_user_row = _tripped_gate("rwtyped")
+    add_user_row(content, origin)
+    res = run()
+    assert res.kind == "allow", res.dump()
+
+
+@pytest.mark.parametrize("content, origin", [
+    pytest.param([_REMINDER], None, id="one_reminder_block_alone"),
+    pytest.param([_REMINDER, _REMINDER2], None, id="reminder_blocks_alone"),
+    pytest.param(_REMINDER["text"] + "yes, try once more", None, id="string_starting_with_reminder"),
+    pytest.param([_REMINDER, {"type": "text", "text": "<task-notification>job done</task-notification>"}], None,
+                 id="reminder_then_task_notification"),
+    pytest.param([_REMINDER, _REMINDER2, {"type": "text", "text": "[Request interrupted by user]"}], None,
+                 id="reminders_then_request_interrupted"),
+    pytest.param([_REMINDER, _TYPED], "peer", id="peer_origin_reminder_then_text"),
+    pytest.param([_REMINDER, _TYPED], "task-notification", id="task_origin_reminder_then_text"),
+])
+def test_repeat_work_gate_injected_only_row_is_not_an_operator_message(content, origin):
+    run, add_user_row = _tripped_gate("rwinjected")
+    add_user_row(content, origin)
+    res = run()
+    assert res.kind == "deny", res.dump()
+    add_user_row([_TYPED])  # control: the same transcript does re-arm on a typed row
+    res = run()
+    assert res.kind == "allow", res.dump()
 
 
 def test_repeat_work_gate_survives_corrupt_state_file():

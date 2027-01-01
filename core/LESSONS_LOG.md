@@ -1611,3 +1611,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the comparison looked at refused or allowed, not at the kind of the refusal.
 - Layer that missed it: author, tests, internal reviewers.
 - Rule: an additional check runs after the old one and only when the old one has no answer; compare the old and the new classification itself, not only the final decision.
+
+## 2027-01-01 — HK-INJECTED: the operator's message was read as injected text (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the repeat-work gate stayed tripped after a typed message, because the client had put a reminder block before it and the reader judged the joined blocks by their first characters.
+- Root cause: the reader assumed one row is either typed or injected; the tests wrote string content only.
+- Layer that missed it: author, tests, reviewers.
+- Rule: when a reader tells typed text from injected text, judge each content block, and test the block shapes copied from a real transcript.

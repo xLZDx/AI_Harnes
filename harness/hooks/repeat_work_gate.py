@@ -74,16 +74,28 @@ def tail_rows(path, max_bytes=40_000_000):
         return []
 
 
+def is_reminder_block(text: str) -> bool:
+    """True for a text block that is one injected reminder from its first character to its last."""
+    text = text.strip()
+    return text.startswith("<system-reminder>") and text.endswith("</system-reminder>")
+
+
 def is_human(row) -> bool:
     if row.get("isMeta") or row.get("isSidechain") or row.get("isCompactSummary"):
         return False
     if row.get("type") != "user" or "toolUseResult" in row or row.get("turnOrigin") not in (None, "human"):
         return False
+    if agentio._untrusted_origin(row):
+        return False  # another session or a task wrote this row, whatever its text says
     c = (row.get("message") or {}).get("content")
     if isinstance(c, list):
         if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c):
             return False
-        c = " ".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
+        texts = [b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text"]
+        # the desktop app puts its own reminder blocks before what the operator typed
+        while texts and is_reminder_block(texts[0]):
+            texts.pop(0)
+        c = " ".join(texts)
     if not isinstance(c, str) or not c.strip():
         return False
     return not c.lstrip().startswith(("<task-notification>", "<system-reminder>", "[SYSTEM NOTIFICATION",
