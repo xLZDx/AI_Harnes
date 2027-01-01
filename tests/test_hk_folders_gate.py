@@ -1098,5 +1098,169 @@ def test_late_the_next_decision_and_an_unrelated_unreadable_folder_keep_the_old_
         assert "rev-parse" not in reason, (command, reason)
 
 
+# ---- a cd to a literal folder that does not surely run in the shell of the later command -------------------------------
+
+CD = 'cd "a{x}"'  # `@` below is the later command
+ELSEWHERE = (
+    *(f"{start} <<{mark}\n{CD}\nEOF\n@" for start in ("bash", "sh -s", "zsh") for mark in ("'EOF'", "EOF")),
+    f"({CD}; true); @", f"(true; {CD}; true); @", f"{CD} | true; @", f"true | {CD}; @", f"{CD} & @",
+    f"{CD} 2>&1 | true; @", f"{CD} |& cat; @", f"false && {CD}; @", f"true || {CD}; @", f"if false; then {CD}; fi; @",
+    f"for i in; do {CD}; done; @", f"while false; do {CD}; done; @")
+SAME_SHELL = (
+    f"{CD}; @", f"{CD} && @", f"{CD}\n@", f"{CD} 2>/dev/null; @", f"{CD} >/dev/null 2>&1; @",
+    f'cd -P "a{{x}}" && @', f'cd -- "a{{x}}"; @',
+    f"{CD} && @ | cat", f"{CD} && @ 2>&1 | cat", f"{CD} && git commit -F - <<'EOF'\nA text body.\nEOF\n@",
+    f"( {CD} && @ )", f"({CD} && @)", f"{{ {CD}; @; }}",  # one pair of brackets around the whole text
+    f"{CD}; true # (note)\n@", f"{CD} && git commit -F - <<EOF\nrun it with bash\nEOF\n@",
+    f"{CD} && cat <<EOF > x.sh\ntext\nEOF\n@")
+# the cd runs in a subshell, not at all, or in a list that goes to the background or into a pipe
+ELSEWHERE_MORE = (
+    f"{{ {CD}; }} | true; @", f"{{ {CD}; }} 2>&1 | cat; @", f"{{ {CD}; true; }} | cat; @", f"{{ {CD}; }} & @",
+    f"{CD} && true & @", f"{CD} && echo ok & wait; @", f"case x in y) {CD};; esac; @", f"{CD} \\\n| true; @",
+    f"cd . | {CD}; @", f"cd . || {CD}; @", f"{CD} && true || true & @")
+# Bash does run `@` in a{x} here, and the gate refuses all the same: accepted prices of the rule "a literal folder is
+# read only in the first command, `cd "folder"` ended by `;`, `&&` or a new line, with no single `&` in the rest". A group
+# before other commands, `||` (backlog B254), a second cd, a `&` inside quotes and a line continuation are such prices.
+REFUSED_THOUGH_IT_MOVES = (
+    f"{{ {CD}; }}; @", f"{CD} || exit 1\n@", f"cd . && {CD} && @", f'{CD} && gh x --title "R&D"; @', f"{CD} \\\n&& @")
+# in bash the CR belongs to the command line, so a cd ended by CR LF is not read; whether it moves depends on the bash
+CR_LF = f"{CD}\r\n@"
+
+
+def must_refuse(session):
+    """Forms in which bash runs `@` outside a{x} although a{x} is written in them; `session` gives the absolute path."""
+    absolute = (session / "a{x}").as_posix()
+    return (f'cd missing && cd "{absolute}"; @', f"cd . >/nonexistent/f && {CD}; @", f"{CD} >/nonexistent/f; @",
+            f"{CD} && # don't\ntrue & # can't\n@", f"{CD} && # don't\ntrue &\n: # '\n@",
+            f'cd \\`"; cd \\`"; cd \\"; cd \\"; cd "{absolute}" | true; @')
+
+
+# the gate does not see these cd commands at all, so the later command is judged in the session folder
+CD_NOT_SEEN = (f"cat <<EOF | bash\n{CD}\nEOF\n@", f"coproc {CD}; @")
+# a command hidden behind an escaped quote (`echo \" & gh pr create`) is not read by the gate, with or without a cd: B255
+
+
+def in_real_bash(session, forms_):
+    """For each form, the folders its `@` printed in one run of Git Bash, each form in a subshell of its own."""
+    bash = git_for_windows_bash()
+    if os.name != "nt" or bash is None:
+        raise h.Skip("no bash.exe of Git for Windows here")
+    lines = ["unset CDPATH"]
+    for number, form in enumerate(forms_):
+        command = form.replace("git commit -F -", "cat >/dev/null")
+        command = command.replace("gh x ", "true ")  # no program of the network runs here
+        command = command.replace("@", 'echo "END $(pwd -W)"')
+        lines.append(f"echo 'FORM {number}'\n(\ncd '{session.as_posix()}' || exit 9\n{command}\n)\nwait")
+    script = h.fresh("hk_folders_flows") / "flows.sh"  # cases may run at the same time
+    script.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    done = subprocess.run([str(bash), "--noprofile", "--norc", script.as_posix()], capture_output=True, text=True,
+                          encoding="utf-8", timeout=120)
+    ended = []
+    for line in done.stdout.splitlines():
+        if line.startswith("FORM "):
+            ended.append([])
+        elif line.startswith("END "):
+            ended[-1].append(os.path.normcase(os.path.realpath(line[4:])))
+    assert len(ended) == len(forms_), (done.stdout, done.stderr)
+    return ended
+
+
+def gate_knows_the_cd_folder(session, form):
+    """The gate, in its strict reading of a bash session, says the named test after the cd runs in a{x}."""
+    cur = gate.mk_cwd(str(session), False)
+    cur.posix = True
+    found = [f for f in gate.analyze(form.replace("@", NAMED), cur) if f[1] == "vitest"]
+    return bool(found) and not getattr(found[-1][2], "unknown", False) and Path(str(found[-1][2])).name == "a{x}"
+
+
+def unread_after(forms_, session):
+    bad = []
+    for form in forms_:
+        bad += not_refused_as_unread(form.replace("@", PR), session, "bash")
+        bad += not_refused_as_unread(form.replace("@", NAMED), session, "bash", SUITE)
+    assert not bad, (len(bad), bad)
+
+
+def test_flow_a_cd_that_runs_elsewhere_or_not_at_all_leaves_the_folder_unread():
+    session = literal_world()
+    refused_for_the_approval(PR, session)  # control: the session repository is not approved
+    allowed((f"{CD} && {PR}", f"{CD} && {NAMED}"), session)  # control: a{x} is approved and holds the file
+    unread_after(ELSEWHERE, session)
+
+
+def test_flow_a_cd_that_surely_runs_in_the_same_shell_is_still_judged_for_that_folder():
+    session = literal_world()
+    allowed([form.replace("@", run) for form in SAME_SHELL for run in (PR, NAMED)], session)
+    allowed((f"{CD} && node --test x.test.mjs",), session)
+    own = literal_world.__wrapped__()  # its approval changes, and `literal_world` is shared
+    approve(own / "a{x}", False)  # the same forms are judged for a{x}, not waved through
+    for form in SAME_SHELL:
+        refused_for_the_approval(form.replace("@", PR), own)
+
+
+def test_flow_when_the_gate_knows_a_literal_folder_the_later_command_really_runs_there():
+    session = literal_world()
+    inside = os.path.normcase(os.path.realpath(session / "a{x}"))
+    every = (*ELSEWHERE, *ELSEWHERE_MORE, *REFUSED_THOUGH_IT_MOVES, CR_LF, *must_refuse(session),
+             *CD_NOT_SEEN, *SAME_SHELL)
+    ended = in_real_bash(session, every)
+    known = [form for form in every if gate_knows_the_cd_folder(session, form)]
+    bad = [(form, ran) for form, ran in zip(every, ended) if form in known and (not ran or set(ran) != {inside})]
+    assert not bad, bad
+    assert set(SAME_SHELL) <= set(known), set(SAME_SHELL) - set(known)  # the comparison is not empty
+
+
+def test_flow_group_pipe_background_list_and_case_forms_leave_the_folder_unread():
+    session = literal_world()
+    inside = os.path.normcase(os.path.realpath(session / "a{x}"))
+    ran = in_real_bash(session, ELSEWHERE_MORE)
+    assert all(r and inside not in r for r in ran), ran  # real bash runs `@` outside a{x} in every form
+    unread_after(ELSEWHERE_MORE, session)
+
+
+def test_flow_forms_refused_as_the_accepted_price_of_reading_only_a_first_plain_cd():
+    session = literal_world()
+    inside = os.path.normcase(os.path.realpath(session / "a{x}"))
+    ran = in_real_bash(session, REFUSED_THOUGH_IT_MOVES)
+    assert all(r == [inside] for r in ran), ran  # the price is real: bash does move
+    unread_after((*REFUSED_THOUGH_IT_MOVES, CR_LF), session)
+
+
+def test_flow_a_cd_the_gate_does_not_see_is_judged_in_the_unapproved_session_folder():
+    session = literal_world()
+    for form in CD_NOT_SEEN:
+        refused_for_the_approval(form.replace("@", PR), session)
+        refused((form.replace("@", NAMED),), session, SUITE)
+
+
+def test_flow_a_failed_cd_or_redirection_a_comment_or_an_escaped_quote_before_a_later_cd_is_refused():
+    session = literal_world()
+    inside = os.path.normcase(os.path.realpath(session / "a{x}"))
+    forms_ = must_refuse(session)
+    ran = in_real_bash(session, forms_)
+    assert all(inside not in r for r in ran), ran
+    bad = [(form, run) for form in forms_ for run in (PR, NAMED)
+           if decide(form.replace("@", run), session) is None]
+    assert not bad, (len(bad), bad)
+
+
+def test_flow_powershell_and_codex_read_only_a_leading_cd_that_no_pipe_branch_or_ampersand_follows():
+    session = literal_world()
+    shells = ("powershell", "codex")
+    read = (f"{CD}; @", f"{CD} && @", f"{CD}\r\n@")  # a CR LF is a plain new line for PowerShell
+    allowed([form.replace("@", run) for form in read for run in (PR, NAMED)], session, shells=shells)
+    own = literal_world.__wrapped__()
+    approve(own / "a{x}", False)
+    for form in read:
+        for shell in shells:
+            refused_for_the_approval(form.replace("@", PR), own, shell)
+    bad = []
+    for form in (f"{CD} | Out-Null; @", f"if ($false) {{ {CD} }}; @", f"{CD}; & @"):
+        for shell in shells:
+            bad += not_refused_as_unread(form.replace("@", PR), session, shell)
+            bad += not_refused_as_unread(form.replace("@", NAMED), session, shell, SUITE)
+    assert not bad, (len(bad), bad)
+
+
 if __name__ == "__main__":
     raise SystemExit(h.run_all(globals(), workers=4))

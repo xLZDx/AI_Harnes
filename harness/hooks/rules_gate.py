@@ -886,6 +886,26 @@ def strip_case(toks: list[str]) -> list[str]:
 
 PS_COMMON_RE = re.compile(r"-(?:ea|wa|ev|wv|(?:error|warning|information|progress)(?:action|variable))", re.I)
 CD_WORDS = ("cd", "pushd", "popd", "set-location", "pop-location", "sl", "chdir")
+FIRST_CD_RE = re.compile(r"""\s*(?P<open>[({]?)[ \t\n]*
+    (?:cd|chdir|pushd|sl|set-location)[ \t]+(?:-[\w-]+[ \t]+)*
+    (?:"[^"`$\n]*(?<!\\)"|'[^'\n]*')
+    (?:[ \t]*(?:&>[ \t]*/dev/null|\d?>[ \t]*/dev/null|\d?>&\d))*
+    [ \t]*(?P<end>&&|;|\r?\n)""", re.I | re.X)
+
+
+def _moves_the_shell(outer: str, posix: bool) -> bool:
+    """Whether the text starts with a cd to one quoted folder that surely moves the shell of everything after it. It is
+    read from the text as written, without a guess about quotes: the cd stands first, `;`, `&&` or a new line follows it,
+    and no single `&`, also none in quotes, could send the list to the background. A bracket before the cd must close at
+    the very end. So a pipe, a branch, a subshell or a heredoc around the cd never passes."""
+    first = FIRST_CD_RE.match(outer)
+    if not first or (posix and "\r" in first["end"]):
+        return False
+    rest = outer[first.end():].rstrip()
+    pair = {"(": "()", "{": "{}"}.get(first["open"])
+    if pair and (rest[-1:] != pair[1] or sum(rest.count(c) for c in pair) != 1):
+        return False
+    return not re.search(r"(?<![&>])&(?![&>])", rest)
 
 
 def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -> list[tuple]:
@@ -903,20 +923,22 @@ def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -
     moved = any(base(w[0]) in CD_WORDS for w in (clean_tokens(tokenize(seg)) for seg in segments) if w)
     for inner in inners:
         found.extend(analyze(inner, mk_cwd(str(cwd), True, True) if moved and not plain else cwd, depth + 1, True))
+    heredoc = "<<" in command and re.search(r"(?i)\b(?:pwsh|powershell|cmd)\b", command)
+    sure = _moves_the_shell(outer, getattr(cwd, "posix", False))
     for seg in segments:
         toks = clean_tokens(tokenize(drop_redirects(seg)))
         toks = clean_tokens(strip_case(toks)) if toks else toks
         if not toks:
             continue
         b = base(toks[0])
-        # a nested command and a heredoc for another shell may be quoted by other rules
-        nested = depth or ("<<" in command and re.search(r"(?i)\b(?:pwsh|powershell|cmd)\b", command))
+        nested = depth or heredoc  # may be quoted by the rules of another shell
         if b in CD_WORDS and len(toks) > 1:
             last = tokenize(drop_redirects(seg))[-1]
             if isinstance(last, Quoted) and last.startswith(toks[-1]):
                 toks[-1] = last  # clean_tokens took the closing brace of a quoted `b{x}` for a group
             # PowerShell reads `[` in a cd target as a pattern
-            toks = [str(t) if "[" in t and not getattr(cwd, "posix", False) else t for t in toks]
+            toks = [str(t) if not sure or ("[" in t and not getattr(cwd, "posix", False)) else t for t in toks]
+        sure = False  # only the first command
         if not getattr(cwd, "posix", False):
             toks = [str(t) if re.match(r"/[A-Za-z](?:/|$)", t) else t for t in toks]  # /d/x is a folder for Git Bash only
         if nested:
