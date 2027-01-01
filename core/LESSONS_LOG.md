@@ -1580,3 +1580,10 @@ Facts: seven commits and five review rounds of this sprint repaired effects of a
 - Root cause: the change was treated as a speed fix, so the new shape of the answer (three kinds of lines instead of one) got no contract of its own.
 - Layer that missed it: author, tests (no case with a valid line beside a broken one) and both internal reviewers.
 - Rule: when a remote answer decides an authorization, parse it strictly first (known line forms, no duplicates, no contradictions) and select afterwards; test a valid line together with each kind of broken one.
+
+
+HK-REPORT | SHORTCOMING | The read-error path invented data (folder name, empty ledger) to still produce a page, and the hook committed it. Layer: author and tests, a test asserted the empty page. Rule: a generator that cannot read its source writes nothing.
+
+HK-REPORT | SHORTCOMING | The first fix merged two error messages and dropped words an older test requires; the named test list did not include that file. Layer: author and tester; found by code-reviewer. Rule: before changing a message, search tests/ for its words and run every file that hits.
+
+HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and review agents worked on a Harness_v2 worktree, so the hooks credited their runs to ERP and verify refused them; the run and the closing review were repeated. Layer: author. Rule: before starting agents whose run will be recorded, move the session into the target worktree.
