@@ -3,22 +3,26 @@
 The global push gate must never execute code from the repository it is judging. This module reads PM Bridge's own
 files as data and decides whether a correlated GPT-PM reply approves an exact commit for an exact review scope.
 
-Provenance: PM Bridge lives at HARNESS_PM_BRIDGE_ROOT (operator environment) or the fixed default below; nothing is
+Provenance: PM Bridge lives at HARNESS_PM_BRIDGE_ROOT (operator environment) or, without it, in the parent of the
+PM_BRIDGE_STATE_DIR folder when that folder is named `state` (operator environment or machine config); nothing is
 discovered relative to the repository. The project is identified by PM Bridge's registry (config/projects.json, the
 entry whose repoRoots contains this repository's main root). There is no fallback to a name the repository asserts:
 a missing, unreadable or malformed registry, or no single matching entry, refuses delivery.
 Strict records: `correlated` must be the boolean true; exactly one outbound request; it names exactly one
 `HEAD: <full sha>` equal to the outgoing commit; reply HEAD lines must be that sha or a prefix (7+) of it.
-Stdlib only; no import of project files.
+Stdlib and the Harness-owned _agentio only; no import of project files.
 """
 from __future__ import annotations
 
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
-DEFAULT_ROOT = r"D:\Repo\pm-bridge"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _agentio  # noqa: E402,F401 - loads the machine config into the environment
+
 REQ_ID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 APPROVE_LINE = re.compile(r"^[\s*#>_]*(?:(?:FINAL_)?VERDICT\s*:\s*)?APPROVE[D]?[\s*_.]*$", re.I)
 NEGATIVE_LINE = re.compile(r"^[\s*#>_]*(?:(?:FINAL_)?VERDICT\s*:\s*)?(?:REVISE|REQUEST[_ ]CHANGES|CHANGES[_ ]REQUESTED|"
@@ -52,7 +56,12 @@ DELIVERY_BASE_LINE = re.compile(r"HARNESS_DELIVERY_BASE: (?:main|master) (?:[0-9
 
 
 def pm_root() -> Path:
-    return Path(os.environ.get("HARNESS_PM_BRIDGE_ROOT") or DEFAULT_ROOT)
+    """An empty (relative) path when nothing names the checkout; every reader refuses a relative root."""
+    root = os.environ.get("HARNESS_PM_BRIDGE_ROOT")
+    if root:
+        return Path(root)
+    state = Path(os.environ.get("PM_BRIDGE_STATE_DIR") or "")
+    return state.parent if state.is_absolute() and state.name.lower() == "state" else Path()
 
 
 def _same(a: str, b: str) -> bool:

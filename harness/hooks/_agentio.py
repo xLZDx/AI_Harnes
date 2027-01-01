@@ -400,9 +400,11 @@ def _line_records(line: str, source_line: int) -> list[dict]:
         source_timestamp = None
     # Only an explicit top-level transcript-row field can correlate a
     # host prompt event with this row. Never infer it from row UUIDs.
-    transcript_prompt_id = obj.get("prompt_id")
-    if not isinstance(transcript_prompt_id, str):
-        transcript_prompt_id = None
+    # Claude Code writes `promptId` in transcript rows and `prompt_id` in hook payloads. Two spellings that
+    # disagree identify nothing.
+    row_ids = [obj[key] for key in ("promptId", "prompt_id") if obj.get(key) is not None]
+    transcript_prompt_id = (row_ids[0] if row_ids and all(isinstance(item, str) for item in row_ids)
+                            and len({item.lower() for item in row_ids}) == 1 else None)
     payload = obj.get("payload") if obj.get("type") == "response_item" else None
     message = obj.get("message")
     user_like = (

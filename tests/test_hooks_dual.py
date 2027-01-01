@@ -21,6 +21,7 @@ import subprocess
 import sys
 import time
 import types
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -1011,15 +1012,33 @@ def test_agent_model_gate_claude_payload_is_not_taken_for_codex_when_codex_home_
 # ----------------------------------------------------------------------------------------------- plan_approval_gate (Claude only)
 def test_plan_approval_gate_is_claude_only_and_not_weaker():
     sb = SB("pa")
-    put_tx(sb, [("user", "make a plan")])
-    c, x = pl(sb, PRE, tool="ExitPlanMode", ti={"plan": "p"}, extra={"permission_mode": "bypassPermissions"})
+    rows = {"claude": [], "codex": []}
+
+    def say(text):
+        """Append one operator row (never rewrite earlier ones, as a real transcript), then deliver its
+        UserPromptSubmit event to every side. Returns the prompt id the host uses for this turn."""
+        prompt_id, ts = str(uuid.uuid4()), _ts(len(rows["claude"]))
+        rows["claude"].append({"type": "user", "timestamp": ts, "promptId": prompt_id,
+                               "message": {"role": "user", "content": text}})
+        rows["codex"].append({"type": "response_item", "timestamp": ts, "promptId": prompt_id, "payload": {
+            "type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}})
+        for path, client in ((sb.tp_claude, "claude"), (sb.tp_codex, "codex")):
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows[client]), encoding="utf-8", newline="\n")
+        c, x = pl(sb, "UserPromptSubmit", prompt=text, extra={"prompt_id": prompt_id})
+        trio(sb, "plan_approval_gate.py", c, x, "allow")  # recording a prompt never blocks it
+        return prompt_id
+
+    def exit_plan(prompt_id, mode):
+        return pl(sb, PRE, tool="ExitPlanMode", ti={"plan": "p"}, extra={
+            "permission_mode": mode, "prompt_id": prompt_id, "tool_use_id": "toolu_pa"})
+
     # a Codex-shaped payload that still says ExitPlanMode cannot occur (Codex has no such tool and the hook is not
     # registered there); the gate decides by tool_name, so it denies exactly like Claude: never weaker
+    c, x = exit_plan(say("make a plan"), "bypassPermissions")
     trio(sb, "plan_approval_gate.py", c, x, "deny")
-    put_tx(sb, [("user", "GO")])
+    c, x = exit_plan(say("GO"), "bypassPermissions")
     trio(sb, "plan_approval_gate.py", c, x, "allow")
-    put_tx(sb, [("user", "make a plan")])
-    c, x = pl(sb, PRE, tool="ExitPlanMode", ti={"plan": "p"}, extra={"permission_mode": "default"})
+    c, x = exit_plan(say("make a plan"), "default")
     trio(sb, "plan_approval_gate.py", c, x, "allow")
     reg = json.loads((NEW / "registry.json").read_text(encoding="utf-8"))
     pa = [e for e in reg["hooks"] if e["script"] == "plan_approval_gate.py"]

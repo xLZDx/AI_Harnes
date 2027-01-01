@@ -1637,4 +1637,12 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: a red case was recorded in the backlog by count and never classified.
 - Layer that missed it: author, sprint verify runs.
 - Rule: when a case is red on main, name it obsolete test, environment or product defect in the backlog before treating it as known.
+
+## 2027-01-01 — HK-DUAL: the literal GO never worked because the fixtures invented the transcript field (FAILURE)
+
+- Kind: FAILURE
+- Facts: the plan approval gate read `prompt_id` from transcript rows; Claude Code writes `promptId`. No receipt was ever consumed.
+- Root cause: the reader and its test fixtures were written from the hook payload&#x27;s spelling, not from a real transcript row.
+- Layer that missed it: author, tests (fixtures built the same wrong shape), reviewers.
+- Rule: a reader of a host file is tested with a row shaped like a real one; check the field names in a real transcript or payload before writing the reader and the fixture.
 </pre></main></body></html>

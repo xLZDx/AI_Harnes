@@ -40,7 +40,10 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-STATE_DIR = Path(r"D:\tmp\claude_ask_routing_gate")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _agentio  # noqa: E402
+
+STATE_DIR = _agentio.state_dir("ask_routing")
 DECISIONS_FILE = STATE_DIR / "decisions.jsonl"
 
 GPT_ASKED_MARKER = "[GPT-ASKED]"
