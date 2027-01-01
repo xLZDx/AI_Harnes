@@ -1662,4 +1662,12 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the permission was written as &quot;allowed except ...&quot; and grew an exception per finding.
 - Layer that missed it: author and the generator; the reviewers and a fuzz run against bash and PowerShell caught it.
 - Rule: write a permission as a short list of what is certain, and test it against the real program: for random inputs, whenever the guard claims to know the answer, the program must give the same one.
+
+## 2027-01-01 — HK-FOLDERS: the fuzz run knew only the roots its author thought of (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the comparison with the real shells was clean over thousands of paths and two reviewers still found /mnt/d, /cygdrive/d and /tmp in the next hour. The generator had no such root, and the function still listed what is forbidden for the start of a path.
+- Root cause: the input forms of the generator came from memory, not from the code under test, which rewrites exactly these prefixes in msys_path.
+- Layer that missed it: author; both reviewers caught it.
+- Rule: take the forms for a fuzz run from every rewrite the code under test makes (each prefix, each expansion, each strip), then add the free forms.
 </pre></main></body></html>

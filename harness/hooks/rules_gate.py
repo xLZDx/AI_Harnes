@@ -510,9 +510,11 @@ def resolve_dir(target: str, cur: str) -> Cwd:
 
 
 def _literal(target: str) -> bool:
-    """A Quoted target that every shell takes as written and that Windows does not silently shorten: no variable or
-    percent form, no leading `~`, no control character, no name that ends in a dot or any kind of space, no `D:x` or `//./x`."""
-    return (isinstance(target, Quoted) and not re.search(r"[$%\x00-\x1f]|^[~\s]|^[A-Za-z]:(?![/\\])|^[/\\]{2}[.?]", target)
+    """A Quoted target that the shell takes as written and that Windows does not silently shorten: no variable or percent
+    form, no leading `~`, no control character, no name that ends in a dot or any kind of space. It is relative or starts
+    with a drive, `D:/x` or `/d/x`: where another root such as /tmp or /mnt/d leads is not known here."""
+    root = r"[A-Za-z]:[/\\]|/[A-Za-z]/|(?![/\\~\s]|[A-Za-z]:)" + ("" if os.name == "nt" else "|/(?!/)")
+    return (isinstance(target, Quoted) and bool(re.match(root, target)) and not re.search(r"[$%\x00-\x1f]", target)
             and all(name in (".", "..") or not re.search(r"[\s.]\Z", name) for name in re.split(r"[/\\]", target)))
 
 

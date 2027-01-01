@@ -614,12 +614,20 @@ def literal_names(name):
             f"{name} /in")
 
 
+def other_roots(path):
+    """The folder `path` written from a root that does not lead there for every shell: the WSL and Cygwin forms, the root
+    of the current drive (which is also how a Git Bash mount such as /tmp/x looks) and a network path."""
+    drive, tail = os.path.splitdrive(path.as_posix())
+    letter = drive[0].lower()
+    return (f"/mnt/{letter}{tail}", f"/cygdrive/{letter}{tail}", tail.replace("/", "\\"), tail, f"//localhost{tail}")
+
+
 def unread_targets(base, name):
-    """`literal_names` and the drive-relative and device forms of the folder `base / name`."""
+    """`literal_names`, the drive-relative and device forms and `other_roots` of the folder `base / name`."""
     folder_path = (base / name).as_posix()
     drive = os.path.splitdrive(folder_path)[0]
     assert len(drive) == 2, folder_path
-    return (*literal_names(name), f"{drive}{name}", f"//./{folder_path}")
+    return (*literal_names(name), f"{drive}{name}", f"//./{folder_path}", *other_roots(base / name))
 
 
 def git_bash_path(path):
@@ -627,17 +635,23 @@ def git_bash_path(path):
     return f"/{drive[0].lower()}{rest}"
 
 
+def upper_git_bash_path(path):
+    t = git_bash_path(path)
+    return f"/{t[1].upper()}{t[2:]}"
+
+
 def read_targets(base, name):
     """Controls: forms every shell takes to `base / name` or to its `in`."""
-    return (name, f"{name}/", f"{name}/.", f"./{name}", f"{name}/in", (base / name).as_posix(), str(base / name))
+    return (name, f"{name}/", f"{name}/.", f"./{name}", f"{name}/in", (base / name).as_posix(), str(base / name),
+            f"../{base.name}/{name}")
 
 
 @functools.lru_cache(maxsize=None)
 def literal_world():
-    """The dangerous layout: `a{x}`, `a[1]` and `v1.2 {x}` are approved repositories with the test files, in them and in
+    """The dangerous layout: `a{x}`, `a[1]`, `c!x!` and `v1.2 {x}` are approved repositories with the test files, in them and in
     their `in`; the session repository around them has neither an approval nor a test file."""
     session = repository(h.fresh("hk_folders_literal") / "session", False, tests=False)
-    for name in ("a{x}", "a[1]", "v1.2 {x}"):
+    for name in ("a{x}", "a[1]", "c!x!", "v1.2 {x}"):
         repository(session / name, True)
         (session / name / "in").mkdir()
         for file in ("a.test.ts", "a.test.mjs"):
@@ -649,20 +663,22 @@ def refused_as_unread(targets, session, shell):
     bad = []
     for t in targets:
         for q in "\"'":
-            prefix = f"cd {q}{t}{q}; "
-            bad += not_refused_as_unread(prefix + NAMED, session, shell, SUITE)
-            bad += not_refused_as_unread(prefix + PR, session, shell)
+            for sep in ("; ", "\n"):
+                prefix = f"cd {q}{t}{q}{sep}"
+                bad += not_refused_as_unread(prefix + NAMED, session, shell, SUITE)
+                bad += not_refused_as_unread(prefix + PR, session, shell)
     return bad
 
 
 def test_literal_a_target_the_shell_may_not_follow_is_unread_for_a_named_test_and_a_pull_request():
     session = literal_world()
     refused_for_the_approval(PR, session)  # control: the session repository is not approved
-    allowed((f'cd "a{{x}}"; {PR}', f'cd "a[1]"; {PR}'), session)  # control: the neighbours are
+    allowed((f'cd "a{{x}}"; {PR}', f'cd "a[1]"; {PR}', f'cd "c!x!"; {PR}'), session)  # control: the neighbours are
     bad = []
     for shell in SHELLS:
         bad += refused_as_unread(unread_targets(session, "a{x}"), session, shell)
-    bad += refused_as_unread(unread_targets(session, "a[1]"), session, "bash")
+    for name in ("a[1]", "c!x!"):
+        bad += refused_as_unread(unread_targets(session, name), session, "bash")
     assert not bad, (len(bad), bad)
 
 
@@ -683,7 +699,7 @@ def literal_push(name):
 
 def test_literal_git_c_push_to_a_target_the_shell_may_not_follow_is_refused_as_unread():
     bad = []
-    for name, shells in (("a{x}", SHELLS), ("a[1]", ("bash",))):
+    for name, shells in (("a{x}", SHELLS), ("a[1]", ("bash",)), ("c!x!", ("bash",))):
         fx = literal_push(name)
         parent, rest = fx.repo.parent, fx.good()[4:]
         for shell in shells:  # control: the folder itself may be pushed
@@ -701,19 +717,20 @@ def test_literal_git_c_push_to_a_target_the_shell_may_not_follow_is_refused_as_u
 
 def test_literal_a_git_bash_path_is_read_in_bash_only():
     session = literal_world()
-    t = git_bash_path(session / "a{x}")
     fx = literal_push("a{x}")
     parent = fx.repo.parent
-    push_command = f'git -C "{git_bash_path(fx.repo)}" {fx.good()[4:]}'
-    allowed([f"cd {q}{t}{q}; {run}" for q in "\"'" for run in (NAMED, PR)], session)
-    reason = push_decide(fx, push_command, "bash", parent)
-    assert reason is None, reason
     bad = []
-    for shell in ("powershell", "codex"):
-        bad += refused_as_unread((t,), session, shell)
-        reason = push_decide(fx, push_command, shell, parent)
-        if not (reason and tails.FOLDER in reason):
-            bad.append((shell, push_command, reason and reason[-200:]))
+    for spell in (git_bash_path, upper_git_bash_path):
+        t = spell(session / "a{x}")
+        push_command = f'git -C "{spell(fx.repo)}" {fx.good()[4:]}'
+        allowed([f"cd {q}{t}{q}{sep}{run}" for q in "\"'" for sep in ("; ", "\n") for run in (NAMED, PR)], session)
+        reason = push_decide(fx, push_command, "bash", parent)
+        assert reason is None, (push_command, reason)
+        for shell in ("powershell", "codex"):
+            bad += refused_as_unread((t,), session, shell)
+            reason = push_decide(fx, push_command, shell, parent)
+            if not (reason and tails.FOLDER in reason):
+                bad.append((shell, push_command, reason and reason[-200:]))
     assert not bad, (len(bad), bad)
 
 
@@ -756,22 +773,18 @@ def git_for_windows_bash():
     return next((root / "bin" / "bash.exe" for root in roots if (root / "bin" / "bash.exe").is_file()), None)
 
 
-def test_literal_when_the_gate_knows_the_folder_git_bash_ends_in_it():
-    bash = git_for_windows_bash()
-    if os.name != "nt" or bash is None:
-        raise h.Skip("no bash.exe of Git for Windows here")
-    session = literal_world()
+def compared_targets(session):
+    """(controls, all targets) of the comparisons with a real shell."""
     controls = [t for name in ("a{x}", "v1.2 {x}") for t in read_targets(session, name)]
-    controls.append(git_bash_path(session / "a{x}"))
-    targets = controls + [t for name in ("a{x}", "a[1]") for t in unread_targets(session, name)]
+    targets = controls + [t for name in ("a{x}", "a[1]", "c!x!") for t in unread_targets(session, name)]
     assert not any("'" in t for t in targets)
-    script = session.parent / "cd.sh"
-    lines = ["unset CDPATH", f"start='{session.as_posix()}'"]
-    lines += [f"cd \"$start\" && if cd '{t}' 2>/dev/null; then pwd -W; else echo FAILED; fi" for t in targets]
-    script.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-    done = subprocess.run([str(bash), "--noprofile", "--norc", script.as_posix()], capture_output=True, text=True,
-                          encoding="utf-8", timeout=60)
-    ended = done.stdout.split("\n")[:-1]
+    return controls, targets
+
+
+def same_folder_where_known(session, posix, controls, targets, done):
+    """`done` is the run of a shell that printed, for each target, the folder `cd` ended in or FAILED. Where the gate
+    says it knows the folder, the shell ended there; the gate knows every control."""
+    ended = done.stdout.splitlines()
     assert done.returncode == 0 and len(ended) == len(targets), (done.returncode, done.stdout, done.stderr)
 
     def real(path):
@@ -780,7 +793,7 @@ def test_literal_when_the_gate_knows_the_folder_git_bash_ends_in_it():
     known, bad = set(), []
     for t, shell_folder in zip(targets, ended):
         cur = gate.mk_cwd(str(session), False)
-        cur.posix = True
+        cur.posix = posix
         found = gate.analyze(f"cd '{t}'; {NAMED}", cur)
         assert len(found) == 1, (t, found)
         where = found[0][2]
@@ -788,9 +801,44 @@ def test_literal_when_the_gate_knows_the_folder_git_bash_ends_in_it():
             continue
         known.add(t)
         if shell_folder == "FAILED" or real(shell_folder) != real(str(where)):
-            bad.append((t, "gate: " + str(where), "bash: " + shell_folder))
+            bad.append((t, "gate: " + str(where), "shell: " + shell_folder))
     assert not bad, (len(bad), bad)
     assert set(controls) <= known, set(controls) - known  # the comparison is not empty
+
+
+def test_literal_when_the_gate_knows_the_folder_git_bash_ends_in_it():
+    bash = git_for_windows_bash()
+    if os.name != "nt" or bash is None:
+        raise h.Skip("no bash.exe of Git for Windows here")
+    session = literal_world()
+    controls, targets = compared_targets(session)
+    for spell in (git_bash_path, upper_git_bash_path):
+        controls.append(spell(session / "a{x}"))
+        targets.append(controls[-1])
+    script = session.parent / "cd.sh"
+    lines = ["unset CDPATH", f"start='{session.as_posix()}'"]
+    lines += [f"cd \"$start\" && if cd '{t}' 2>/dev/null; then pwd -W; else echo FAILED; fi" for t in targets]
+    script.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    done = subprocess.run([str(bash), "--noprofile", "--norc", script.as_posix()], capture_output=True, text=True,
+                          encoding="utf-8", timeout=60)
+    same_folder_where_known(session, True, controls, targets, done)
+
+
+def test_literal_when_the_gate_knows_the_folder_pwsh_ends_in_it():
+    pwsh = shutil.which("pwsh")
+    if os.name != "nt" or pwsh is None:
+        raise h.Skip("no pwsh here")
+    session = literal_world()
+    controls, targets = compared_targets(session)
+    script = session.parent / "cd.ps1"
+    lines = ["[Console]::OutputEncoding = [Text.Encoding]::UTF8"]
+    for t in targets:
+        lines.append(f"Set-Location -LiteralPath '{session}'; "
+                     f"try {{ cd '{t}' -ErrorAction Stop; (Get-Location).ProviderPath }} catch {{ 'FAILED' }}")
+    script.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
+    done = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-File", str(script)], capture_output=True, text=True,
+                          encoding="utf-8", timeout=120)
+    same_folder_where_known(session, False, controls, targets, done)
 
 
 # ---- recorded decision: behaviour unchanged ---------------------------------------------------------------------------
