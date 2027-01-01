@@ -1646,4 +1646,12 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the limit was taken from the idle case, not from the load this gate works under and not from the budget that is available.
 - Layer that missed it: author, tests (simulated answers only) and reviewers; recorded runs on a loaded machine caught it. The first red runs were read as noise and repeated once before the limit was questioned.
 - Rule: choose a time limit from the budget that is left and from a measurement under load, and let a refusal caused by time say so. The second red run of the same kind means fix, not repeat.
+
+## 2027-01-01 — HK-FOLDERS: a criterion was checked only for the forms the generator knew (FAILURE)
+
+- Kind: FAILURE
+- Facts: criterion 5 says that a target with a variable stays refused. The code tested the word after it had replaced $HOME, $PWD and %USERPROFILE%, so the test never saw them. Two review rounds, 35 cases and 9000 generated commands were green; a newly started reviewer with the criteria at hand found it before the delivery.
+- Root cause: the literal reading was decided on the prepared text instead of on the word as written, and the generator had each form alone but not two of them in one word.
+- Layer that missed it: author, tests, generator and the earlier reviews; the last code-reviewer caught it.
+- Rule: a permission that depends on how a word is written is decided on the word as written, before any replacement. For every &quot;stays refused when ... also holds X&quot; write one case per X combined with the new permission, and put the combination into the generator.
 </pre></main></body></html>

@@ -414,6 +414,146 @@ def test_quoted_a_target_that_also_holds_an_expansion_or_glob_is_refused():
     unread_git_c([f'git -C "{t}" push' for t in targets], session)
 
 
+# ---- a quoted target that holds a home or PWD form and also [ ], { } or !x! ------------------------------------------
+
+HOME_FORMS = ("$HOME", "${HOME}", "$env:USERPROFILE", "%USERPROFILE%", "~")  # expanded from the home folder
+PWD_FORMS = ("$PWD", "${PWD}")  # expanded from the session folder
+
+
+@contextlib.contextmanager
+def home_at(path):
+    before = {key: os.environ.get(key) for key in ("HOME", "USERPROFILE")}
+    os.environ.update({key: str(path) for key in before})
+    try:
+        assert os.path.samefile(os.path.expanduser("~"), path)
+        yield
+    finally:
+        for key, value in before.items():
+            os.environ.pop(key, None) if value is None else os.environ.update({key: value})
+
+
+def special_world(name):
+    """(home, session): `name` is an approved repository with the test files in both, so the folder the gate would expand
+    to exists and would allow. The session repository has neither an approval nor a test file."""
+    root = h.fresh("hk_folders_forms")
+    session = repository(root / "session", False, tests=False)
+    for parent in (root / "home", session):
+        repository(parent / name, True)
+    return root / "home", session
+
+
+def not_refused_as_unread(command, cwd, shell, *needles):
+    """[] when the command is refused with the unreadable folder text and `needles`, else one entry for the report."""
+    reason = decide(command, cwd, AGENT, shell)
+    if reason and all(n in reason for n in (tails.FOLDER, *needles)):
+        return []
+    return [(shell, command, reason and reason[-200:])]
+
+
+def unread_forms(name):
+    home, session = special_world(name)
+    bad = []
+    with home_at(home):
+        for form in HOME_FORMS + PWD_FORMS:
+            t = f"{form}/{name}"
+            for prefix in (f'cd "{t}" && ', f"cd '{t}'; ", f"pushd '{t}' && ", f'Set-Location "{t}"; '):
+                for shell in SHELLS:
+                    bad += not_refused_as_unread(prefix + NAMED, session, shell, SUITE)
+                    bad += not_refused_as_unread(prefix + PR, session, shell)
+    assert not bad, (len(bad), bad[:12])
+
+
+def test_form_with_braces_is_an_unreadable_folder_for_a_named_test_and_a_pull_request():
+    unread_forms("b{x}")
+
+
+def test_form_with_a_bracket_is_an_unreadable_folder_for_a_named_test_and_a_pull_request():
+    unread_forms("a[id]")
+
+
+def test_form_with_delayed_marks_is_an_unreadable_folder_for_a_named_test_and_a_pull_request():
+    unread_forms("c!x!")
+
+
+def test_form_left_as_written_by_the_shell_does_not_pass_on_the_approval_of_the_expanded_folder():
+    """`cd '%USERPROFILE%/b{x}'; gh pr create` stays in the unapproved session folder."""
+    home, session = special_world("b{x}")
+    with home_at(home):
+        refused_for_the_approval(PR, session)  # control: the session repository is not approved
+        for parent in (home, session):  # control: the repository the forms expand to is approved
+            allowed((f'cd "{(parent / "b{x}").as_posix()}"; {PR}',), session)
+        bad = []
+        for form in HOME_FORMS + PWD_FORMS:
+            for command in (f"cd '{form}/b{{x}}'; {PR}", f'cd "{form}/b{{x}}"; {PR}'):
+                bad += not_refused_as_unread(command, session, "bash")
+        assert not bad, bad
+
+
+def home_push(name):
+    """A push fixture of its own (`pushable` is shared): the folder above the repository is the home folder and, as an
+    unapproved repository, the session folder, so every form expands to the pushed repository."""
+    fx = pushable.__wrapped__(name)
+    repository(fx.repo.parent, False, tests=False)
+    return fx
+
+
+def test_form_git_c_and_cd_push_are_refused_as_an_unreadable_folder():
+    for name in ("p{x}", "a[id]", "c!x!"):
+        fx = home_push(name)
+        parent, rest = fx.repo.parent, fx.good()[4:]
+        bad = []
+        with home_at(parent), head_approval(fx, True):
+            literal = f'git -C "{fx.repo.as_posix()}" {rest}'  # control: the expanded folder may be pushed
+            assert push_decide(fx, literal, cwd=parent) is None, (name, push_decide(fx, literal, cwd=parent))
+            for form in HOME_FORMS + PWD_FORMS:
+                t = f"{form}/{name}"
+                for command in (f'git -C "{t}" {rest}', f"git -C '{t}' {rest}", f'cd "{t}" && {fx.good()}',
+                                f"pushd '{t}'; git push", f"Set-Location '{t}'; {fx.good()}"):
+                    for shell in SHELLS:
+                        reason = push_decide(fx, command, shell, parent)
+                        if not (reason and tails.FOLDER in reason):
+                            bad.append((shell, command, reason and reason[-200:]))
+        assert not bad, (name, len(bad), bad[:12])
+
+
+def test_form_without_special_characters_is_still_read():
+    home = repository(h.fresh("hk_folders_plainhome") / "home", True)
+    session = repository(h.fresh("hk_folders_plainsession") / "session", False, tests=False)
+    repository(session / "sub", True)
+    targets = ("$HOME", "${HOME}", "$env:USERPROFILE", "$PWD/sub", "${PWD}/sub")
+    with home_at(home):
+        allowed([f'cd "{t}"{sep}{run}' for t in targets for sep in (" && ", "; ") for run in (NAMED, PR)], session,
+                shells=SHELLS)
+
+
+def test_form_a_quoted_literal_name_without_a_variable_is_still_read_in_bash():
+    root = h.fresh("hk_folders_plainlit")
+    session = repository(root / "session", False, tests=False)
+    for name in ("b{x}", "r~{x}"):  # a `~` that does not lead is part of the name
+        repository(session / name, True)
+        allowed([f"{cd} {q}{t}{q} && {run}" for cd in ("cd", "pushd") for q in "\"'" for run in (NAMED, PR)
+                 for t in (name, (session / name).as_posix())], session)
+
+
+def test_heredoc_git_c_with_braces_fed_to_powershell_or_cmd_is_unreadable():
+    fx = pushable("p{x}")
+    parent, rest = fx.repo.parent, fx.good()[4:]
+    plain = f'git -C "p{{x}}" {rest}'
+    with head_approval(fx, True):
+        assert push_decide(fx, plain, cwd=parent) is None, push_decide(fx, plain, cwd=parent)
+        bad = []
+        for start in ("pwsh -Command -", "pwsh", "powershell -Command -", "powershell.exe -Command -", "cmd", "cmd.exe"):
+            for mark in ("'EOF'", "EOF", '"EOF"'):
+                command = f"{start} <<{mark}\n{plain}\nEOF"
+                reason = push_decide(fx, command, cwd=parent)
+                if not (reason and tails.FOLDER in reason):
+                    bad.append((command, reason and reason[-200:]))
+        assert not bad, (len(bad), bad[:6])
+    with head_approval(fx, False):
+        reason = push_decide(fx, plain, cwd=parent)
+        assert reason and UNAPPROVED_PUSH in reason, reason
+
+
 # ---- recorded decision: behaviour unchanged ---------------------------------------------------------------------------
 
 def test_kept_a_session_folder_with_a_percent_or_a_backtick_is_a_known_folder():
