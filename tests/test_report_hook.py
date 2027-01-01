@@ -167,13 +167,14 @@ def t_corrupt_ledger_keeps_existing_report():
     assert REPORT not in git(d, "diff", "--cached", "--name-only").stdout.split()
 
 
-def t_corrupt_ledger_no_report_renders_empty_but_exit_1():
+def t_corrupt_ledger_no_report_writes_nothing_and_exit_1():
     d = repo()
     (d / ".harness" / "ledger.json").write_text("{not json", encoding="utf-8")
     r = stage(d)
     assert r.returncode == 1, (r.returncode, r.stderr)
     assert "not readable" in r.stderr
-    assert any((d / "reports").glob("*.html"))
+    assert not (d / "reports").exists()
+    assert git(d, "diff", "--cached", "--name-only").stdout.strip() == ""
 
 
 def t_hook_corrupt_ledger_commit_ok_old_report_kept():

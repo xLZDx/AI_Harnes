@@ -2457,6 +2457,20 @@ Reviews of this fix before its commit: code-reviewer APPROVE without findings; s
 
 Final version (rules_gate.py blob 78e936bc): both roles APPROVE without open findings; test_hk_push_remote 13, test_s46_source_rules_gate 16, test_s40_push_gate_branch 23, test_s33_outgoing_ref 10 cases, exit 0 each. On b6c404a 15 of the 17 refused answers were allowed. One case with a fake clock lets the deadline pass during the remote call. Open in B240: a good answer that arrives after the deadline is refused with the merge-base text.
 
+## 2027-01-01 - HK-REPORT: the program report builds for a project with a generated plan
+
+Three defects found when the current tools were installed into ERP. (1) A PROJECT_PLAN.md without '## Sprint' sections raised, so the report was never rebuilt; it now renders from the ledger. It stays a read error when the ledger has no tasks, and when the Roadmap announces placements (those numbers would be lost). Rejected: matching ERP's plan headings, a second plan format to maintain. (2) One catalog source above DOC_MAX_BYTES aborted the staged catalog; it is now an error on its row, as in the unstaged path. (3) On a read error the report was rendered empty under the current folder's name and staged by the hook; now nothing is written, also without --stage. This reverses the old test case that expected an empty report: an empty page under a guessed name carries no information. ERP gets the tools only by a separate reinstall.
+
+HK-REPORT tests (2027-01-01, tdd-guide): new tests/test_hk_report.py, 11 cases, 9 red on 9dada28. Two existing cases changed on purpose: test_report_hook's corrupt-ledger case now expects no file written or staged (it expected an empty report); test_s10_report's unreadable-plan case now uses an unknown task status, because a plan without sprint sections is readable now. Four cases fail the same way on the base commit (B245).
+
+HK-REPORT review round 1 at f4241a0 (2027-01-01): python-reviewer and silent-failure-hunter ACCEPT with minor findings, code-reviewer NOT ACCEPTED with 1 MAJOR (the new read-error message lost the words an older test requires). Fixed: the message; the page and stderr say when the plan was not used; unclosed front matter is a read error; the oversized row names its file. To the backlog: B244, B246.
+
+HK-REPORT tests after the review fixes (2027-01-01, tdd-guide): test_hk_report now 14 cases; eight named files run, all pass except the two older failures of B245 (test_s11_plan_import 1, test_report_format 1); the installer cases of test_s10_report pass after tools/build.py, so B245 applies to them only without a build.
+
+HK-REPORT closing review at 48be994 (2027-01-01): code-reviewer ACCEPT, one MINOR (mistyped sprint heading) added to B246. Recorded run at 48be994: six files, pass.
+
+HK-REPORT GPT-PM sprint review at 4143161 (2027-01-01, request 85de0f83): APPROVE, no BLOCKER or MAJOR, one MINOR recorded as B247. This commit changes only logs and the backlog.
+
 ## 2027-01-01 — HK-NODERUN delivered and installed
 
 GPT-PM round 4: APPROVE at 80e4220df8ac91280df93bbaf23a9f14a6fcc078, no open findings (request 72771dd8). The ledger refused to record it because the request carried the HEAD line twice; the formal repeat 94aa0e06-0352-4de8-9d4f-58de9e145758 (reply bca66f55-896d-47be-8ddf-fbf95d9b73f6) approved the same commit and attachments and is the recorded approval. Pushed to harness-named-record, PR #53, merged at the approved head on 2026-12-31T22:06:00Z as 9dada28adc04b4015eaff49484e6371deff22c8b; auto-merge was not used. The merged tree equals the approved tree.
@@ -2464,17 +2478,17 @@ Before the installation the only file that differed from the old source was rule
 
 ## 2027-01-01 — HK-TAILS: small leftovers of HK-NODERUN
 
-The operator asked to continue after HK-NODERUN was delivered. Taken from the backlog: B240 (refusal texts), B242 (a comma list after a script name in PowerShell), B244 (the form of a GPT-PM request). All three only add refusals or make texts exact.
+The operator asked to continue after HK-NODERUN was delivered. Taken from the backlog: B240 (refusal texts), B242 (a comma list after a script name in PowerShell), B248 (the form of a GPT-PM request). All three only add refusals or make texts exact.
 Not taken: B239 (count an answer given in AskUserQuestion as the operator's word in the repeat-work gate), because it would loosen a gate that stops the agent's own commits; the operator can ask for it explicitly. B241 and B243 stay open: both would allow more than now.
 B240: the push check remembers a git call that ran out of time and says so before the other findings; an unreadable folder is named as such; decide() shows a substitution as `$(...)`, the internal mark never leaves the gate.
 B242: script_kind() judges the whole name and the first part of a comma list. Only the first part is the script, the others are arguments (`npm run build,test` runs build).
-B244: a new PreToolUse hook gpt_request_form.py on the PM Bridge send tools uses the patterns of _pm_approval.py and refuses a full-sprint request with a missing, repeated or shortened HEAD, BASE, TARGET, scope or HARNESS_DELIVERY_BASE line. It lets everything pass on its own error: it saves a wasted review and is no security check; the ledger and the push gate still check the approval.
+B248: a new PreToolUse hook gpt_request_form.py on the PM Bridge send tools uses the patterns of _pm_approval.py and refuses a full-sprint request with a missing, repeated or shortened HEAD, BASE, TARGET, scope or HARNESS_DELIVERY_BASE line. It lets everything pass on its own error: it saves a wasted review and is no security check; the ledger and the push gate still check the approval.
 
 First reviews of HK-TAILS: silent-failure-hunter APPROVE (two minor points), code-reviewer CHANGES (three major, one minor). All fixed: the mark is hidden in any letter case (a package manager's sub-command is lowered before it is shown); the refusal of a push into an unreadable folder keeps the words "session-repository fallback is denied"; the scope and HARNESS_DELIVERY_BASE lines of a request must have exactly the form the ledger demands; the time message is left out only when the gate's own time message is already there. Checked against the real requests in the PM Bridge log.
 
 Second reviews of HK-TAILS: silent-failure-hunter APPROVE, code-reviewer CHANGES. Fixed: the text about an unreadable folder shows how far the folder was read (`<repo>/$DIR`), because an existing test and the reader need it; scope lines in a list, a table or bold type are found too, a request of another scope is left alone; `node --run !S!` is named as unreadable. The new hook would have been a second process for every GPT-PM message, because tools/build.py grouped regular-expression matchers only when they were equal. claude_tool_groups() now makes one entry per combination of overlapping matchers and leaves out combinations that cannot happen; with one matcher the output is unchanged. Rejected: relaxing the one-process test, and giving the hook the wide matcher of lessons_recall.py (it would then start for every shell command).
 
-Third reviews of HK-TAILS, on the final product version (rules_gate.py fddfe48d, _pm_approval.py 44f8cd2e, build.py b04380ff): code-reviewer APPROVE without findings, silent-failure-hunter APPROVE with three minor points without a present effect, kept as B245. tests/test_s54_hook_group.py: only its lists of hooks added since the old build were extended for gpt_request_form.py; no assertion was relaxed.
+Third reviews of HK-TAILS, on the final product version (rules_gate.py fddfe48d, _pm_approval.py 44f8cd2e, build.py b04380ff): code-reviewer APPROVE without findings, silent-failure-hunter APPROVE with three minor points without a present effect, kept as B249. tests/test_s54_hook_group.py: only its lists of hooks added since the old build were extended for gpt_request_form.py; no assertion was relaxed.
 
 Tests of HK-TAILS before the commit, exit 0: test_hk_tails_gate 21 (16 fail on main), test_hk_tails_request 19, test_hk_noderun 85, test_hk_push_remote 13, test_s46_source_rules_gate 16, test_s50_reviewer_fixes 33, test_s54_hook_group 31, test_s20_recall 21, test_hk_test_speed 53, test_s7_fixbatch 32, test_s33_outgoing_ref 10. 5532 decisions compared with main: nothing refused before is allowed. Red and not caused by the sprint: four cases of test_hooks_dual, the same on main; test_s29_hook_timeouts names the removed folder hv2-s29 and tests nothing of this tree. A first pass is discarded: up to seven files ran at once on a loaded machine, and the push gate then refused a legitimate push because its time was used up (it now says so).
 
@@ -2486,3 +2500,8 @@ M01: a second HEAD, BASE or TARGET line with a broken value was not counted; now
 m01: the hook is meant for every tool whose name starts with gpt_send; its description says so now, and criterion 2 of HK-TAILS-2 reads "tools outside the gpt_send family". m02: a selector of the time-out test is made exact.
 
 Reviews of the round 1 fix (rules_gate.py 0d005c36, _pm_approval.py 5ba0c711): code-reviewer and silent-failure-hunter APPROVE. Both note the accepted price of M01: an ordinary line that starts with `Target:`, `Base:` or `Head:` counts as a second header, so such a request is refused before it is sent, although the ledger would record it; rewording the line is enough.
+
+## 2027-01-01 — HK-TAILS: main merged into the sprint branch
+
+The regression at 9a759a4 was green (26 files, exit 0). While it ran, another session merged PR #54 (HK-REPORT, main at 09b94f03): tools/report.py, tools/plan_ledger.py, three report tests, logs and backlog. This sprint changes harness/hooks and tools/build.py, so no code conflict. Both sides had taken B244 and B245; the rows of this sprint are B248 and B249 now. The logs keep the entries of both sides byte by byte.
+On the merged head the sprint's seven recorded files run again together with the three report tests. The 19 plain files are not repeated: harness/, tools/ledger.py and tools/build.py are the same as at 9a759a4.
