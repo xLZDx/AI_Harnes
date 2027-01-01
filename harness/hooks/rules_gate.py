@@ -81,6 +81,9 @@ VAR_REF_RE = re.compile(r"\$[A-Za-z_{(@*0-9]|%[A-Za-z_]\w*%|^![A-Za-z_]\w*!$")  
 # character that own_marks takes out of the command text first, so nothing written in a command can pass for it.
 SUBST = "$_\x01SUBST_"
 VAR_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
+# The one substitution the gate can answer itself, as the first command of the line: what follows it is judged in the top
+# folder of the session repository, see findings_of.
+TOP_CD_RE = re.compile(r'\s*cd[ \t]+"\$\(git rev-parse --show-toplevel\)"[ \t]*(?:&&|;|\r?\n)(?P<rest>.+)', re.S)
 HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:\"([^\"]+)\"|'([^']+)'|\\?([A-Za-z_][\w.-]*))")
 
 
@@ -88,10 +91,17 @@ class Cwd(str):
     """A working directory; `.given` is True when it came from a cd / git -C target in the command (not the session cwd),
     `.unknown` when that target could not be read (`cd $DIR`, `cd -`). The mark is set where the target is read and is
     never guessed from the text: a folder really named `$DIR` may exist beside the one the shell goes to. `.plain` asks
-    for the plain reading of the command, see findings_of."""
+    for the plain reading of the command, see findings_of. `.posix` is True when the session shell is bash, where a quoted
+    cd target is no pattern."""
     given = False
     unknown = False
     plain = False
+    posix = False
+
+
+class Quoted(str):
+    """A word written wholly inside one pair of quotes, so no shell expands a bracket or a brace in it. Any change of the
+    word gives an ordinary str, which is the safe side."""
 
 
 class PushDetail(str):
@@ -276,7 +286,8 @@ def drop_redirects(seg: str) -> str:
 
 def tokenize(seg: str) -> list[str]:
     toks = re.findall(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""", seg)
-    return [re.sub(r"""["']""", "", t) if not re.search(r"\s", t) else t.strip("\"'") for t in toks]
+    words = [re.sub(r"""["']""", "", t) if not re.search(r"\s", t) else t.strip("\"'") for t in toks]
+    return [Quoted(w) if re.fullmatch(r"""\"[^"']+\"|'[^"']+'""", t) else w for w, t in zip(words, toks)]
 
 
 def base(tok: str) -> str:
@@ -500,7 +511,9 @@ def resolve_dir(target: str, cur: str) -> Cwd:
 
 def read_dir(target: str, cur: str) -> Cwd:
     """The directory a cd / git -C target points to, marked `.unknown` when the target cannot be read as written; a
-    relative step from an unknown folder is unknown too, only a full absolute target ends that."""
+    relative step from an unknown folder is unknown too, only a full absolute target ends that. A bracket, a brace or
+    `!x!` in a Quoted target is part of the name when exactly that folder exists."""
+    quoted = isinstance(target, Quoted)
     t = target.strip().strip("\"'")
     home = os.path.expanduser("~")
     # only the plain forms: `${PWD##*}` or `${HOME:-x}` is not the folder. The closing brace may be cut off by then.
@@ -508,14 +521,20 @@ def read_dir(target: str, cur: str) -> Cwd:
     pwd_re = r"\$PWD(?![\w:])|\$\{PWD(?:\}|$)"
     left = re.sub(pwd_re, "\0", re.sub(home_re, "\0", t, flags=re.I))  # what is left must be readable as written
     lost = getattr(cur, "unknown", False)
-    unread = bool(re.search(r"[$`%*?\[{]|![^!]+!", left)) or t == "-" or bool(re.match(r"~[^/\\]", t)) or (lost and bool(re.search(pwd_re, t)))
+    unread = bool(re.search(r"[$`%*?]", left)) or t == "-" or bool(re.match(r"~[^/\\]", t)) or (lost and bool(re.search(pwd_re, t)))
     t = re.sub(home_re, lambda m: home.replace("\\", "/"), t, flags=re.I)
     t = re.sub(pwd_re, lambda m: str(cur).replace("\\", "/"), t)
     if t == "~" or t.startswith(("~/", "~\\")):
         t = home + t[1:]
     t = msys_path(t)
     # The path is always built from the current folder; whether the folder is known is said by the mark alone.
-    return mk_cwd(os.path.normpath(os.path.join(str(cur), t)), True, unread or (lost and not os.path.isabs(t)))
+    path = os.path.normpath(os.path.join(str(cur), t))
+    if re.search(r"[\[{]|![^!]+!", left):
+        steps = re.split(r"[/\\]+", t)
+        back = any(b == ".." and a != ".." for a, b in zip(steps, steps[1:]))  # `x/..` is gone from path, x may not exist
+        if back or not (quoted and os.path.isdir(path)):
+            unread = True
+    return mk_cwd(path, True, unread or (lost and not os.path.isabs(t)))
 
 
 def folder(target: str, cur: str) -> Cwd:
@@ -646,7 +665,7 @@ def classify_plain(tokens: list[str], cwd: str, depth: int = 0, command_env: boo
         while i < len(rest):
             a = rest[i]
             if a == "-C" and i + 1 < len(rest):
-                gcwd = folder(rest[i + 1], gcwd)
+                gcwd = folder(str(rest[i + 1]) if depth else rest[i + 1], gcwd)  # inside another shell quotes may differ
                 i += 2
             elif a.startswith("-C") and len(a) > 2:
                 gcwd = folder(a[2:], gcwd)
@@ -882,6 +901,13 @@ def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -
         if not toks:
             continue
         b = base(toks[0])
+        if b in CD_WORDS and len(toks) > 1:
+            last = tokenize(drop_redirects(seg))[-1]
+            if isinstance(last, Quoted) and last.startswith(toks[-1]):
+                toks[-1] = last  # clean_tokens took the closing brace of a quoted `b{x}` for a group
+            # a nested command may be quoted for another shell, and PowerShell reads `[` in a cd target as a pattern
+            nested = depth or ("<<" in command and re.search(r"(?i)\b(?:pwsh|powershell|cmd)\b", command))
+            toks = [str(t) if nested or ("[" in t and not getattr(cwd, "posix", False)) else t for t in toks]
         if plain and b in ("cd", "pushd", "set-location", "sl", "chdir") and len(toks) > 1:
             vals = [t for t in toks[1:] if not is_flag(t)]
             if len(vals) > 1 and vals[0].lower() == "/d":
@@ -907,19 +933,42 @@ def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -
 def findings_of(command: str, cwd: Cwd) -> list[tuple]:
     """Two readings of one command, and a finding of either counts. The strict one knows a word or a folder nobody can
     read; the plain one takes a substitution for an ordinary word (`npm $(echo exec) eslint` runs eslint) and a folder as
-    it is written. So the strict reading can only add refusals."""
-    found = analyze(command, cwd)
+    it is written. So the strict reading can only add refusals. A leading `cd "$(git rev-parse --show-toplevel)"` is taken
+    off first and the rest is judged in that folder, still as one part of a longer command."""
+    top = TOP_CD_RE.match(command)
+    # an unquoted single `&` may leave the cd in a background shell
+    alone = top and not re.search(r"(?<![&>])&(?![&>])", re.sub(r"""\"[^"]*\"|'[^']*'""", "q", top["rest"]))
+    where = _top_folder(cwd) if alone else None
+    if where is not None:
+        command, cwd = top["rest"], where
+    found = analyze(command, cwd, 0, where is not None)
     plain = mk_cwd(str(cwd), cwd.given)
     plain.plain = True
-    return found + [f for f in analyze(command, plain) if f not in found]
+    return found + [f for f in analyze(command, plain, 0, where is not None) if f not in found]
+
+
+def _top_folder(cwd: Cwd) -> Cwd | None:
+    """What `git rev-parse --show-toplevel` prints in the session folder, or None when git gives no folder in time or
+    the shell may go elsewhere."""
+    import _agentio
+    done = _agentio.run_git(["rev-parse", "--show-toplevel"], cwd=str(cwd), timeout=TOP_TIMEOUT_S)
+    path = done.stdout.strip()
+    if done.returncode != 0 or not path or not os.path.isdir(path):
+        return None
+    if "[" in path and not cwd.posix:  # a pattern for PowerShell, which may go to another folder
+        return None
+    top = mk_cwd(os.path.normpath(path), True)
+    top.posix = cwd.posix
+    return top
 
 
 # ---- R2: ledger ----------------------------------------------------------------------------------------------------
 
 MISSING_LEDGER = "harness installed but ledger missing"
-UNREAD_FOLDER = ("after popd, a cd without a target, a cd or git -C with a variable, a substitution or a glob, or inside "
-                 "$(...) after a cd")
+UNREAD_FOLDER = ("for example after popd, a cd without a target or with two, `cd -`, `cd ~user`, a cd or git -C with a "
+                 "variable, a substitution or a glob, or inside $(...) after a cd")
 GIT_FAILED = "git could not be run or timed out"  # or failed without saying what the folder is
+TOP_TIMEOUT_S = 3.0  # the git call of _top_folder, a part of the push budget
 PUSH_BUDGET_S = 25.0  # all git calls of one push decision together; the client kills the hook after 30 s
 _push_deadline: list[float] = []  # set while decide() judges a push
 _push_late: list[str] = []  # the git calls of this decision that ran out of time
@@ -1339,6 +1388,8 @@ def _judge(data: dict) -> str | None:
         return None
     agent = str(data.get("agent_type") or "")
     cwd = mk_cwd(str(data.get("cwd") or os.getcwd()), False)
+    cwd.posix = _agentio.shell_kind(data) == "bash"
+    deadline = time.monotonic() + PUSH_BUDGET_S
     findings = findings_of(command, cwd)
     for kind, detail, fcwd in findings:
         if kind == "full-test":
@@ -1363,7 +1414,6 @@ def _judge(data: dict) -> str | None:
         if kind == "py-script-test" and agent and agent not in TEST_AGENTS:
             return (f"{RULE4}: running a test script is allowed only for the main session or a test agent, not for the "
                     f"subagent `{agent}`. " + ALTERNATIVE)
-    deadline = time.monotonic() + PUSH_BUDGET_S
     for kind, detail, fcwd in findings:
         if kind in ("push", "pr-create"):
             _push_deadline[:] = [deadline]

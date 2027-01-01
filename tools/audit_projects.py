@@ -350,13 +350,13 @@ def load_json(p: Path):
 
 
 def registered_handlers(cfg: dict, event: str, tool: str | None):
-    """Handlers of `event` whose matcher fits `tool` (matcher absent or empty matches all)."""
+    """Handlers of `event` whose matcher fits `tool` by Claude Code's own rule (matcher absent or empty matches all)."""
     out = []
     for g in (cfg or {}).get("hooks", {}).get(event, []) or []:
         m = g.get("matcher")
         if tool is not None and m not in (None, "", "*"):
             try:
-                if not re.fullmatch(m, tool):
+                if not installer._claude_matches(m, tool):
                     continue
             except re.error:
                 continue

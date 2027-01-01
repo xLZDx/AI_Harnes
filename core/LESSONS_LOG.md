@@ -1619,3 +1619,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the open sprint was seen and mentioned, but the order of delivery was not settled before the regression started.
 - Layer that missed it: author; the ledger's delivery-scope command caught it.
 - Rule: when another sprint of the same repository is done and waits for delivery, let it merge first and start the long regression on top of it. Two sprints also take backlog numbers at the same time: compare the numbers before merging.
+
+## 2027-01-01 — HK-FOLDERS: a second way to reach a value skipped the rule of the first (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the rule "PowerShell reads `[` in a cd target as a pattern" was measured and added where a typed target is read. The new top-folder form gets its path from git and did not pass that place, so the same path was accepted there. Both reviewers found it before the commit.
+- Root cause: the rule was tied to the word in the command, not to the path the shell receives.
+- Layer that missed it: author and the generated comparison (no repository with `[` in its name); the reviewers caught it.
+- Rule: when a guard gets a new source for a value, list the rules the old source applies to that value and apply each of them, or say why not.

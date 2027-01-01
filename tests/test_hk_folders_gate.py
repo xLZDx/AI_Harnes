@@ -1,0 +1,575 @@
+"""HK-FOLDERS-1: `cd "$(git rev-parse --show-toplevel)"` and quoted folders with [ ], { } or !x! in the gate
+harness/hooks/rules_gate.py.
+
+Expected results come from the task's acceptance criteria. The fixtures are those of tests/test_hk_tails_gate.py,
+tests/test_hk_push_remote.py and tests/test_hk_noderun.py; the gate's `decide` is called in process."""
+import contextlib
+import functools
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+TESTS = Path(__file__).resolve().parent
+
+
+def _load(name, file):
+    spec = importlib.util.spec_from_file_location(name, TESTS / file)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+tails = _load("folders_tails", "test_hk_tails_gate.py")
+push, node = tails.push, tails.node
+h, gate, agentio, s46 = tails.h, tails.gate, tails.agentio, tails.s46
+
+AGENT = "tdd-guide"
+SUITE = "would run a whole test suite"
+ONLY = "may be run only by"
+TOP = 'cd "$(git rev-parse --show-toplevel)"'
+NAMED = "npx vitest run a.test.ts"  # a bare name is a test file only in a folder the gate knows and that holds it
+NODE = "node --test a.test.mjs"
+PR = "gh pr create --title t --body b"
+SHELLS = ("bash", "powershell", "codex")
+
+
+def payload(command, cwd, agent=AGENT, shell="bash"):
+    data = {"tool_name": "PowerShell" if shell == "powershell" else "Bash", "cwd": str(cwd), "agent_type": agent,
+            "tool_input": {"command": command}}
+    if shell == "codex":
+        data["turn_id"] = "turn-1"  # Codex on Windows runs PowerShell under the tool name Bash
+    return data
+
+
+def decide(command, cwd, agent=AGENT, shell="bash"):
+    return gate.decide(payload(command, cwd, agent, shell))
+
+
+def allowed(commands, cwd, agent=AGENT, shells=("bash",)):
+    bad = [(s, c, r[:260]) for c in commands for s in shells for r in [decide(c, cwd, agent, s)] if r is not None]
+    assert not bad, bad
+
+
+def refused(commands, cwd, needle="", agent=AGENT, shells=("bash",)):
+    bad = [(s, c, r and r[:260]) for c in commands for s in shells for r in [decide(c, cwd, agent, s)]
+           if r is None or needle not in r]
+    assert not bad, bad
+
+
+def approve(repo, approved):
+    (repo / ".harness").mkdir(exist_ok=True)
+    approval = {"head": h.head(repo) if approved else "0" * 40, "request_id": "r", "reply_id": "reply-1"}
+    (repo / ".harness" / "ledger.json").write_text(json.dumps({"sprints": [], "approval": approval}), encoding="utf-8")
+
+
+def repository(path, approved, tests=True):
+    path.mkdir(parents=True, exist_ok=True)
+    h.new_repo(path)
+    approve(path, approved)
+    if tests:
+        for name in ("a.test.ts", "a.test.mjs"):
+            (path / name).write_text("", encoding="utf-8")
+    return path
+
+
+def refused_for_the_approval(command, cwd, shell="bash"):
+    """The pull request was judged for a readable folder whose ledger holds no approval of its HEAD."""
+    reason = decide(command, cwd, AGENT, shell)
+    assert reason and "Missing: " in reason and "approval is bound to 000000000000" in reason, (shell, command, reason)
+
+
+def unreadable_pr(commands, cwd, shells=("bash",)):
+    bad = []
+    for command in commands:
+        for shell in shells:
+            reason = decide(command, cwd, AGENT, shell)
+            if not (reason and (tails.FOLDER in reason or "cannot be resolved to a git repository" in reason)):
+                bad.append((shell, command, reason and reason[-300:]))
+    assert not bad, bad
+
+
+# ---- the top folder of the session repository ------------------------------------------------------------------------
+
+SEPARATORS = (" && ", "; ", "\n", "\r\n", " ;", "&&")
+
+
+@functools.lru_cache(maxsize=None)
+def top(approved):
+    """A repository whose test files stand in its top folder only, with the session folder `sub` below it."""
+    repo = repository(h.fresh("hk_folders_top") / "repo", approved)
+    (repo / "sub").mkdir()
+    return repo, repo / "sub"
+
+
+def test_top_control_without_the_cd_the_file_is_not_in_the_session_folder():
+    _repo, sub = top(True)
+    refused((NAMED,), sub, SUITE)
+
+
+def test_top_a_named_test_by_a_test_agent_is_allowed_after_each_separator():
+    _repo, sub = top(True)
+    allowed([TOP + sep + NAMED for sep in SEPARATORS], sub, shells=SHELLS)
+    allowed((f"{TOP} && {NODE}", f"  {TOP} && {NAMED}"), sub)
+
+
+def test_top_the_same_named_test_is_refused_for_the_main_session_and_a_reviewer():
+    _repo, sub = top(True)
+    for agent in ("", "code-reviewer"):
+        refused([TOP + sep + NAMED for sep in SEPARATORS[:3]], sub, ONLY, agent)
+
+
+def test_top_a_whole_suite_is_refused_for_everyone():
+    _repo, sub = top(True)
+    for agent in ("", AGENT, "code-reviewer"):
+        refused([TOP + sep + suite for sep in SEPARATORS[:3] for suite in ("npm test", "npx vitest run", "node --test",
+                                                                            "pytest")], sub, "", agent, SHELLS)
+
+
+def test_top_a_pull_request_is_judged_for_that_repository():
+    _repo, sub = top(True)
+    allowed([TOP + sep + PR for sep in SEPARATORS], sub, shells=SHELLS)
+    _repo, sub = top(False)
+    for sep in SEPARATORS[:3]:
+        refused_for_the_approval(TOP + sep + PR, sub)
+
+
+def test_top_of_a_repository_whose_name_holds_a_bracket():
+    repo = repository(h.fresh("hk_folders_topb") / "a[id]", True)
+    (repo / "sub").mkdir()
+    allowed((f"{TOP} && {NAMED}", f"{TOP} && {PR}"), repo / "sub")
+
+
+def test_top_every_other_form_stays_unreadable():
+    """The session folder is the approved top folder with the test file: any guess at the folder would allow."""
+    repo, _sub = top(True)
+    sub = "$(git rev-parse --show-toplevel)"
+    prefixes = (
+        f"echo a && {TOP} && ", f"true; {TOP}; ", f"true\n{TOP}\n",
+        'cd "$(pwd)" && ', 'cd "$(git rev-parse --show-superproject-working-tree)" && ',
+        'cd "$(git rev-parse --show-toplevel --quiet)" && ', 'cd "$(git rev-parse --quiet --show-toplevel)" && ',
+        'cd "$(git -C . rev-parse --show-toplevel)" && ', f'cd "{sub}/." && ', f'cd -P "{sub}" && ',
+        f"cd {sub} && ", "cd `git rev-parse --show-toplevel` && ", 'cd "`git rev-parse --show-toplevel`" && ',
+        f"cd '{sub}' && ", f"{TOP} extra && ", f"{TOP} || ", f"{TOP} | ", f"{TOP} & ",
+    )
+    refused([p + NAMED for p in prefixes], repo, SUITE)
+    unreadable_pr([p + PR for p in prefixes], repo)
+
+
+def test_top_a_pull_request_after_popd_is_refused():
+    repo, sub = top(True)
+    unreadable_pr((f"{TOP} && popd && {PR}", f"{TOP}; popd; {PR}", f"popd && {TOP} && {PR}"), sub)
+
+
+def test_top_a_session_folder_outside_a_repository_is_refused():
+    outside = h.fresh("hk_folders_norepo")
+    for name in ("a.test.ts", "a.test.mjs"):
+        (outside / name).write_text("", encoding="utf-8")
+    assert subprocess.run(["git", "-C", str(outside), "rev-parse", "--git-dir"], capture_output=True).returncode != 0
+    allowed((NAMED,), outside)  # control: the file is there
+    refused((f"{TOP} && {NAMED}", f"{TOP}; {NAMED}"), outside, SUITE)
+    unreadable_pr((f"{TOP} && {PR}",), outside)
+
+
+def test_top_a_failed_or_late_git_call_is_refused():
+    repo, _sub = top(True)
+    answers = {"code 128": (128, ""), "timed out": (124, ""), "no git": (127, ""),
+               "failed with a good path": (1, str(repo) + "\n"), "empty": (0, ""),
+               "a folder that does not exist": (0, str(repo / "gone") + "\n")}
+    bad = []
+    for label, (code, text) in answers.items():
+        for command in (f"{TOP} && {NAMED}", f"{TOP} && {PR}"):
+            hit = []
+
+            def run_git(real, args, cwd, timeout):
+                if list(args) == ["rev-parse", "--show-toplevel"] and not hit:  # the first call only
+                    hit.append(timeout)
+                    return subprocess.CompletedProcess(["git", *args], code, text, "simulated")
+                return real(args, cwd=cwd, timeout=timeout)
+
+            with tails.patched_git(run_git):
+                reason = decide(command, repo)
+            if not (hit and reason and (SUITE in reason or "cannot be resolved" in reason)):
+                bad.append((label, command, bool(hit), reason and reason[-250:]))
+    assert not bad, bad
+    allowed((f"{TOP} && {NAMED}", f"{TOP} && {PR}"), repo)  # the next decision is not affected
+
+
+# ---- a wholly quoted folder that exists ------------------------------------------------------------------------------
+
+LITERAL = ("a[id]", "b{x}", "c!x!")
+DECOY = {"a[id]": "ai", "b{x}": "b{x", "c!x!": "c"}  # what a pattern or a cut reading of the name would reach
+
+
+@functools.lru_cache(maxsize=None)
+def folders():
+    """One root with the repositories of LITERAL, approved under `good` and not under `bad`, each beside its decoy that
+    says the opposite. `session` is a repository without test files, approved or not."""
+    root = h.fresh("hk_folders")
+    for kind, approved in (("good", True), ("bad", False)):
+        for name in LITERAL:
+            repository(root / kind / name, approved)
+            repository(root / kind / DECOY[name], not approved, tests=False)
+    repository(root / "yes", True, tests=False)
+    repository(root / "no", False, tests=False)
+    return root
+
+
+def at(kind, name):
+    return (folders() / kind / name).as_posix()
+
+
+def forms(path):
+    return (f'cd "{path}" && ', f"cd '{path}' && ", f'cd "{path}"; ', f'cd "{path}"\n', f'pushd "{path}" && ')
+
+
+def unread_git_c(commands, cwd):
+    bad = []
+    for command in commands:
+        reason = decide(command, cwd)
+        if not (reason and (tails.FOLDER in reason or "cannot be resolved to a git repository" in reason)):
+            bad.append((command, reason and reason[-250:]))
+    assert not bad, bad
+
+
+def test_quoted_a_named_test_by_a_test_agent_is_allowed():
+    for name in LITERAL:
+        allowed([p + run for p in forms(at("good", name)) for run in (NAMED, NODE)], folders() / "no")
+
+
+def test_quoted_the_same_named_test_is_refused_for_the_main_session_and_a_reviewer():
+    for name in LITERAL:
+        for agent in ("", "code-reviewer"):
+            refused([p + NAMED for p in forms(at("good", name))[:2]], folders() / "no", ONLY, agent)
+
+
+def test_quoted_a_whole_suite_there_stays_refused():
+    for name in LITERAL:
+        refused([f'cd "{at("good", name)}" && {suite}' for suite in ("npm test", "npx vitest run", "node --test")],
+                folders() / "yes", SUITE)
+
+
+def test_quoted_a_pull_request_is_judged_for_the_named_folder_not_the_session_or_a_decoy():
+    root = folders()
+    for name in LITERAL:
+        allowed([p + PR for p in forms(at("good", name))], root / "no")
+        for prefix in forms(at("bad", name)):
+            refused_for_the_approval(prefix + PR, root / "yes")
+
+
+def test_quoted_braces_and_delayed_marks_are_literal_for_powershell_and_codex_too():
+    root = folders()
+    for name in ("b{x}", "c!x!"):
+        allowed((f'cd "{at("good", name)}"; {PR}', f'cd "{at("good", name)}"; {NAMED}',
+                 f"Set-Location '{at('good', name)}'; {PR}"), root / "no", shells=SHELLS)
+        for shell in SHELLS:
+            refused_for_the_approval(f'cd "{at("bad", name)}"; {PR}', root / "yes", shell)
+
+
+def test_quoted_a_bracket_cd_target_stays_refused_for_powershell_and_codex_on_windows():
+    root = folders()
+    assert os.name == "nt" and agentio.shell_kind(payload(PR, root, shell="codex")) == "powershell"
+    path = at("good", "a[id]")
+    prefixes = (f'cd "{path}"; ', f"cd '{path}' && ", f'Set-Location "{path}"; ', f"sl '{path}'; ",
+                f'pushd "{path}"; ', f'Set-Location -Path "{path}"; ')
+    unreadable_pr([p + PR for p in prefixes], root / "yes", ("powershell", "codex"))
+    refused([p + NAMED for p in prefixes], root / "yes", SUITE, shells=("powershell", "codex"))
+
+
+UNAPPROVED_PUSH = "approval head does not equal the outgoing source commit"
+DECOY_OF_PUSH = {"p[id]": "pi", "a[id]": "ai", "p{x}": "p{x", "c!x!": "c"}
+
+
+@functools.lru_cache(maxsize=None)
+def pushable(name):
+    """The push fixture of tests/test_hk_push_remote.py with its repository moved into a folder with that name, beside
+    a decoy repository with its own ledger."""
+    fx = s46.Fx("folders_push")
+    parent = h.fresh("hk_folders_pushdir")
+    moved = parent / name
+    fx.repo.rename(moved)
+    fx.repo = moved
+    fx.registry([{"projectId": "proj", "repoRoots": [str(moved)]}])
+    repository(parent / DECOY_OF_PUSH[name], False, tests=False)
+    return fx
+
+
+@contextlib.contextmanager
+def head_approval(fx, approved):
+    """The ledger of the named folder says `approved`, the ledger of its decoy says the opposite."""
+    decoy = fx.repo.parent / DECOY_OF_PUSH[fx.repo.name]
+    fx.ledger["approval"]["head"] = fx.sha if approved else "0" * 40
+    fx.save()
+    approve(decoy, not approved)
+    try:
+        yield
+    finally:
+        fx.ledger["approval"]["head"] = fx.sha
+        fx.save()
+
+
+def push_decide(fx, command, shell="bash", cwd=None):
+    state = {"HARNESS_PM_BRIDGE_ROOT": str(fx.pm), "HARNESS_HOOK_STATE": str(fx.pm / "hookstate"),
+             "HARNESS_PM_BRIDGE_MESSAGES": str(fx.pm / "state" / "messages.jsonl")}
+    before = {key: os.environ.get(key) for key in state}
+    os.environ.update(state)
+    try:
+        return decide(command, cwd or folders() / "no", AGENT, shell)
+    finally:
+        for key, value in before.items():
+            os.environ.pop(key, None) if value is None else os.environ.update({key: value})
+
+
+def test_quoted_git_c_push_is_judged_for_the_named_folder():
+    for name in DECOY_OF_PUSH:
+        fx = pushable(name)
+        path, rest = fx.repo.as_posix(), fx.good()[4:]
+        commands = [(f'git -C "{path}" {rest}', s) for s in SHELLS]
+        commands += [(f'git -C "{fx.repo}" {rest}', "powershell"), (f"git -C '{path}' {rest}", "bash")]
+        with head_approval(fx, True):  # the session folder `no` holds no approval
+            for command, shell in commands:
+                reason = push_decide(fx, command, shell)
+                assert reason is None, (name, shell, command, reason)
+        with head_approval(fx, False):  # the session folder `yes` does
+            for command, shell in commands:
+                reason = push_decide(fx, command, shell, folders() / "yes")
+                assert reason and UNAPPROVED_PUSH in reason, (name, shell, command, reason)
+
+
+def test_quoted_a_push_after_cd_is_read_and_refused_only_as_a_compound_command():
+    """A push after cd is a compound command, which the gate never accepts, whatever the folder."""
+    for name in ("p[id]", "p{x}"):
+        fx = pushable(name)
+        with head_approval(fx, True):
+            reason = push_decide(fx, f'cd "{fx.repo.as_posix()}" && {fx.good()}')
+        assert reason and "compound push" in reason, (name, reason)
+        assert "cannot be resolved" not in reason and tails.FOLDER not in reason, (name, reason)
+
+
+def test_quoted_a_closing_brace_at_the_end_of_a_target_inside_parentheses():
+    root = folders()
+    good, bad = at("good", "b{x}"), at("bad", "b{x}")
+    for shape in ('(cd "{p}" && {c})', '( cd "{p}"; {c} )', "(cd '{p}' && {c})", '{{ cd "{p}"; {c}; }}',
+                  '(cd "{p}"\n{c}\n)'):
+        allowed((shape.format(p=good, c=NAMED), shape.format(p=good, c=PR)), root / "no")
+        refused_for_the_approval(shape.format(p=bad, c=PR), root / "yes")
+
+
+def test_quoted_a_folder_that_does_not_exist_is_refused():
+    root = folders()
+    for name in ("z[id]", "z{x}", "z!x!"):
+        path = (root / "good" / name).as_posix()
+        refused((f'cd "{path}" && {NAMED}',), root / "good" / "a[id]", SUITE)
+        unreadable_pr((f'cd "{path}" && {PR}',), root / "yes")
+        unread_git_c((f'git -C "{path}" push',), root / "yes")
+
+
+def test_quoted_an_unquoted_or_partly_quoted_word_is_refused():
+    root = folders()
+    base = (root / "good").as_posix()
+    words = []
+    for name in LITERAL:
+        words += [f"{base}/{name}", f'{base}/"{name}"', f'"{base}"/{name}', f'"{base}/"{name}',
+                  f'"{base}/{name[0]}"{name[1:]}', f"'{base}/'{name}"]
+    refused([f"cd {w} && {NAMED}" for w in words], root / "good" / "a[id]", SUITE)
+    unreadable_pr([f"cd {w} && {PR}" for w in words], root / "yes")
+    unread_git_c([f"git -C {w} push" for w in words], root / "yes")
+
+
+def test_quoted_a_command_nested_in_another_shell_or_a_substitution_is_refused():
+    root = folders()
+    for name in LITERAL:
+        path = at("good", name)
+
+        def nested(c):
+            return (f"bash -c 'cd \"{path}\" && {c}'", f"bash -c \"cd '{path}' && {c}\"",
+                    f"sh -c 'cd \"{path}\" && {c}'",
+                    f"bash -c \"bash -c 'cd \\\"{path}\\\" && {c}'\"",
+                    f'echo $(cd "{path}" && {c})', f'x=$(cd "{path}" && {c})', f'echo `cd "{path}" && {c}`')
+
+        refused(nested(NAMED), root / "good" / name)
+        refused(nested(PR), root / "yes")
+        unread_git_c((f"bash -c 'git -C \"{path}\" push'", f'bash -c "git -C \'{path}\' push"',
+                      f'echo $(git -C "{path}" push)'), root / "yes")
+
+
+# two nested shells with escaped quotes: not read by the gate before this sprint either, B250
+
+
+def test_quoted_a_target_that_also_holds_an_expansion_or_glob_is_refused():
+    root = h.fresh("hk_folders_mixed")
+    real = ("a[id]$V", "a[id]%V%", "a[id]`v`", "b{x}$V", "b{x}%V%", "b{x}`v`", "c!x!$V", "c!x!%V%")
+    for name in real:  # the folders exist, so only the rule about the other character can refuse
+        repository(root / name, True)
+    repository(root / "a[id]", True)
+    targets = [f"{root.as_posix()}/{name}" for name in real]
+    targets += [f"{root.as_posix()}/{name}" for name in ("a[id]*", "a[id]?", "a[id]/$V", "a[id]/$(pwd)", "*/a[id]")]
+    session = folders() / "yes"
+    refused([f'cd "{t}" && {NAMED}' for t in targets], root / "a[id]", SUITE)
+    unreadable_pr([f'cd "{t}" && {PR}' for t in targets], session)
+    unread_git_c([f'git -C "{t}" push' for t in targets], session)
+
+
+# ---- recorded decision: behaviour unchanged ---------------------------------------------------------------------------
+
+def test_kept_a_session_folder_with_a_percent_or_a_backtick_is_a_known_folder():
+    for name in ("p%V%q", "p`v`q", "50%"):
+        real = h.fresh("hk_folders_kept") / name
+        (real / "sub").mkdir(parents=True)
+        for folder in (real, real / "sub"):
+            (folder / "a.test.ts").write_text("", encoding="utf-8")
+        allowed((NAMED, f"cd sub && {NAMED}"), real, shells=SHELLS)
+
+
+def test_kept_the_value_of_a_common_parameter_is_not_the_folder_of_cd():
+    """Only `Stop` holds s.test.ts, only `sub` holds a.test.ts."""
+    cwd = h.fresh("hk_folders_common")
+    (cwd / "sub").mkdir()
+    (cwd / "Stop").mkdir()
+    (cwd / "sub" / "a.test.ts").write_text("", encoding="utf-8")
+    (cwd / "Stop" / "s.test.ts").write_text("", encoding="utf-8")
+    after = ("cd sub -ErrorAction Stop", "Set-Location sub -ea Stop")
+    allowed([f"{cd}; {NAMED}" for cd in after], cwd, shells=("powershell",))
+    every = (*after, "Set-Location -ErrorAction Stop sub", "Set-Location -ErrorAction Stop -Path sub")
+    refused([f"{cd}; npx vitest run s.test.ts" for cd in every], cwd, SUITE, shells=("powershell",))
+
+
+# ---- a special name that steps back over a named segment -------------------------------------------------------------
+
+def test_back_a_quoted_target_that_steps_back_over_a_named_segment_is_refused():
+    root = folders()
+    base = (root / "good").as_posix()
+    targets = [f"{base}/nope{{x}}/../b{{x}}", f"{base}/a[id]/..", f"{base}/a[id]/../b{{x}}", f"{base}/b{{x}}/../a[id]",
+               f"{base}/nope/../c!x!", "nope{x}/../b{x}", "a[id]/..", "a[id]\\..\\a[id]"]
+    refused([f'cd "{t}" && {run}' for t in targets for run in (NAMED, NODE)], root / "good", SUITE)
+    unreadable_pr([f'cd "{t}" && {PR}' for t in targets], root / "good" / "a[id]")
+    unread_git_c([f'git -C "{t}" push' for t in targets], root / "good")
+
+
+def test_back_a_leading_step_back_still_works():
+    root = folders()
+    session = root / "no"
+    for name in LITERAL:
+        allowed((f'cd "../good/{name}" && {NAMED}', f'cd "../good/{name}" && {PR}'), session)
+        refused_for_the_approval(f'cd "../bad/{name}" && {PR}', root / "yes")
+    allowed((f'cd "../../good/a[id]" && {NAMED}',), root / "bad" / "a[id]")
+
+
+# ---- PowerShell and a top folder with `[` ----------------------------------------------------------------------------
+
+def top_named(name):
+    repo = repository(h.fresh("hk_folders_topn") / name, True)
+    (repo / "sub").mkdir()
+    return repo / "sub"
+
+
+def test_top_with_a_bracket_is_refused_for_powershell_and_codex_and_judged_for_bash():
+    sub = top_named("a[id]")
+    allowed((f"{TOP}; {NAMED}", f"{TOP}; {PR}"), sub)
+    refused((f"{TOP}; {NAMED}", f"{TOP} && {NAMED}", f"{TOP}\n{NAMED}"), sub, SUITE, shells=("powershell", "codex"))
+    unreadable_pr((f"{TOP}; {PR}", f"{TOP} && {PR}"), sub, ("powershell", "codex"))
+
+
+def test_top_with_braces_is_judged_for_every_shell():
+    allowed((f"{TOP}; {NAMED}", f"{TOP}; {PR}"), top_named("b{x}"), shells=SHELLS)
+
+
+# ---- a single `&` in the rest of the line ----------------------------------------------------------------------------
+
+def test_amp_a_background_command_after_the_top_cd_is_not_followed():
+    repo = repository(h.fresh("hk_folders_amp") / "outer" / "repo", True)
+    (repo.parent / "a.test.mjs").write_text("", encoding="utf-8")  # where `cd ..` from the top would lead
+    sub = repo / "sub"
+    sub.mkdir()
+    allowed((f"{TOP} && {NODE}", f"{TOP} && {NAMED}"), repo)
+    refused((f"{TOP} && true & cd .. && {NODE}",), sub, SUITE)
+    for agent in (AGENT, ""):
+        refused((f"{TOP} && true & {NAMED}", f"{TOP} && {NAMED} & true", f"{TOP}; {NAMED} &"), sub,
+                "", agent, SHELLS)
+    unreadable_pr((f"{TOP} && true & {PR}", f"{TOP} && {PR} &"), sub)
+
+
+def test_amp_redirections_and_double_ampersand_do_not_matter():
+    _repo, sub = top(True)
+    allowed([f"{TOP} && {NAMED} {redirect}" for redirect in ("2>&1", ">&2", "> out.log 2>&1")], sub)
+    allowed((f"{TOP} && {NAMED} && echo done", f"{TOP}; {PR} 2>&1"), sub)
+
+
+def test_amp_inside_quotes_does_not_stop_the_top_folder_form():
+    titles = ('--title "R&D"', "--title 'R&D'", '--title "a & b" --body "x&y"')
+    for approved in (True, False):
+        _repo, sub = top(approved)
+        for title in titles:
+            for command in (f"{TOP} && gh pr create {title}", f"{TOP}; gh pr create {title}"):
+                if approved:
+                    allowed((command,), sub, shells=SHELLS)
+                else:
+                    refused_for_the_approval(command, sub)
+    _repo, sub = top(True)  # approved: following the cd would allow
+    unreadable_pr([f"{TOP} && gh pr create {title}{tail}" for title in titles for tail in (" &", " & true")], sub)
+
+
+# ---- a heredoc fed to another shell ----------------------------------------------------------------------------------
+
+def test_heredoc_a_bracket_cd_fed_to_powershell_or_cmd_is_not_read_literally():
+    session = h.fresh("hk_folders_heredoc")
+    for folder in (session, session / "a[id]"):
+        folder.mkdir(exist_ok=True)
+        (folder / "a.test.mjs").write_text("", encoding="utf-8")
+    allowed((f'cd "a[id]" && {NODE}',), session)  # control: the same lines in the session's bash are read
+    commands = [f"{start} <<{mark}\ncd \"a[id]\"\n{NODE}\nEOF"
+                for start in ("pwsh -Command -", "pwsh", "powershell -Command -", "powershell.exe -Command -", "cmd",
+                              "cmd.exe")
+                for mark in ("'EOF'", "EOF", '"EOF"')]
+    for agent in (AGENT, ""):
+        refused(commands, session, "", agent)
+    refused(commands, session, SUITE)
+
+
+# ---- the git call of the top-folder form counts against the push budget ----------------------------------------------
+
+def pr_with_a_clock(used):
+    """(reason, time limits of the git calls after the top-folder call) of a pull request whose top-folder call takes
+    `used` seconds of a faked clock."""
+    _repo, sub = top(True)
+    now, limits, calls, real_time = [1000.0], [], [], gate.time
+
+    def run_git(real, args, cwd, timeout):
+        first = not calls
+        calls.append(list(args))
+        done = real(args, cwd=cwd, timeout=None)
+        if first:
+            assert list(args) == ["rev-parse", "--show-toplevel"], args
+            now[0] += used
+        else:
+            limits.append(timeout)
+        return done
+
+    gate.time = types.SimpleNamespace(monotonic=lambda: now[0], strftime=real_time.strftime)
+    try:
+        with tails.patched_git(run_git):
+            reason = decide(f"{TOP} && {PR}", sub)
+    finally:
+        gate.time = real_time
+    return reason, limits
+
+
+def test_budget_later_git_calls_get_only_what_the_top_folder_call_left():
+    budget = 25.0
+    for used in (0.0, 2.0, 22.0, 24.0):
+        reason, limits = pr_with_a_clock(used)
+        assert reason is None and limits, (used, reason, limits)
+        assert all(t is not None and 0 < t <= budget - used for t in limits), (used, limits)
+
+
+def test_budget_used_up_by_the_top_folder_call_refuses_the_pull_request():
+    reason, limits = pr_with_a_clock(26.0)
+    assert reason and "ran out of time" in reason and not limits, (reason, limits)
+
+
+if __name__ == "__main__":
+    raise SystemExit(h.run_all(globals(), workers=4))
