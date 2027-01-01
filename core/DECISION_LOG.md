@@ -2505,3 +2505,8 @@ Reviews of the round 1 fix (rules_gate.py 0d005c36, _pm_approval.py 5ba0c711): c
 
 The regression at 9a759a4 was green (26 files, exit 0). While it ran, another session merged PR #54 (HK-REPORT, main at 09b94f03): tools/report.py, tools/plan_ledger.py, three report tests, logs and backlog. This sprint changes harness/hooks and tools/build.py, so no code conflict. Both sides had taken B244 and B245; the rows of this sprint are B248 and B249 now. The logs keep the entries of both sides byte by byte.
 On the merged head the sprint's seven recorded files run again together with the three report tests. The 19 plain files are not repeated: harness/, tools/ledger.py and tools/build.py are the same as at 9a759a4.
+
+## 2027-01-01 — HK-TAILS delivered and installed
+
+GPT-PM round 2: APPROVE at cbfa93f0f350bcf67d90df089d3b382512301b40 without open findings (request 61318707-8006-4c34-b45c-85d5a4c8d71d, reply 7f0d54e7-3420-4974-a6ab-88e105f3f06e). Pushed to hk-tails, PR #55, merged at the approved head on 2027-01-01T01:17:13Z as 636785c2734ea79d44d97cbb4c8706b908c5186e; auto-merge was not used. The merged tree equals the approved tree.
+Before the installation the installed rules_gate.py of Claude, Codex and Antigravity equalled the old source. Installed for all three (Antigravity runtime v-1798766262-36620); snapshots D:/Backup/harness-snap-20270101-tails-claude, -codex and -antigravity. The audit shows claude, codex, cline and antigravity as current. Probed through the registered commands: one process per GPT-PM message, a request with two HEAD lines is refused, a good one and plain text pass; `npm run test,x` is refused and `npm run build,test` allowed in all three copies.

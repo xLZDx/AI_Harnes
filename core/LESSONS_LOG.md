@@ -1611,3 +1611,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the comparison looked at refused or allowed, not at the kind of the refusal.
 - Layer that missed it: author, tests, internal reviewers.
 - Rule: an additional check runs after the old one and only when the old one has no answer; compare the old and the new classification itself, not only the final decision.
+
+## 2027-01-01 — HK-TAILS: the target moved again during a long regression (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: main moved during the half-hour regression for the second evening in a row, with a second sprint of this repository open in the ledger the whole time. The merged head needed a new run, two reviews and a shorter regression.
+- Root cause: the open sprint was seen and mentioned, but the order of delivery was not settled before the regression started.
+- Layer that missed it: author; the ledger's delivery-scope command caught it.
+- Rule: when another sprint of the same repository is done and waits for delivery, let it merge first and start the long regression on top of it. Two sprints also take backlog numbers at the same time: compare the numbers before merging.
