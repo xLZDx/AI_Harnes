@@ -899,34 +899,42 @@ def strip_case(toks: list[str]) -> list[str]:
 PS_COMMON_RE = re.compile(r"-(?:ea|wa|ev|wv|(?:error|warning|information|progress)(?:action|variable))", re.I)
 CD_WORDS = ("cd", "pushd", "popd", "set-location", "pop-location", "sl", "chdir")
 CD_WORD_RE = re.compile(r"(?i)\b(?:push-location|" + "|".join(CD_WORDS) + r")\b")
+# what may move the shell without a cd word, or build one: a variable, a substitution or a backtick, a brace expansion, a
+# drive alone (PowerShell), env or sudo with an option (-C), SetLocation, a text or a file run in this shell
+MOVE_RE = re.compile(r"(?im)[$`]|\{\S|(?<!\w)[a-z]:(?![\\/\w])|\b(?:env|sudo)(?:\.exe)?\s+-|setlocation"
+                     r"|(?<![\w./-])(?:source|eval|alias|iex|invoke-expression)(?![\w./-])|\.ps1\b|(?<![\w./\\-])\.(?:[ \t]+[^\s;|&)]|['\"])")
 FIRST_CD_RE = re.compile(r"""[ \t\n]*(?:(?P<open>\(|\{(?=[ \t\n]))[ \t\n]*)?(?P<verb>[A-Za-z-]+)[ \t]+(?:"[^"`$\n]*(?<!\\)"|'[^'\n]*')[ \t]*"""
                          r"(?P<end>&&|;|\r?\n)")
 
 
-def _background(text: str) -> bool:
-    """Whether an `&` other than `&&` and `2>&1` stands in the text as written. Quotes and comments are not told apart
-    here, so an `&` in one of them counts too: taking quoted text out first can hide a real one."""
-    return "&" in re.sub(r"(?<![\\`])&&|(?<![\\\S])[12]?>&[12](?![^\s;|)])", "", text)
+def _stays(rest: str, end: str, posix: bool) -> bool:
+    """Whether the shell surely stays in the folder of the first cd for all of `rest`; the one check for both forms of a
+    followed cd. Only plain text may follow: no other cd word, also not split by quotes or escapes (`c\\d`), nothing of
+    MOVE_RE, and no `&` but `&&` and `2>&1`, which could send the cd to the background. Quotes and comments are not told
+    apart: taking them out first can hide a real one. `end` is what ends the cd; some builds of bash take a CR there
+    for a part of the name."""
+    joined = re.sub(r"[\\`]\r?\n|[\\`'\"]", "", rest)
+    return not (any(r.search(t) for r in (CD_WORD_RE, MOVE_RE) for t in (rest, joined)) or (posix and "\r" in end)
+                or "&" in re.sub(r"(?<![\\`])&&|(?<![\\\S])[12]?>&[12](?![^\s;|)])", "", rest))
 
 
 def _moves_the_shell(command: str, posix: bool) -> bool:
     """Whether the text is one cd to a quoted folder that surely moves the shell of everything after it. It is read from
     the text as written, without a guess about quotes, comments, substitutions or heredocs: a cd word of this shell, the
-    folder and nothing else (an option or a redirection may stop the cd), then `;`, `&&` or a new line. After it stands,
-    in any form, no other cd word and no `&` but `&&` and `2>&1`, which could send the cd to the background. In bash a
-    bracket before the cd may close at the very end."""
+    folder and nothing else (an option or a redirection may stop the cd), then `;`, `&&` or a new line, and then only
+    what `_stays` allows. In bash a bracket before the cd may close at the very end."""
     first = FIRST_CD_RE.match(command)
     if not first:
         return False
     rest = command[first.end():].rstrip()
     if posix:
         pair = {"(": "()", "{": "{}"}.get(first["open"])
-        if first["verb"] not in ("cd", "pushd") or "\r" in first["end"] or (
+        if first["verb"] not in ("cd", "pushd") or (
                 pair and (rest[-1:] != pair[1] or sum(rest.count(c) for c in pair) != 1)):
             return False
     elif first["open"] or first["verb"].lower() not in CD_WORDS or first["verb"].lower().startswith("pop"):
         return False
-    return not (CD_WORD_RE.search(rest) or _background(rest))
+    return _stays(rest, first["end"], posix)
 
 
 def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -> list[tuple]:
@@ -993,9 +1001,7 @@ def findings_of(command: str, cwd: Cwd) -> list[tuple]:
     it is written. So the strict reading can only add refusals. A leading `cd "$(git rev-parse --show-toplevel)"` is taken
     off first and the rest is judged in that folder, still as one part of a longer command."""
     top = TOP_CD_RE.match(command)
-    # a single `&` may leave the cd in a background shell; before CR LF some builds of bash take the CR for a part of the name
-    sure = top and not _background(top["rest"]) and not (cwd.posix and "\r" in top["end"])
-    where = _top_folder(cwd) if sure else None
+    where = _top_folder(cwd) if top and _stays(top["rest"], top["end"], cwd.posix) else None
     if where is not None:
         command, cwd = top["rest"], where
     found = analyze(command, cwd, 0, where is not None)
@@ -1011,7 +1017,7 @@ def _top_folder(cwd: Cwd) -> Cwd | None:
     done = _agentio.run_git(["rev-parse", "--show-toplevel"], cwd=str(cwd), timeout=TOP_TIMEOUT_S)
     if done.returncode == 124:
         _top_late.append(True)
-    path = done.stdout.strip()
+    path = done.stdout.rstrip("\r\n")  # a space may belong to the name
     if done.returncode != 0 or not path or not _enters(path):
         return None
     if "[" in path and not cwd.posix:  # a pattern for PowerShell, which may go to another folder
@@ -1026,7 +1032,8 @@ def _top_folder(cwd: Cwd) -> Cwd | None:
 MISSING_LEDGER = "harness installed but ledger missing"
 UNREAD_FOLDER = ("for example after popd, a cd without a target or with two, `cd -`, `cd ~user`, a cd or git -C with a "
                  "variable, a substitution or a glob, a bash cd to a name with [ ], { } or !x! without ./ before it, or "
-                 "inside $(...) after a cd")
+                 "inside $(...) after a cd; after a cd to \"$(git rev-parse --show-toplevel)\" or to such a name only plain commands "
+                 "are read, without another cd, a variable, a backtick or a single &")
 GIT_FAILED = "git could not be run or timed out"  # or failed without saying what the folder is
 TOP_TIMEOUT_S = 15.0  # the git call of _top_folder, a part of the push budget; 10.7 s was measured on a loaded machine
 _top_late: list[bool] = []  # set when that call of this decision ran out of time

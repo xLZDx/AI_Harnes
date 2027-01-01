@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -1185,6 +1186,236 @@ def test_nul_a_target_or_session_step_with_a_nul_character_is_refused_without_an
     assert not bad, (len(bad), bad)
 
 
+# ---- a later cd word anywhere after a followed cd ---------------------------------------------------------------------
+
+FOLLOWED = (TOP, 'cd "./a{x}"')  # both followed forms; `../other` is the unapproved repository beside either folder
+# `@` is the later command. In every form the shell named runs it in another folder than the first cd went to
+LATER_BASH = ("command cd ../other && @", "echo \\<<X\ncd ../other\nX\n@", "true # '\ncd ../other\n# '\n@",
+              "c\\d ../other; @", 'c""d ../other; @', "'cd' ../other; @", "c\\\nd ../other; @")
+LATER_PS = ("Push-Location ../other; @", "Set-Location ../other; @", "sl ../other; @", "chdir ../other; @",
+            "c`d ../other; @", 'c""d ../other; @', "push`d ../other; @")
+PS_SHELLS_ = ("powershell", "codex")
+
+
+def later_worlds():
+    """((session, folder of the first cd, its `other`, the first cd), ...). The folder of the first cd is approved and
+    holds the test files, `../other` is an unapproved repository without them."""
+    root = h.fresh("hk_folders_later")
+    repo = repository(root / "top" / "repo", True)
+    (repo / "sub").mkdir()
+    other = repository(root / "top" / "other", False, tests=False)
+    session = repository(root / "literal" / "session", False, tests=False)
+    folder_ = repository(session / "a{x}", True)
+    beside = repository(session / "other", False, tests=False)
+    return (repo / "sub", repo, other, FOLLOWED[0]), (session, folder_, beside, FOLLOWED[1])
+
+
+def unread_later(session, commands, shells):
+    bad = []
+    for form in commands:
+        for shell in shells:
+            bad += not_refused_as_unread(form.replace("@", PR), session, shell)
+            bad += not_refused_as_unread(form.replace("@", NAMED), session, shell, SUITE)
+    assert not bad, (len(bad), bad[:6])
+
+
+def real_path(path):
+    return os.path.normcase(os.path.realpath(path))
+
+
+def in_real_pwsh(session, forms_):
+    """For each form, the folders its `@` printed in pwsh started in `session`."""
+    pwsh = shutil.which("pwsh")
+    if os.name != "nt" or pwsh is None:
+        raise h.Skip("no pwsh here")
+    lines = ["[Console]::OutputEncoding = [Text.Encoding]::UTF8",
+             "function Here { 'END ' + (Get-Location).ProviderPath }"]
+    for number, form in enumerate(forms_):
+        lines.append(f"'FORM {number}'\nSet-Location -LiteralPath '{session}'\n"
+                     f"try {{ Invoke-Expression @'\n{form.replace('@', 'Here')}\n'@ }} catch {{ }}")
+    script = h.fresh("hk_folders_laterps") / "flows.ps1"
+    script.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
+    done = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-File", str(script)], capture_output=True, text=True,
+                          encoding="utf-8", timeout=120)
+    ended = []
+    for line in done.stdout.splitlines():
+        if line.startswith("FORM "):
+            ended.append([])
+        elif line.startswith("END "):
+            ended[-1].append(real_path(line[4:]))
+    assert len(ended) == len(forms_), (done.stdout, done.stderr)
+    return ended
+
+
+def test_later_control_without_a_later_cd_both_followed_forms_are_judged_for_their_folder():
+    for session, _folder, _other, first in later_worlds():
+        allowed((f"{first}; {NAMED}", f"{first}; {PR}", f"{first} && {PR}"), session, shells=SHELLS)
+
+
+def test_later_a_cd_word_of_bash_after_a_followed_cd_leaves_the_folder_unread():
+    for session, _folder, other, first in later_worlds():
+        commands = [f"{first}; {later}" for later in LATER_BASH]
+        ran = in_real_bash(session, commands)
+        assert all(r == [real_path(other)] for r in ran), ran  # real bash runs `@` in the unapproved ../other
+        unread_later(session, commands, ("bash",))
+
+
+def test_later_a_cd_word_of_powershell_after_a_followed_cd_leaves_the_folder_unread():
+    for session, _folder, other, first in later_worlds():
+        commands = [f"{first}; {later}" for later in LATER_PS]
+        ran = in_real_pwsh(session, commands)
+        assert all(r == [real_path(other)] for r in ran), ran  # real pwsh runs `@` in the unapproved ../other
+        unread_later(session, commands, PS_SHELLS_)
+
+
+def test_later_a_cd_in_a_subshell_after_the_top_cd_is_not_followed():
+    """Only `sub` holds s.test.ts. Bash stays in the top folder, so judging in `sub` would allow what is not there."""
+    (session, repo, _other, _first), _literal_world = later_worlds()
+    (session / "s.test.ts").write_text("", encoding="utf-8")
+    command = f"{TOP}; (cd sub); @"
+    assert in_real_bash(session, (command,)) == [[real_path(repo)]]
+    refused((command.replace("@", "npx vitest run s.test.ts"),), session, SUITE)
+    unreadable_pr((command.replace("@", PR),), session)
+
+
+def test_later_a_plain_cd_or_the_word_cd_after_a_followed_cd_is_refused_as_the_accepted_price():
+    for session, folder_, _other, first in later_worlds():
+        (folder_ / "in").mkdir()
+        unread_later(session, [f"{first} && cd in && @"], SHELLS)
+        unreadable_pr((f'{first} && gh pr create --title "the cd fix"', f"{first}; {PR} # then cd back"), session, SHELLS)
+
+
+# ---- a move without a cd word after a followed cd --------------------------------------------------------------------
+
+SET_LOCATION = "$ExecutionContext.SessionState.Path.SetLocation('../other'); @"
+
+
+def test_move_env_and_a_cd_written_in_ansi_quotes_after_a_followed_cd_are_unread_in_bash():
+    for session, _folder, other, first in later_worlds():
+        ansi = f"{first}; $'\\143d' ../other; @"
+        env = [f'{first}; echo "END $(env {option} git rev-parse --show-toplevel)"'
+               for option in ("-C ../other", "--chdir=../other")]
+        ran = in_real_bash(session, (ansi, *env))
+        assert all(r == [real_path(other)] for r in ran), ran  # real bash runs the later command in ../other
+        commands = [ansi] + [f"{first}; {move} @" for move in ("env -C ../other", "env --chdir=../other",
+                                                               "sudo -D ../other")]
+        unread_later(session, commands, ("bash",))
+
+
+def test_move_a_drive_or_set_location_without_a_cd_word_is_unread_for_powershell_and_codex():
+    for session, folder_, other, first in later_worlds():
+        assert not str(folder_).upper().startswith("C:"), folder_  # control: `C:` is another drive here
+        moved, drive = in_real_pwsh(session, (f"{first}; {SET_LOCATION}", f"{first}; C:; @"))
+        assert moved == [real_path(other)], moved
+        assert len(drive) == 1 and drive[0].startswith(os.path.normcase("C:")), drive
+        drives = [f"{first}{sep}{drive_}{sep}@" for drive_ in ("D:", "C:", "z:") for sep in ("; ", "\n", "\r\n")]
+        unread_later(session, [f"{first}; {SET_LOCATION}", f"{first}; . {{ D: }}; @", f"{first}; if (1) {{ D: }}; @", *drives], PS_SHELLS_)
+
+
+def test_move_controls_env_assignments_and_a_drive_path_argument_are_still_followed():
+    for session, _folder, _other, first in later_worlds():
+        allowed((f"{first} && env A=1 {NODE}", f"{first} && NODE_ENV=test {NAMED}", f"{first} && echo D:/x/y && {NAMED}",
+                 f"{first} && gh pr create --title t --body-file D:/x/y"), session)
+        allowed((f"{first}; echo D:/x/y; {NAMED}", f"{first}; gh pr create --title t --body-file D:/x/y"), session,
+                shells=PS_SHELLS_)
+
+
+def test_time_the_check_of_the_text_after_a_cd_is_quick_on_long_input():
+    for piece in ("env ", "\n", " ", "a: ", "{", ". ", ";", "(", "a"):
+        text = (piece * 40000)[:40000]
+        for posix in (True, False):
+            start = time.process_time()  # the time of this process, not of the loaded machine
+            gate._stays(text, "&&", posix)
+            used = time.process_time() - start
+            assert used < 1.0, (piece, posix, used)
+
+
+# ---- only plain text after a followed cd ------------------------------------------------------------------------------
+
+# bash runs `@` in ../other after each of these; x.sh in the folder of the first cd holds `cd ../other`
+HIDDEN_MOVES = ("c$*d ../other; @", "c$()d ../other; @", "${x:-c}d ../other; @", "{cd,../other}; @", ". ./x.sh; @",
+                "source ./x.sh; @", "eval '. ./x.sh'; @", "if true; then . ./x.sh; fi; @", "! . ./x.sh; @",
+                "command . ./x.sh; @", "builtin . ./x.sh; @",
+                "time . ./x.sh; @", "A=1 . ./x.sh; @", "if . ./x.sh; then :; fi; @", ">log . ./x.sh; @")
+# refused the same way, no real shell asked: {c,}d fails in Git Bash, the others are PowerShell or plain variables
+REFUSED_TEXT = ("{c,}d ../other; @", "echo $(pwd); @", "echo $var; @", "echo $null; @", "echo `pwd`; @",
+                "echo x{a,b}; @", "alias z=c; @", "iex 'x'; @", "Invoke-Expression 'x'; @", ". ./x.ps1; @",
+                "for i in 1; do . ./x.sh; done; @", "if false; then :; else . ./x.sh; fi; @", "env.exe -C ../other @",
+                "sudo.exe -D ../other @", "D: >out; @", "D: # note\n@", ". D:; @", "x.ps1; @", "echo x.ps1; @")
+PS_DRIVES = ("C: # note\n@", ". C:; @", ". { C: }; @", "if (1) { C: }; @")
+# x.ps1 in the folder of the first cd holds `Set-Location ../other`
+PS_SCRIPTS = (".\\x.ps1; @", ". .\\x.ps1; @", ".'.\\x.ps1'; @", "time . ./x.ps1; @", "if (1) { .\\x.ps1 }; @")
+
+
+def with_script(worlds):
+    for _session, folder_, _other, _first in worlds:
+        (folder_ / "x.sh").write_text("cd ../other\n", encoding="utf-8", newline="\n")
+    return worlds
+
+
+def test_plain_a_move_built_or_hidden_after_a_followed_cd_is_unread():
+    for session, _folder, other, first in with_script(later_worlds()):
+        commands = [f"{first}; {move}" for move in HIDDEN_MOVES]
+        env = f'{first}; echo "END $(env.exe -C ../other git rev-parse --show-toplevel)"'
+        ran = in_real_bash(session, (*commands, env))
+        assert all(r == [real_path(other)] for r in ran), ran  # real bash runs `@` in the unapproved ../other
+        unread_later(session, [*commands, *(f"{first}; {text}" for text in REFUSED_TEXT)], ("bash",))
+
+
+def test_plain_a_script_of_powershell_after_a_followed_cd_is_unread():
+    worlds = later_worlds()
+    for session, folder_, other, first in worlds:
+        (folder_ / "x.ps1").write_text("Set-Location ../other\n", encoding="utf-8")
+        commands = [f"{first}; {script}" for script in PS_SCRIPTS if not script.startswith("time")]
+        ran = in_real_pwsh(session, commands)
+        assert all(r == [real_path(other)] for r in ran), ran  # real pwsh runs `@` in the unapproved ../other
+        unread_later(session, [f"{first}; {script}" for script in PS_SCRIPTS], PS_SHELLS_)
+        unread_later(session, [f"{first}; .\\x.ps1; @", f"{first}; x.ps1; @"], ("bash",))
+
+
+def test_plain_a_drive_behind_a_comment_a_dot_or_a_block_is_unread_for_powershell_and_codex():
+    for session, folder_, _other, first in later_worlds():
+        assert not str(folder_).upper().startswith("C:"), folder_  # control: `C:` is another drive here
+        commands = [f"{first}; {drive}" for drive in PS_DRIVES]
+        ran = in_real_pwsh(session, commands)
+        assert all(len(r) == 1 and r[0].startswith(os.path.normcase("C:")) for r in ran), ran
+        unread_later(session, [*commands, f"{first}; D: >out; @", f"{first}; iex 'x'; @"], PS_SHELLS_)
+
+
+# needed uses that stay allowed after a followed cd
+PLAIN_ALL = ("python tests/test_x.py", NODE, NAMED, PR, f"{PR} --body-file D:/x/y.md", f"{NAMED} 2>&1",
+             f"{NAMED} 2>/dev/null", f"{NAMED} | tail", "git add .", f"git add . && {NAMED}", f"git add .; {NAMED}",
+             f"git add .\n{NAMED}")
+PLAIN_BASH = (f"NODE_ENV=test {NAMED}", f"env A=1 {NODE}", "git commit -F - <<'EOF'\nA plain body.\nEOF",
+              "git add . && git commit -F - <<'EOF'\nA plain body.\nEOF")
+
+
+def test_plain_the_needed_uses_after_a_followed_cd_are_still_allowed():
+    for session, folder_, _other, first in later_worlds():
+        (folder_ / "tests").mkdir()
+        (folder_ / "tests" / "test_x.py").write_text("", encoding="utf-8")
+        allowed([f"{first}{sep}{run}" for sep in (" && ", "; ") for run in (*PLAIN_ALL, *PLAIN_BASH)], session)
+        allowed([f"{first}; {run}" for run in PLAIN_ALL], session, shells=PS_SHELLS_)
+
+
+def test_top_only_the_line_end_is_taken_off_the_answer_of_git():
+    """A no-break space belongs to a folder name: the answer must not be judged as the folder without it."""
+    session = repository(h.fresh("hk_folders_strip") / "session", False, tests=False)
+    named = repository(h.fresh("hk_folders_stripnamed") / "named", True)
+    for tail, followed in (("\n", True), ("\r\n", True), ("\xa0\n", False), ("\u2003\n", False)):
+        def answer(real, args, cwd, timeout, text=named.as_posix() + tail):
+            if list(args) == ["rev-parse", "--show-toplevel"]:
+                return subprocess.CompletedProcess(["git", *args], 0, text, "")
+            return real(args, cwd=cwd, timeout=timeout)
+
+        with tails.patched_git(answer):
+            if followed:  # control: the folder itself is judged
+                allowed((f"{TOP}; {NAMED}",), session)
+            else:
+                refused((f"{TOP}; {NAMED}", f"{TOP} && {NAMED}"), session, SUITE)
+                unreadable_pr((f"{TOP}; {PR}",), session)
+
+
 # ---- a heredoc fed to another shell ----------------------------------------------------------------------------------
 
 def test_heredoc_a_bracket_cd_fed_to_powershell_or_cmd_is_not_read_literally():
@@ -1318,10 +1549,24 @@ def test_late_the_sentence_is_absent_when_git_failed_or_answered():
             if not (reason and tails.FOLDER in reason and NO_ANSWER not in reason):
                 bad.append((answer, command, reason))
     for command, cwd, old in ((f"{TOP} && {PR}", unapproved_sub, "Missing: "),
-                              (f"{TOP} && popd && {PR}", sub, tails.FOLDER)):
+                              (f'{TOP} && git -C "else*" push', sub, tails.FOLDER)):
         reason, _limit = top_decide(command, cwd, 10.7)
         if not (reason and old in reason and NO_ANSWER not in reason):
             bad.append(("answered", command, reason))
+    asked = []
+
+    def count(real, args, cwd, timeout):
+        if list(args) == ["rev-parse", "--show-toplevel"]:
+            asked.append(cwd)
+        return real(args, cwd=cwd, timeout=timeout)
+
+    with tails.patched_git(count):
+        decide(f"{TOP} && {PR}", sub)
+        assert asked, "control: the count sees the top-folder call"
+        asked.clear()
+        reason = decide(f"{TOP} && popd && {PR}", sub)  # a later cd word: the top folder is not asked for at all
+    if asked or not (reason and tails.FOLDER in reason and NO_ANSWER not in reason):
+        bad.append(("not asked", asked, reason))
     assert not bad, bad
 
 
@@ -1340,7 +1585,6 @@ def test_late_the_next_decision_and_an_unrelated_unreadable_folder_keep_the_old_
     for command in (f"popd; {PR}", f"popd && {NAMED}"):
         reason = decide(command, repo)
         assert reason and tails.FOLDER in reason and NO_ANSWER not in reason, (command, reason)
-        assert "rev-parse" not in reason, (command, reason)
 
 
 # ---- a cd to a literal folder that does not surely run in the shell of the later command -------------------------------
@@ -1416,7 +1660,7 @@ def in_real_bash(session, forms_):
     script = h.fresh("hk_folders_flows") / "flows.sh"  # cases may run at the same time
     script.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     done = subprocess.run([str(bash), "--noprofile", "--norc", script.as_posix()], capture_output=True, text=True,
-                          encoding="utf-8", timeout=600)
+                          encoding="utf-8", errors="replace", timeout=600)
     ended = []
     for line in done.stdout.splitlines():
         if line.startswith("FORM "):

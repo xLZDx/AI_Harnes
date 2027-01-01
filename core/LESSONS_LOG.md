@@ -1700,3 +1700,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: two patterns for the same question, "does this cd move the shell", and findings were applied to the one they named.
 - Layer that missed it: author; both reviewers caught it.
 - Rule: after a finding, apply it to every other place that answers the same question before asking for a new review.
+
+## 2027-01-01 — HK-FOLDERS: a pattern of a guard that is slow on long input (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: a new pattern with `\s*` behind a line start and `[^\n]*` behind a word took up to 73 s on 40000 characters. A hook that runs out of time does not refuse. It was caught by a timing probe before the commit.
+- Root cause: a repeated part that can start at every position of the same run of characters makes the time grow with the square of the length.
+- Layer that missed it: author when writing; the author's own probe caught it.
+- Rule: time every new pattern of a guard on 40000 repeated characters of each kind it accepts before the commit, and keep that as a test.
