@@ -139,6 +139,26 @@ def test_c2_a_commit_scoped_request_that_shows_the_sprint_form_passes():
     assert send(text.replace("HARNESS_REVIEW_SCOPE: COMMIT T1\n", "")) is not None  # control
 
 
+EXTRA_HEADERS = {"BASE: invalid": "`BASE:", "HEAD: soon": "`HEAD:", "**TARGET**: abc": "`TARGET:"}
+PLACEHOLDER = "HEAD: <the full reviewed sha>"
+
+
+def test_c1_a_second_header_line_with_any_value_is_refused_and_named():
+    for extra, name in EXTRA_HEADERS.items():
+        for tool in SEND:
+            said = found(send(request() + extra + "\n", tool))
+            assert said.startswith("2 lines") and name in said, (extra, said)
+            assert not [other for other in EXTRA_HEADERS.values() if other != name and other in said], (extra, said)
+
+
+def test_c2_an_additional_placeholder_line_passes_and_both_verifiers_accept_the_request():
+    assert send(request() + PLACEHOLDER + "\n") is None
+    fx = s46.Fx("tails_request_placeholder")
+    text = "".join(v + "\n" for v in lines(fx.sha, fx.base, fx.base).values()) + PLACEHOLDER + "\n"
+    assert send(text) is None
+    assert _verifiers(fx, text) == ("reply-1", "reply-1")
+
+
 def test_c2_a_well_formed_request_passes():
     for tool in SEND:
         assert send(request(), tool) is None

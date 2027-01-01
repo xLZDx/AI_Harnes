@@ -4,6 +4,7 @@ Expected results come from the task's acceptance criteria. The fixtures are thos
 (repository, local bare remote, ledger, PM Bridge log, `gate.decide` in process) and tests/test_hk_noderun.py."""
 import contextlib
 import importlib.util
+import itertools
 import json
 import os
 import subprocess
@@ -48,6 +49,12 @@ def patched_git(run_git):
         agentio.run_git = real
 
 
+def only(call, args):
+    """Whether the git call `args` is the one named by `call`. ("remote",) is the plain listing alone, not
+    `remote get-url`; every other name is the first words of the call."""
+    return list(args) == ["remote"] if list(call) == ["remote"] else list(args[:len(call)]) == list(call)
+
+
 def decide(command=None, agent="", cwd=None, fail=None):
     """`fail` = (first words of the git call, result code): that call answers with the code instead of running."""
     repo = fx()
@@ -57,7 +64,7 @@ def decide(command=None, agent="", cwd=None, fail=None):
     hit = []
 
     def run_git(real, args, where, timeout):
-        if fail and list(args[:len(fail[0])]) == list(fail[0]):
+        if fail and only(fail[0], args):
             hit.append(list(args))
             return subprocess.CompletedProcess(["git", *args], fail[1], "", "simulated")
         return real(args, cwd=where, timeout=timeout)
@@ -86,16 +93,11 @@ PUSH_CALLS = (("rev-parse", "--show-toplevel"), ("remote",), ("remote", "get-url
 PR_CALLS = (("rev-parse", "--show-toplevel"), ("rev-parse", "--verify"), ("symbolic-ref",), ("check-ref-format",))
 
 
-def only(call):
-    # ("remote",) must not also catch `remote get-url`: the plain listing is the call with no further word
-    return call
-
-
 def _late_matches_code_128(command, calls):
     assert decide(command) is None, decide(command)  # control: without a failing call the command is allowed
     bad = []
     for call in calls:
-        failed, late = decide(command, fail=(only(call), 128)), decide(command, fail=(only(call), 124))
+        failed, late = decide(command, fail=(call, 128)), decide(command, fail=(call, 124))
         found = missing(failed).replace("exited 128", "exited 124")
         ok = (LATE not in failed and late and LATE in late and late.count(LATE) == 1 and f"git {call[0]}" in late
               and found in late)
@@ -110,6 +112,12 @@ def test_c1_a_late_git_call_of_a_push_says_so_and_still_names_what_was_found():
 
 def test_c1_a_late_git_call_of_a_pull_request_says_so_and_still_names_what_was_found():
     _late_matches_code_128("gh pr create", PR_CALLS)
+
+
+def test_c1_the_helper_for_the_plain_remote_listing_does_not_select_get_url():
+    assert only(("remote",), ["remote"])
+    assert not only(("remote",), ["remote", "get-url", "--push", "--all", "origin"])
+    assert only(("remote", "get-url"), ["remote", "get-url", "--push", "--all", "origin"])
 
 
 def test_c1_a_late_answer_of_the_remote_is_said_once():
@@ -314,6 +322,49 @@ def test_c4_a_comma_list_is_never_allowed_by_naming_a_file():
     node.check(("npm run test,a:lint -- tests/a.test.ts", "node --run test,a:lint -- tests/a.test.ts",
                 "npm run typecheck,a:lint -- tests/a.test.ts", "npm run verify,a:lint -- tests/a.test.ts"),
                ("", "tdd-guide"), "")
+
+
+# ---- a name that had a prohibited kind keeps it ---------------------------------------------------------------------
+
+MAIN_REF = "9dada28"  # main before HK-TAILS
+WORDS = ("test", "lint", "verify", "typecheck", "tsc", "build", "x", "")
+
+
+def main_gate():
+    """harness/hooks/rules_gate.py of main, read from git so that it does not depend on a copy on this machine."""
+    if "tails_main_gate" not in sys.modules:
+        shown = subprocess.run(["git", "-C", str(h.SRC), "show", f"{MAIN_REF}:harness/hooks/rules_gate.py"],
+                               capture_output=True, check=True)
+        path = h.fresh("tails_main_gate") / "rules_gate.py"
+        path.write_bytes(shown.stdout)
+        spec = importlib.util.spec_from_file_location("tails_main_gate", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["tails_main_gate"] = module
+        spec.loader.exec_module(module)
+    return sys.modules["tails_main_gate"]
+
+
+def test_c5_a_name_with_a_prohibited_kind_on_main_has_exactly_the_same_kind():
+    names = set(WORDS)
+    for a, b in itertools.product(WORDS, repeat=2):
+        for first in ",:-_.":
+            names.add(a + first + b)
+            names.update(a + first + b + second + c for c in WORDS for second in ",:-_.")
+    old = main_gate().script_kind
+    had = {n: old(n) for n in names if old(n)}
+    assert set(had.values()) == {"test", "lint", "verify", "typecheck"} and len(had) > 1000, (len(had), set(had.values()))
+    bad = sorted((n, kind, node.gate.script_kind(n)) for n, kind in had.items() if node.gate.script_kind(n) != kind)
+    assert not bad, f"{len(bad)} of {len(had)} changed (name, main, now): {bad[:12]}"
+
+
+def test_c5_a_list_that_main_called_lint_is_refused_with_the_text_of_main():
+    command = "npm run test,a:lint -- tests/a.test.ts"
+    for agent in ("",) + node.TEST_AGENTS + ("code-reviewer",):
+        for tool in ("Bash", "PowerShell"):
+            data = {"tool_name": tool, "cwd": str(node.CWD), "agent_type": agent, "tool_input": {"command": command}}
+            before, now = main_gate().decide(data), node.gate.decide(data)
+            assert before and "is lint" in before, (agent, before)
+            assert now == before, (agent, tool, now, before)
 
 
 if __name__ == "__main__":

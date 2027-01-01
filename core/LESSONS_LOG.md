@@ -1596,3 +1596,11 @@ Facts: seven commits and five review rounds of this sprint repaired effects of a
 - Root cause: the new reading replaced the old one instead of being added to it, the same mistake as in HK-NODERUN-1.
 - Layer that missed it: author, at first writing.
 - Rule: in a gate write an additional reading as an additional check; never change the text the old check reads.
+
+## 2027-01-01 — HK-TAILS: the additional check was asked first (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: after the lesson "add a reading, do not replace it" the new check was added, but in front of the old one, so its answer could still replace the old answer. Three rounds of two internal reviewers and 5532 compared decisions did not show it; GPT-PM did.
+- Root cause: the comparison looked at refused or allowed, not at the kind of the refusal.
+- Layer that missed it: author, tests, internal reviewers.
+- Rule: an additional check runs after the old one and only when the old one has no answer; compare the old and the new classification itself, not only the final decision.

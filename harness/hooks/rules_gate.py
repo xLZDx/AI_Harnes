@@ -527,10 +527,13 @@ def folder(target: str, cur: str) -> Cwd:
 
 
 def script_kind(name: str) -> str:
+    """The prohibited kind of a package.json script, or ''. The name as written decides first; PowerShell splits `test,x`
+    into words, so a name without a kind is also judged by its first part."""
     n = name.lower()
-    first = n.lstrip(",").split(",")[0]  # PowerShell splits `test,x` into words: the first one is the script
-    if first != n and (kind := script_kind(first)):
-        return kind
+    return _name_kind(n) or _name_kind(n.lstrip(",").split(",")[0])
+
+
+def _name_kind(n: str) -> str:
     if re.fullmatch(r"verify([:_.-].*)?", n):
         return "verify"
     if re.fullmatch(r"(lint|eslint|lint[:_.-].*|.*[:_.-]lint)", n):

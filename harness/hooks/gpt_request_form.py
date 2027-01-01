@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""PreToolUse hook on the PM Bridge send tools: refuses a full-sprint review request that could never be recorded.
+"""PreToolUse hook on the PM Bridge send tools (every tool whose name starts with gpt_send): refuses a full-sprint review
+request that could never be recorded, or that holds a second line of the same header with a broken value.
 
 The ledger and the push gate accept an approval only when its request holds exactly one line each of the scope, HEAD, BASE,
 TARGET and HARNESS_DELIVERY_BASE. Without this check a second HEAD line (usually a sample of the wanted answer) shows up only

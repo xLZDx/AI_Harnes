@@ -103,9 +103,11 @@ def request_form_problems(text: str) -> list[str]:
         problems.append("the scope line is not exactly `HARNESS_REVIEW_SCOPE: SPRINT <sprint id>`")
     for name, pattern in (("HEAD", HEAD_LINE), ("BASE", BASE_LINE), ("TARGET", TARGET_LINE)):
         found = pattern.findall(text)
-        if len(found) != 1:
-            problems.append(f"{len(found)} lines `{name}: <full commit id>`")
-        elif len(found[0]) not in (40, 64):
+        # every line of this header counts, whatever its value is; a placeholder such as `HEAD: <full id>` is no value
+        count = len(re.findall(rf"^[\s*#>_`]*{name}[*_`]*[ \t]*:(?![ \t*_`]*<)", text, re.I | re.M))
+        if count != 1:
+            problems.append(f"{count} lines `{name}: <full commit id>`")
+        elif len(found) != 1 or len(found[0]) not in (40, 64):
             problems.append(f"the commit id of `{name}:` is not a full one")
     delivery = [line for line in lines if line.startswith("HARNESS_DELIVERY_BASE:")]
     if len(delivery) != 1:
