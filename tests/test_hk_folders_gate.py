@@ -315,8 +315,9 @@ def test_quoted_a_pull_request_is_judged_for_the_named_folder_not_the_session_or
 def test_quoted_braces_and_delayed_marks_are_literal_for_powershell_and_codex_too():
     root = folders()
     for name in ("b{x}", "c!x!"):
-        allowed((f'cd "{at("good", name)}"; {PR}', f'cd "{at("good", name)}"; {NAMED}',
-                 f"Set-Location '{at('good', name)}'; {PR}"), root / "no", shells=SHELLS)
+        allowed((f'cd "{at("good", name)}"; {PR}', f'cd "{at("good", name)}"; {NAMED}'), root / "no", shells=SHELLS)
+        allowed((f"Set-Location '{at('good', name)}'; {PR}",), root / "no", shells=("powershell", "codex"))
+        unreadable_pr((f"Set-Location '{at('good', name)}'; {PR}",), root / "no")  # bash has no such command
         for shell in SHELLS:
             refused_for_the_approval(f'cd "{at("bad", name)}"; {PR}', root / "yes", shell)
 
@@ -1107,8 +1108,7 @@ ELSEWHERE = (
     f"{CD} 2>&1 | true; @", f"{CD} |& cat; @", f"false && {CD}; @", f"true || {CD}; @", f"if false; then {CD}; fi; @",
     f"for i in; do {CD}; done; @", f"while false; do {CD}; done; @")
 SAME_SHELL = (
-    f"{CD}; @", f"{CD} && @", f"{CD}\n@", f"{CD} 2>/dev/null; @", f"{CD} >/dev/null 2>&1; @",
-    f'cd -P "a{{x}}" && @', f'cd -- "a{{x}}"; @',
+    f"{CD}; @", f"{CD} && @", f"{CD}\n@", 'pushd "a{x}"; @', f"{CD} && echo a >&2; @",
     f"{CD} && @ | cat", f"{CD} && @ 2>&1 | cat", f"{CD} && git commit -F - <<'EOF'\nA text body.\nEOF\n@",
     f"( {CD} && @ )", f"({CD} && @)", f"{{ {CD}; @; }}",  # one pair of brackets around the whole text
     f"{CD}; true # (note)\n@", f"{CD} && git commit -F - <<EOF\nrun it with bash\nEOF\n@",
@@ -1120,9 +1120,17 @@ ELSEWHERE_MORE = (
     f"cd . | {CD}; @", f"cd . || {CD}; @", f"{CD} && true || true & @")
 # Bash does run `@` in a{x} here, and the gate refuses all the same: accepted prices of the rule "a literal folder is
 # read only in the first command, `cd "folder"` ended by `;`, `&&` or a new line, with no single `&` in the rest". A group
-# before other commands, `||` (backlog B254), a second cd, a `&` inside quotes and a line continuation are such prices.
+# before other commands, `||` (backlog B254), a second cd, a `&` inside quotes, a line continuation, and an option or a
+# redirection on the cd are such prices, and so are another cd word anywhere after the first cd and a `&` in a heredoc body.
 REFUSED_THOUGH_IT_MOVES = (
-    f"{{ {CD}; }}; @", f"{CD} || exit 1\n@", f"cd . && {CD} && @", f'{CD} && gh x --title "R&D"; @', f"{CD} \\\n&& @")
+    f"{{ {CD}; }}; @", f"{CD} || exit 1\n@", f"cd . && {CD} && @", f'{CD} && gh x --title "R&D"; @', f"{CD} \\\n&& @",
+    'cd -- "a{x}"; @', 'cd -P "a{x}" && @', f"{CD} 2>/dev/null; @", f"{CD} >/dev/null 2>&1; @",
+    f"{CD} && cd in && @", f"{CD} && pushd in && @", f"{CD} && cat <<EOF\nfish & chips\nEOF\n@")
+# bash does not move for these: a redirection that fails, an option or a word that is not its cd, `{` glued to the word,
+# and a `&` that an escape or a redirection does not take
+BASH_STAYS = (
+    f"{CD} 2>&3; @", 'pushd -n "a{x}"; @', 'cd -x "a{x}"; @', 'chdir "a{x}"; @', 'sl "a{x}"; @', 'CD "a{x}"; @',
+    '{cd "a{x}"\n@\n}', '{cd "a{x}"; @ # }', f"{CD} && echo \\>&\n@", f"{CD} && echo \\&& @", f"{CD} && echo 2>&1& @")
 # in bash the CR belongs to the command line, so a cd ended by CR LF is not read; whether it moves depends on the bash
 CR_LF = f"{CD}\r\n@"
 
@@ -1133,6 +1141,14 @@ def must_refuse(session):
     return (f'cd missing && cd "{absolute}"; @', f"cd . >/nonexistent/f && {CD}; @", f"{CD} >/nonexistent/f; @",
             f"{CD} && # don't\ntrue & # can't\n@", f"{CD} && # don't\ntrue &\n: # '\n@",
             f'cd \\`"; cd \\`"; cd \\"; cd \\"; cd "{absolute}" | true; @')
+
+
+# the text that sends the cd to the background or moves the shell back is hidden from a reading that knows quotes,
+# comments, substitutions or heredocs; and a no-break space or a form feed is not a blank for bash
+HIDDEN = (
+    f"{CD} && # <<EOF\ntrue &\nEOF\n@", f"{CD} && # `\ntrue & # `\n@", f"{CD} && # $(\ntrue & # )\n@",
+    f"({CD}; # <<X\n)\nX\n@ # )", f"{CD}; # <<X\ncd ..\nX\n@", f"{CD}; command cd ..; @", f"{CD}; eval 'cd ..'; @",
+    f"{CD}; true # '\ncd ..\n# '\n@", f"{CD}; echo \\<<X\ncd ..\nX\n@", f"\xa0{CD}; @", f"\f{CD}; @")
 
 
 # the gate does not see these cd commands at all, so the later command is judged in the session folder
@@ -1150,11 +1166,13 @@ def in_real_bash(session, forms_):
         command = form.replace("git commit -F -", "cat >/dev/null")
         command = command.replace("gh x ", "true ")  # no program of the network runs here
         command = command.replace("@", 'echo "END $(pwd -W)"')
-        lines.append(f"echo 'FORM {number}'\n(\ncd '{session.as_posix()}' || exit 9\n{command}\n)\nwait")
+        # `eval` of the text: a form that is a syntax error must not stop the forms after it
+        text = f'eval "$(cat <<\'FORM_TEXT\'\n{command}\nFORM_TEXT\n)"'
+        lines.append(f"echo 'FORM {number}'\n(\ncd '{session.as_posix()}' || exit 9\n{text}\n)\nwait")
     script = h.fresh("hk_folders_flows") / "flows.sh"  # cases may run at the same time
     script.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     done = subprocess.run([str(bash), "--noprofile", "--norc", script.as_posix()], capture_output=True, text=True,
-                          encoding="utf-8", timeout=120)
+                          encoding="utf-8", timeout=600)
     ended = []
     for line in done.stdout.splitlines():
         if line.startswith("FORM "):
@@ -1201,7 +1219,7 @@ def test_flow_a_cd_that_surely_runs_in_the_same_shell_is_still_judged_for_that_f
 def test_flow_when_the_gate_knows_a_literal_folder_the_later_command_really_runs_there():
     session = literal_world()
     inside = os.path.normcase(os.path.realpath(session / "a{x}"))
-    every = (*ELSEWHERE, *ELSEWHERE_MORE, *REFUSED_THOUGH_IT_MOVES, CR_LF, *must_refuse(session),
+    every = (*ELSEWHERE, *ELSEWHERE_MORE, *REFUSED_THOUGH_IT_MOVES, CR_LF, *BASH_STAYS, *HIDDEN, *must_refuse(session),
              *CD_NOT_SEEN, *SAME_SHELL)
     ended = in_real_bash(session, every)
     known = [form for form in every if gate_knows_the_cd_folder(session, form)]
@@ -1222,7 +1240,8 @@ def test_flow_forms_refused_as_the_accepted_price_of_reading_only_a_first_plain_
     session = literal_world()
     inside = os.path.normcase(os.path.realpath(session / "a{x}"))
     ran = in_real_bash(session, REFUSED_THOUGH_IT_MOVES)
-    assert all(r == [inside] for r in ran), ran  # the price is real: bash does move
+    # the price is real: bash does move, into a{x} or into its `in`
+    assert all(r in ([inside], [os.path.join(inside, "in")]) for r in ran), ran
     unread_after((*REFUSED_THOUGH_IT_MOVES, CR_LF), session)
 
 
@@ -1244,22 +1263,87 @@ def test_flow_a_failed_cd_or_redirection_a_comment_or_an_escaped_quote_before_a_
     assert not bad, (len(bad), bad)
 
 
-def test_flow_powershell_and_codex_read_only_a_leading_cd_that_no_pipe_branch_or_ampersand_follows():
+def test_flow_bash_forms_that_do_not_move_the_shell_leave_the_folder_unread():
     session = literal_world()
-    shells = ("powershell", "codex")
-    read = (f"{CD}; @", f"{CD} && @", f"{CD}\r\n@")  # a CR LF is a plain new line for PowerShell
-    allowed([form.replace("@", run) for form in read for run in (PR, NAMED)], session, shells=shells)
+    inside = os.path.normcase(os.path.realpath(session / "a{x}"))
+    ran = in_real_bash(session, BASH_STAYS)
+    assert all(r and inside not in r for r in ran), ran  # real bash runs `@` outside a{x} in every form
+    unread_after(BASH_STAYS, session)
+
+
+def test_flow_text_hidden_in_a_comment_a_heredoc_or_an_odd_blank_does_not_carry_the_folder():
+    session = literal_world()
+    inside = os.path.normcase(os.path.realpath(session / "a{x}"))
+    ran = in_real_bash(session, HIDDEN)
+    assert all(r and inside not in r for r in ran), ran  # real bash runs `@` outside a{x} in every form
+    bad = [(form, run) for form in HIDDEN for run in (PR, NAMED) if decide(form.replace("@", run), session) is None]
+    assert not bad, (len(bad), bad)
+
+
+PS_SHELLS = ("powershell", "codex")
+PS_READ = (f"{CD}; @", f"{CD} && @", f"{CD}\r\n@",  # a CR LF is a plain new line for PowerShell
+           'pushd "a{x}"; @', 'chdir "a{x}"; @', 'sl "a{x}"; @', 'Set-Location "a{x}"; @')
+PS_UNREAD = (f"{CD} | Out-Null; @", f"if ($false) {{ {CD} }}; @", f"{CD}; & @", 'cd -P "a{x}"; @',
+             'cd -StackName "a{x}"; @', 'pushd -StackName "a{x}"; @', f"{CD} >/dev/null; @", 'popd "a{x}"; @',
+             f"{CD}; echo `a; cd ..; echo `b; @",
+             f"{CD} && echo `&&\necho `a; @")
+
+
+def test_flow_powershell_and_codex_read_a_first_plain_cd_by_each_of_their_words():
+    session = literal_world()
+    allowed([form.replace("@", run) for form in PS_READ for run in (PR, NAMED)], session, shells=PS_SHELLS)
+    allowed((f'pushd "a{{x}}"; {PR}', f'pushd "a{{x}}"; {NAMED}'), session)  # bash has `pushd` too
     own = literal_world.__wrapped__()
     approve(own / "a{x}", False)
-    for form in read:
-        for shell in shells:
+    for form in PS_READ:
+        for shell in PS_SHELLS:
             refused_for_the_approval(form.replace("@", PR), own, shell)
+
+
+def test_flow_powershell_and_codex_leave_the_folder_unread_for_other_forms():
+    session = literal_world()
     bad = []
-    for form in (f"{CD} | Out-Null; @", f"if ($false) {{ {CD} }}; @", f"{CD}; & @"):
-        for shell in shells:
+    for form in PS_UNREAD:
+        for shell in PS_SHELLS:
             bad += not_refused_as_unread(form.replace("@", PR), session, shell)
             bad += not_refused_as_unread(form.replace("@", NAMED), session, shell, SUITE)
     assert not bad, (len(bad), bad)
+
+
+def test_flow_when_the_gate_knows_a_literal_folder_pwsh_really_runs_the_later_command_there():
+    pwsh = shutil.which("pwsh")
+    if os.name != "nt" or pwsh is None:
+        raise h.Skip("no pwsh here")
+    session = literal_world()
+    every = (*PS_READ, *PS_UNREAD)
+    lines = ["[Console]::OutputEncoding = [Text.Encoding]::UTF8",
+             "function Here { 'END ' + (Get-Location).ProviderPath }"]
+    for number, form in enumerate(every):
+        text = form.replace("\r\n", "\n").replace("@", "Here")
+        lines.append(f"'FORM {number}'\nSet-Location -LiteralPath '{session}'\n"
+                     f"try {{ Invoke-Expression @'\n{text}\n'@ }} catch {{ }}")
+    script = h.fresh("hk_folders_psflows") / "flows.ps1"
+    script.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
+    done = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-File", str(script)], capture_output=True, text=True,
+                          encoding="utf-8", timeout=600)
+    ended = []
+    for line in done.stdout.splitlines():
+        if line.startswith("FORM "):
+            ended.append([])
+        elif line.startswith("END "):
+            ended[-1].append(os.path.normcase(os.path.realpath(line[4:])))
+    assert len(ended) == len(every), (done.stdout, done.stderr)
+    inside = os.path.normcase(os.path.realpath(session / "a{x}"))
+    known = []
+    for form, ran in zip(every, ended):
+        cur = gate.mk_cwd(str(session), False)
+        cur.posix = False
+        found = [f for f in gate.analyze(form.replace("@", NAMED), cur) if f[1] == "vitest"]
+        if found and not getattr(found[-1][2], "unknown", False) and Path(str(found[-1][2])).name == "a{x}":
+            known.append((form, ran))
+    bad = [(form, ran) for form, ran in known if not ran or set(ran) != {inside}]
+    assert not bad, bad
+    assert set(PS_READ) <= {form for form, _ran in known}, known  # the comparison is not empty
 
 
 if __name__ == "__main__":

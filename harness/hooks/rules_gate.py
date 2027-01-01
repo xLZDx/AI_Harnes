@@ -886,26 +886,29 @@ def strip_case(toks: list[str]) -> list[str]:
 
 PS_COMMON_RE = re.compile(r"-(?:ea|wa|ev|wv|(?:error|warning|information|progress)(?:action|variable))", re.I)
 CD_WORDS = ("cd", "pushd", "popd", "set-location", "pop-location", "sl", "chdir")
-FIRST_CD_RE = re.compile(r"""\s*(?P<open>[({]?)[ \t\n]*
-    (?:cd|chdir|pushd|sl|set-location)[ \t]+(?:-[\w-]+[ \t]+)*
-    (?:"[^"`$\n]*(?<!\\)"|'[^'\n]*')
-    (?:[ \t]*(?:&>[ \t]*/dev/null|\d?>[ \t]*/dev/null|\d?>&\d))*
-    [ \t]*(?P<end>&&|;|\r?\n)""", re.I | re.X)
+CD_WORD_RE = re.compile(r"(?i)\b(?:push-location|" + "|".join(CD_WORDS) + r")\b")
+FIRST_CD_RE = re.compile(r"""[ \t\n]*(?:(?P<open>\(|\{(?=[ \t\n]))[ \t\n]*)?(?P<verb>[A-Za-z-]+)[ \t]+(?:"[^"`$\n]*(?<!\\)"|'[^'\n]*')[ \t]*"""
+                         r"(?P<end>&&|;|\r?\n)")
 
 
-def _moves_the_shell(outer: str, posix: bool) -> bool:
-    """Whether the text starts with a cd to one quoted folder that surely moves the shell of everything after it. It is
-    read from the text as written, without a guess about quotes: the cd stands first, `;`, `&&` or a new line follows it,
-    and no single `&`, also none in quotes, could send the list to the background. A bracket before the cd must close at
-    the very end. So a pipe, a branch, a subshell or a heredoc around the cd never passes."""
-    first = FIRST_CD_RE.match(outer)
-    if not first or (posix and "\r" in first["end"]):
+def _moves_the_shell(command: str, posix: bool) -> bool:
+    """Whether the text is one cd to a quoted folder that surely moves the shell of everything after it. It is read from
+    the text as written, without a guess about quotes, comments, substitutions or heredocs: a cd word of this shell, the
+    folder and nothing else (an option or a redirection may stop the cd), then `;`, `&&` or a new line. After it stands,
+    in any form, no other cd word and no `&` but `&&` and `2>&1`, which could send the cd to the background. In bash a
+    bracket before the cd may close at the very end."""
+    first = FIRST_CD_RE.match(command)
+    if not first:
         return False
-    rest = outer[first.end():].rstrip()
-    pair = {"(": "()", "{": "{}"}.get(first["open"])
-    if pair and (rest[-1:] != pair[1] or sum(rest.count(c) for c in pair) != 1):
+    rest = command[first.end():].rstrip()
+    if posix:
+        pair = {"(": "()", "{": "{}"}.get(first["open"])
+        if first["verb"] not in ("cd", "pushd") or "\r" in first["end"] or (
+                pair and (rest[-1:] != pair[1] or sum(rest.count(c) for c in pair) != 1)):
+            return False
+    elif first["open"] or first["verb"].lower() not in CD_WORDS or first["verb"].lower().startswith("pop"):
         return False
-    return not re.search(r"(?<![&>])&(?![&>])", rest)
+    return not (CD_WORD_RE.search(rest) or "&" in re.sub(r"(?<![\\`])&&|(?<![\\\S])[12]?>&[12](?![^\s;|)])", "", rest))
 
 
 def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -> list[tuple]:
@@ -924,7 +927,7 @@ def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -
     for inner in inners:
         found.extend(analyze(inner, mk_cwd(str(cwd), True, True) if moved and not plain else cwd, depth + 1, True))
     heredoc = "<<" in command and re.search(r"(?i)\b(?:pwsh|powershell|cmd)\b", command)
-    sure = _moves_the_shell(outer, getattr(cwd, "posix", False))
+    sure = _moves_the_shell(command, getattr(cwd, "posix", False))
     for seg in segments:
         toks = clean_tokens(tokenize(drop_redirects(seg)))
         toks = clean_tokens(strip_case(toks)) if toks else toks

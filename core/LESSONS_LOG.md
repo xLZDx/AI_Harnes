@@ -1676,3 +1676,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the refusal that was lifted also protected against gaps nobody had listed; lifting it opened them.
 - Layer that missed it: author (design); the reviewers caught it.
 - Rule: before lifting a refusal, run the real program over the flows that refusal covered, by name form, by root and by control flow, and compare; list what the old refusal protected against by accident.
+
+## 2027-01-01 — HK-FOLDERS: eleven review rounds for one permission (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: every round closed the reported forms and the next found a new kind (roots, flow, options, other names of cd, text hidden in comments). The rounds stopped when the rule accepted one exact shape on the unprocessed text and everything else stayed refused.
+- Root cause: the first design asked what must be forbidden; the needed use, one plain `cd "folder"` before a command, was never written down.
+- Layer that missed it: author (design).
+- Rule: for a security permission write the one needed form first and accept only that, on the raw input. Widen it only for a real need. After a second finding of the same class change the design, do not add a condition.
