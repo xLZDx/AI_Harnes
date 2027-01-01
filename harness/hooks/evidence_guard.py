@@ -58,6 +58,12 @@ REPO_PATTERNS = (
     ((".git", "hooks"), True, "installed"),
     ((".harness-tools",), True, "installed"),
 )
+# The PM Bridge log and registry by name, so that a write to them is refused when no setting names the checkout. Only
+# the files themselves: as REPO_PATTERNS they would also refuse folders that merely look like a checkout.
+PM_FILES = (
+    (("pm-bridge", "state", "messages.jsonl"), "pm-log"),
+    (("pm-bridge", "config", "projects.json"), "settings"),
+)
 # names distinctive enough to deny when only the file name is left after an unresolved variable
 LONE_TAILS = {"ledger.json": "ledger", "settings.json": "settings", "settings.local.json": "settings",
               "hooks.json": "settings", "receipts.jsonl": "receipts", "messages.jsonl": "pm-log",
@@ -235,6 +241,10 @@ class Guard:
         if pm.is_absolute():
             add(pm / "state" / "messages.jsonl", "pm-log")
             add(pm / "config" / "projects.json", "settings")
+        else:
+            log({"verdict": "warning", "where": "PM Bridge root is not configured; its files are protected by name only"})
+        if os.environ.get("PM_BRIDGE_STATE_DIR"):  # the log itself, whatever the state folder is called
+            add(Path(os.environ["PM_BRIDGE_STATE_DIR"]) / "messages.jsonl", "pm-log")
 
     # -- matching --------------------------------------------------------------------------------------------
 
@@ -257,6 +267,9 @@ class Guard:
                 return category
         if _temp_exempt(form, self.own):
             return None
+        for want, category in PM_FILES:
+            if len(parts) >= len(want) and all(self._comp(g, w, j == 0 and not g.strip("*?")) for j, (g, w) in enumerate(zip(parts[-len(want):], want))):
+                return category
         for want, is_dir, category in REPO_PATTERNS:
             k = len(want)
             starts = range(len(parts) - k + 1) if is_dir else [len(parts) - k]
@@ -273,6 +286,9 @@ class Guard:
             return None
         if tail[-1] in LONE_TAILS:
             return LONE_TAILS[tail[-1]]
+        for want, category in PM_FILES:
+            if tuple(tail[-len(want):]) == want:
+                return category
         for want, is_dir, category in REPO_PATTERNS:
             k = len(want)
             if any(tuple(tail[i:i + k]) == want for i in range(len(tail) - k + 1) if is_dir or i + k == len(tail)):
@@ -699,6 +715,11 @@ def _find(guard: Guard, args: list[str], cwd: str):
             if len(want) == 2 and _norm(top).rsplit("/", 1)[-1] == want[0]:
                 paths.append(f"{top}/{want[1]}")
             found += [p for p in paths if os.path.exists(p)]
+        for want, _category in PM_FILES:  # the start folder may be above, at or inside the checkout
+            if matches(want[-1]):
+                base = _norm(top).split("/")
+                paths = [f"{top}/{'/'.join(want[k:])}" for k in range(len(want)) if tuple(base[len(base) - k:]) == want[:k]]
+                found += [p for p in paths if os.path.exists(p)]
         for p in found:
             hit = guard.check(p, cwd)
             if hit:

@@ -10,7 +10,7 @@ Usage:
   Any other folder is refused and left where it is (no exact ownership record).
 
 Checks, all fail closed:
-  1. Containment: the root is fixed in this file and is not a link; the path is literal (no `..`), a direct child of
+  1. Containment: the root comes from the machine setting (see SCRATCH_ROOT), is absolute and is not a link; the path is literal (no `..`), a direct child of
      the root, not a reparse point, and its physical path equals its lexical path.
   2. Git worktree: `.git` must be a FILE and the folder must be listed by the main repository's `git worktree list`
      (a standalone repository is refused); status must be empty including all untracked files; HEAD must be merged
@@ -38,7 +38,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _agentio  # noqa: E402 - Harness-owned, installed beside this script
 
-SCRATCH_ROOT = r"D:\tmp\scratch_worktrees"
+# The same root as worktree_policy.py: CLAUDE_WORKTREE_SCRATCH_ROOT (environment or machine config), else a
+# `scratch_worktrees` folder beside that hook's state folder.
+SCRATCH_ROOT = os.environ.get("CLAUDE_WORKTREE_SCRATCH_ROOT") or str(
+    Path(os.environ.get("CLAUDE_WORKTREE_POLICY_STATE") or _agentio.state_dir("worktree_policy")).parent
+    / "scratch_worktrees")
 QUARANTINE = "_quarantine"  # inside the root; its name can never be passed to this tool
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}")
 AUDIT = Path.home() / ".harness-hooks" / "state" / "scratch_cleanup.jsonl"
@@ -271,6 +275,10 @@ def main() -> None:
         out("refused", 1, reason="give exactly one path")
     raw = args[0]
     root = os.path.normcase(os.path.normpath(SCRATCH_ROOT))
+    if not os.path.isabs(SCRATCH_ROOT):
+        out("refused", 1, reason="scratch root is not an absolute path")
+    if not os.path.isdir(SCRATCH_ROOT):
+        out("refused", 1, reason="scratch root does not exist", root=SCRATCH_ROOT)
     if is_link(SCRATCH_ROOT) or os.path.normcase(os.path.realpath(SCRATCH_ROOT)) != root:
         out("refused", 1, reason="scratch root is a link or redirected")
     if lock_ancestors(SCRATCH_ROOT) is None:  # handles stay open until the process exits
@@ -280,7 +288,7 @@ def main() -> None:
     target = os.path.normcase(os.path.normpath(raw))
     parent, name = os.path.split(target)
     if parent != root or not NAME_RE.fullmatch(name):
-        out("refused", 1, reason="path must be a direct child of the scratch root with a plain name")
+        out("refused", 1, reason="path must be a direct child of the scratch root with a plain name", root=SCRATCH_ROOT)
     if not os.path.isdir(target):
         out("refused", 1, reason="folder does not exist")
     if is_link(target) or os.path.normcase(os.path.realpath(target)) != target:
