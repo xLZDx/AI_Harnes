@@ -1627,3 +1627,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the tests were written without reading how the file discovers and starts its cases.
 - Layer that missed it: author, reviewers.
 - Rule: before adding a test to a file, read its `__main__` block and write the test in the form that runner executes.
+
+## 2027-01-01 — HK-INJECTED: old red cases hid two product defects (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: four cases of test_hooks_dual were red on main for weeks as "known"; two were obsolete tests, two are product defects, one of them in the literal GO path of the plan approval gate.
+- Root cause: a red case was recorded in the backlog by count and never classified.
+- Layer that missed it: author, sprint verify runs.
+- Rule: when a case is red on main, name it obsolete test, environment or product defect in the backlog before treating it as known.

@@ -340,11 +340,24 @@ PATCH = "*** Begin Patch\n*** Update File: src/a.py\n@@\n-a = 1\n+a = 2\n*** End
 
 def test_go_gate_edit_needs_go_claude_parity_and_codex_apply_patch_match():
     sb = SB("go")
-    put_tx(sb, [("user", "please change the value in src/a.py to 2")])
+    request = "please change the value in src/a.py to 2"
+    put_tx(sb, [("user", "please look at src/a.py and tell me the value")])
     c, x = pl(sb, PRE, tool="Edit", ti={"file_path": "src/a.py", "old_string": "1", "new_string": "2"},
               xtool="apply_patch", xti={"command": PATCH})
     r = trio(sb, "go_gate.py", c, x, "deny")
     assert "GO" in r["newx"].out or "ГО" in r["newx"].out, r["newx"].dump()
+    # a quoted request, a request from an older turn and a request cancelled in the same message authorize nothing
+    for items in ([("user", f'the log says "{request}"')],
+                  [("user", request), ("assistant", "done"), ("user", "what is left to do?")],
+                  [("user", f"{request}, but do not edit anything yet")]):
+        put_tx(sb, items)
+        trio(sb, "go_gate.py", c, x, "deny")
+    # a direct request in the latest operator message needs no GO: the one intended difference from the original hook
+    put_tx(sb, [("user", request)])
+    for side, payload, want in (("old", c, "deny"), ("new", c, "allow"), ("newx", x, "allow")):
+        res = run_hook(sb, side, "go_gate.py", payload)
+        assert res.kind == want, res.dump()
+        assert side != "newx" or not codex_out_problems(res), res.dump()
     put_tx(sb, [("user", "GO")])
     trio(sb, "go_gate.py", c, x, "allow")
     put_tx(sb, [("user", "GO"), ("assistant", "starting"), ("user", "Да все верно, делай именно так ГО")])
@@ -1241,7 +1254,12 @@ def test_build_hook_config_function_matches_registry_for_both_clients():
 def test_built_hook_scripts_exist_and_equal_sources():
     for client in ("claude", "codex"):
         d = OUT / client / "hooks"
+        # build.py leaves these out on purpose: the Antigravity adapter, and for Codex the Claude-only group runner
+        other = {"antigravity_adapter.py"} | ({"run_hook_group.py"} if client == "codex" else set())
         for f in sorted(NEW.glob("*.py")):
+            if f.name in other:
+                assert not (d / f.name).exists(), f"{client}: {f.name} must not be built"
+                continue
             assert (d / f.name).is_file(), f"{client}: {f.name} not built"
             assert (d / f.name).read_bytes() == f.read_bytes(), f"{client}/{f.name} is stale versus harness/hooks"
         assert isinstance(json.loads((d / "evidence_skip.json").read_text(encoding="utf-8")), list)
