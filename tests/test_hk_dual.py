@@ -351,6 +351,37 @@ def test_guard_refuses_removing_a_folder_with_a_ledger_repository_below_a_pm_bri
             assert _shell(box, box, f'rm -rf "{folder.as_posix()}"') == "deny", (name, str(folder))
 
 
+def test_guard_refuses_a_write_to_pm_bridge_files_behind_an_unresolved_variable():
+    box = _box("guard_unresolved")
+    for tail in ("pm-bridge/config/projects.json", "pm-bridge/state/messages.jsonl"):
+        assert _shell(box, box, f'echo x >> "$PMX_UNSET/{tail}"') == "deny", tail
+    # control: for the registry the checkout name decides. No such control for the log: `messages.jsonl` after an
+    # unresolved variable is refused by its name alone.
+    assert _shell(box, box, 'echo x >> "$PMX_UNSET/other/config/projects.json"') == ""
+
+
+def _find_delete(box, folder):
+    return _shell(box, box, f'find "{folder.as_posix()}" -name messages.jsonl -delete')
+
+
+def test_guard_refuses_find_delete_of_a_real_pm_bridge_log():
+    box = _box("guard_find")
+    state = box / "holder" / "pm-bridge" / "state"
+    state.mkdir(parents=True)
+    (state / "messages.jsonl").write_text("{}\n", encoding="utf-8")
+    for folder in (state.parent.parent, state.parent, state):
+        assert _find_delete(box, folder) == "deny", str(folder)
+
+
+def test_guard_allows_find_delete_where_there_is_no_pm_bridge_log():
+    box = _box("guard_find_none")
+    state = box / "holder" / "pm-bridge" / "state"
+    state.mkdir(parents=True)
+    (state / "other.jsonl").write_text("{}\n", encoding="utf-8")
+    for folder in (state.parent.parent, state.parent, state):
+        assert _find_delete(box, folder) == "", str(folder)
+
+
 # ------------------------------------------------------------------------------------------- HK-DUAL-2: ask routing
 def test_ask_routing_gate_writes_its_decisions_under_the_hook_state_folder():
     box = _box("ask")
