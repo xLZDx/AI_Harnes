@@ -2551,4 +2551,8 @@ Project: Harness_v2. Sprint: HK-DUAL2 (replaces HK-DUAL and HK-INJECTED for deli
 - After the merge HK-DUAL and HK-INJECTED are closed with --force as superseded by HK-DUAL2.
 - The guard&#x27;s name check now also covers an unresolved variable and `find -delete`, which the first narrow form missed (found by functional-test-reviewer).
 - `tests/test_hk_dual.py` has 25 cases; run by functional-test-reviewer on e597c0b plus the new cases: test_hk_dual 25, test_hooks_dual 47, test_hk_evidence 33, test_hk_evidence_adversarial 14, test_hk_close_guard_runner 39, no failures. The remaining guard limit without a configured root is B261.
+
+## 2027-01-01 — HK-DUAL2: closing record of the sprint
+
+Project: Harness_v2. Sprint: HK-DUAL2. Tasks: HK-DUAL2-1, HK-DUAL2-2, HK-DUAL2-3. The product code is that of e597c0b. Internal review (code-reviewer, silent-failure-hunter, python-reviewer, reliability-reviewer, and a closing code-reviewer) is closed: every MAJOR is fixed; B257, B258, B260 and B261 stay open. Not tested: two ExitPlanMode calls at the same moment and a crash during the marker write; both are covered by reasoning about the file lock and the atomic write only. This commit names all three tasks, so that the recorded run and the verify of the sprint bind to one head.
 </pre></main></body></html>
