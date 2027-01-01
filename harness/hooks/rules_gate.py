@@ -917,8 +917,8 @@ def findings_of(command: str, cwd: Cwd) -> list[tuple]:
 # ---- R2: ledger ----------------------------------------------------------------------------------------------------
 
 MISSING_LEDGER = "harness installed but ledger missing"
-UNREAD_FOLDER = ("after popd, a cd without a target, a cd or git -C with a variable, a substitution or a glob, or inside "
-                 "$(...) after a cd")
+UNREAD_FOLDER = ("for example after popd, a cd without a target or with two, `cd -`, `cd ~user`, a cd or git -C with a "
+                 "variable, a substitution or a glob, or inside $(...) after a cd")
 GIT_FAILED = "git could not be run or timed out"  # or failed without saying what the folder is
 PUSH_BUDGET_S = 25.0  # all git calls of one push decision together; the client kills the hook after 30 s
 _push_deadline: list[float] = []  # set while decide() judges a push

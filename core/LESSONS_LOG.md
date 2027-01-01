@@ -1699,3 +1699,108 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the hold sits on the write and is longer than the lock wait.
 - Layer that missed it: tests; found by code-reviewer; recorded as B264.
 - Rule: name which lock regression a concurrency case catches.
+
+## 2027-01-01 — HK-TAILS: the target moved again during a long regression (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: main moved during the half-hour regression for the second evening in a row, with a second sprint of this repository open in the ledger the whole time. The merged head needed a new run, two reviews and a shorter regression.
+- Root cause: the open sprint was seen and mentioned, but the order of delivery was not settled before the regression started.
+- Layer that missed it: author; the ledger's delivery-scope command caught it.
+- Rule: when another sprint of the same repository is done and waits for delivery, let it merge first and start the long regression on top of it. Two sprints also take backlog numbers at the same time: compare the numbers before merging.
+
+## 2027-01-01 — HK-FOLDERS: a second way to reach a value skipped the rule of the first (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the rule "PowerShell reads `[` in a cd target as a pattern" was measured and added where a typed target is read. The new top-folder form gets its path from git and did not pass that place, so the same path was accepted there. Both reviewers found it before the commit.
+- Root cause: the rule was tied to the word in the command, not to the path the shell receives.
+- Layer that missed it: author and the generated comparison (no repository with `[` in its name); the reviewers caught it.
+- Rule: when a guard gets a new source for a value, list the rules the old source applies to that value and apply each of them, or say why not.
+
+## 2027-01-01 — HK-FOLDERS: old red tests were carried from sprint to sprint (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: 27 cases in five files were red on main for days as open backlog rows, and each sprint ran only the files it knew to be green. A wide regression showed them again and the ledger stopped the sprint. Several of them no longer tested what their name says, because the command was refused earlier for its form.
+- Root cause: a product rule was tightened without running every test file that feeds the old input; afterwards "fails on main too" was accepted as an end state.
+- Layer that missed it: author and the choice of regression files; the recorded runner caught it.
+- Rule: a test that is red on main is repaired in the next sprint that touches the same gate. Before a wide recorded regression, run the known red files first: one red file costs the whole run.
+- Also: two agents shared one scratch folder and one started the other's script. Give every agent a subfolder of its own in its brief.
+
+## 2027-01-01 — HK-FOLDERS: a time limit chosen without a measurement (FAILURE)
+
+- Kind: FAILURE
+- Facts: the new git call got a limit of 3 s because a normal call takes 0.06 s. On a machine that runs the tests of several projects one call took 10.7 s, so correct commands were refused, with a text that did not name the time, and three recorded runs were red.
+- Root cause: the limit was taken from the idle case, not from the load this gate works under and not from the budget that is available.
+- Layer that missed it: author, tests (simulated answers only) and reviewers; recorded runs on a loaded machine caught it. The first red runs were read as noise and repeated once before the limit was questioned.
+- Rule: choose a time limit from the budget that is left and from a measurement under load, and let a refusal caused by time say so. The second red run of the same kind means fix, not repeat.
+
+## 2027-01-01 — HK-FOLDERS: a criterion was checked only for the forms the generator knew (FAILURE)
+
+- Kind: FAILURE
+- Facts: criterion 5 says that a target with a variable stays refused. The code tested the word after it had replaced $HOME, $PWD and %USERPROFILE%, so the test never saw them. Two review rounds, 35 cases and 9000 generated commands were green; a newly started reviewer with the criteria at hand found it before the delivery.
+- Root cause: the literal reading was decided on the prepared text instead of on the word as written, and the generator had each form alone but not two of them in one word.
+- Layer that missed it: author, tests, generator and the earlier reviews; the last code-reviewer caught it.
+- Rule: a permission that depends on how a word is written is decided on the word as written, before any replacement. For every "stays refused when ... also holds X" write one case per X combined with the new permission, and put the combination into the generator.
+
+## 2027-01-01 — HK-FOLDERS: compare a guard with the real shell, not only with its old version (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: three reviews in a row each found one more form in which the gate knew another folder than the shell. The generator compared the new gate with the old one, which cannot tell whether a new permission is right.
+- Root cause: the permission was written as "allowed except ..." and grew an exception per finding.
+- Layer that missed it: author and the generator; the reviewers and a fuzz run against bash and PowerShell caught it.
+- Rule: write a permission as a short list of what is certain, and test it against the real program: for random inputs, whenever the guard claims to know the answer, the program must give the same one.
+
+## 2027-01-01 — HK-FOLDERS: the fuzz run knew only the roots its author thought of (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the comparison with the real shells was clean over thousands of paths and two reviewers still found /mnt/d, /cygdrive/d and /tmp in the next hour. The generator had no such root, and the function still listed what is forbidden for the start of a path.
+- Root cause: the input forms of the generator came from memory, not from the code under test, which rewrites exactly these prefixes in msys_path.
+- Layer that missed it: author; both reviewers caught it.
+- Rule: take the forms for a fuzz run from every rewrite the code under test makes (each prefix, each expansion, each strip), then add the free forms.
+
+## 2027-01-01 — HK-FOLDERS: a new reading was added to a folder model with known gaps (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: six review rounds found holes in one small permission. The last one was not in the new code: the gate carries a cd out of subshells, pipes and branches, and the old refusal of brackets had hidden that for these names.
+- Root cause: the refusal that was lifted also protected against gaps nobody had listed; lifting it opened them.
+- Layer that missed it: author (design); the reviewers caught it.
+- Rule: before lifting a refusal, run the real program over the flows that refusal covered, by name form, by root and by control flow, and compare; list what the old refusal protected against by accident.
+
+## 2027-01-01 — HK-FOLDERS: eleven review rounds for one permission (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: every round closed the reported forms and the next found a new kind (roots, flow, options, other names of cd, text hidden in comments). The rounds stopped when the rule accepted one exact shape on the unprocessed text and everything else stayed refused.
+- Root cause: the first design asked what must be forbidden; the needed use, one plain `cd "folder"` before a command, was never written down.
+- Layer that missed it: author (design).
+- Rule: for a security permission write the one needed form first and accept only that, on the raw input. Widen it only for a real need. After a second finding of the same class change the design, do not add a condition.
+
+## 2027-01-01 — HK-FOLDERS: the folder was checked, the shell's own search and rights were not (FAILURE)
+
+- Kind: FAILURE
+- Facts: after eleven internal rounds GPT-PM found three more ways in which the gate judged a folder the shell does not enter: CDPATH, a folder that refuses entry, and an `&` hidden by a quote in a comment. The last one was known and had been put off as minor.
+- Root cause: tests and random runs varied the command text only. The environment of the shell and the rights of the folder were the same in every run; the tests even unset CDPATH.
+- Layer that missed it: author, tests and both internal reviewers; GPT-PM caught it.
+- Rule: when a guard predicts what a program will do, vary its environment variables and file rights too, not only its input. A known wrong answer of a guard is fixed in the sprint that adds it, not put in the backlog.
+
+## 2027-01-01 — HK-FOLDERS: a rule fixed in one of two sibling forms (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the literal-folder form refused CR LF and odd blanks; the top-folder form beside it accepted both, as it had accepted the hidden background sign.
+- Root cause: two patterns for the same question, "does this cd move the shell", and findings were applied to the one they named.
+- Layer that missed it: author; both reviewers caught it.
+- Rule: after a finding, apply it to every other place that answers the same question before asking for a new review.
+
+## 2027-01-01 — HK-FOLDERS: a pattern of a guard that is slow on long input (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: a new pattern with `\s*` behind a line start and `[^\n]*` behind a word took up to 73 s on 40000 characters. A hook that runs out of time does not refuse. It was caught by a timing probe before the commit.
+- Root cause: a repeated part that can start at every position of the same run of characters makes the time grow with the square of the length.
+- Layer that missed it: author when writing; the author's own probe caught it.
+- Rule: time every new pattern of a guard on 40000 repeated characters of each kind it accepts before the commit, and keep that as a test.
+
+## 2027-01-01 — HK-FOLDERS: a permission that reading the text cannot prove was built for a whole day and withdrawn (FAILURE)
+
+- Kind: FAILURE
+- Facts: ten product commits, 91 tests and two full reviews for two convenience forms of cd; both were withdrawn. A plain path had always worked instead.
+- Root cause: the sprint started without asking whether the gate can know the folder at all once other commands follow the cd. It cannot: a script or a function may move the shell, and no reading of the text shows that.
+- Layer that missed it: author (planning). The second internal review already pointed at the class; the work went on form by form.
+- Rule: before lifting a refusal of a guard, write down what the guard would have to know and whether its input holds it. If not, keep the refusal and name the working alternative in the message.

@@ -99,17 +99,18 @@ def registered_project(repo_main_root: Path) -> tuple[str | None, str]:
 
 def request_form_problems(text: str) -> list[str]:
     """What would make the ledger or the push gate refuse an approval of this full-sprint request, whatever the reply
-    says; [] for a well-formed one, for a request of another scope and for a text without a line that starts with a
-    full-sprint scope (in a list, a table or bold type too)."""
+    says; [] for a well-formed one, for a text without a line that starts with a full-sprint scope (in a list, a table or
+    bold type too) and for a request of another scope, unless an exact full-sprint scope line stands in it as well."""
     bare = DECORATION_RE.sub("", text.replace("__", ""))
-    if not SPRINT_SCOPE_START.search(bare) or OTHER_SCOPE_LINE.search(text):
-        return []
     lines = [line.strip() for line in text.splitlines()]
+    exact = any(re.fullmatch(r"HARNESS_REVIEW_SCOPE: SPRINT \S+", line) for line in lines)
+    if not SPRINT_SCOPE_START.search(bare) or (OTHER_SCOPE_LINE.search(text) and not exact):
+        return []
     declared = len(SCOPE_DECLARATION.findall(bare))
     problems = []
     if declared != 1:
         problems.append(f"HARNESS_REVIEW_SCOPE is declared {declared} times")
-    elif not any(re.fullmatch(r"HARNESS_REVIEW_SCOPE: SPRINT \S+", line) for line in lines):
+    elif not exact:
         problems.append("the scope line is not exactly `HARNESS_REVIEW_SCOPE: SPRINT <sprint id>`")
     for name, pattern in (("HEAD", HEAD_LINE), ("BASE", BASE_LINE), ("TARGET", TARGET_LINE)):
         found = pattern.findall(text)

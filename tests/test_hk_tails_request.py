@@ -134,8 +134,11 @@ def test_c2_prose_that_mentions_the_scope_in_the_middle_of_a_line_passes():
 
 
 def test_c2_a_commit_scoped_request_that_shows_the_sprint_form_passes():
+    """HK-FOLDERS-2: an exact SPRINT line beside a COMMIT line is refused (per-commit reviews no longer exist); the
+    sprint form mentioned inside a sentence still passes."""
     text = f"HARNESS_REVIEW_SCOPE: COMMIT T1\nHEAD: {HEAD}\nThe full review line looks like this:\n{SCOPE}\n"
-    assert send(text) is None
+    assert "HARNESS_REVIEW_SCOPE" in found(send(text))
+    assert send(text.replace("this:\n", "this: ")) is None
     assert send(text.replace("HARNESS_REVIEW_SCOPE: COMMIT T1\n", "")) is not None  # control
 
 

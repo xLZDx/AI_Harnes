@@ -173,11 +173,18 @@ def test_rules_gate_denies_in_worktree_of_tools_only_repo():
 
 
 def test_rules_gate_allows_tools_with_approved_ledger_on_head():
-    repo = enf.make_gate_repo("r1-rg-twin", "head", [("verified", False), ("done", False)])
+    repo, env, words = enf.delivery("r1-rg-twin", "head", [("verified", False), ("done", False)])
+    (repo / ".harness-tools" / "githooks").mkdir()
+    assert hv2.git(repo, "config", "core.hooksPath", ".harness-tools/githooks").rc == 0
     fails = []
-    for c, d, reason in gate_both(repo):
-        if d:
+    for c in (f"git {words}", cmds()[1]):
+        d, reason, r = enf.gate(c, "claude", "", repo, env)
+        if d or r.out.strip():
             fails.append(f"wrongly denied {c!r}: {reason[:200]}")
+    # a bare push is refused for its form even here (core/DECISION_LOG.md 'HK-PUSHURL B100/B103/B107')
+    d, reason, r = enf.gate("git push", "claude", "", repo, env)
+    if not d or enf.FORM not in reason:
+        fails.append(f"bare push not refused for its form: {r.out!r}")
     check(fails)
 
 

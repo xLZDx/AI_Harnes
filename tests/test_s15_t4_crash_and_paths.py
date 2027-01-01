@@ -9,6 +9,7 @@ import io
 import json
 import os
 import runpy
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -115,6 +116,8 @@ def test_codex_key_strips_extended_prefix_and_resolves_dots():
 
 
 class _FakeProc:
+    pid = 0x7FFFFFF0  # not a real process; the test also replaces subprocess.run, so nothing is ever killed
+
     def __init__(self, lines):
         self.stdin = io.StringIO()
         self.stdout = io.StringIO("".join(line + "\n" for line in lines))
@@ -146,10 +149,20 @@ def test_app_server_results_with_extended_prefix_are_found_for_the_project_cwd()
         item = {"cwd": "\\\\?\\" + str(project.resolve()), "hooks": [user_hook, project_hook], "warnings": [], "errors": []}
         responses = [json.dumps({"jsonrpc": "2.0", "id": 1, "result": {}}),
                      json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"data": [item]}})]
+        proc, killers = _FakeProc(responses), []
+
+        def fake_run(argv, **kw):  # stands in for taskkill, which the cleanup calls with the fake pid
+            killers.append(argv)
+            proc.kill()
+            return subprocess.CompletedProcess(argv, 0)
+
         with patch.object(au, "_codex_executable", return_value="codex.exe"), \
-                patch.object(au.subprocess, "Popen", return_value=_FakeProc(responses)):
+                patch.object(au.subprocess, "Popen", return_value=proc), patch.object(au.subprocess, "run", fake_run):
             by_cwd, error = au.codex_hooks_list([project])
         assert error is None, error
+        assert proc.poll() is not None, "the app-server was left running"
+        if os.name == "nt":
+            assert len(killers) == 1 and killers[0][-1] == str(proc.pid), killers
         with patch.object(au, "HOME", home), patch.object(au, "CODEX_HOOKS_BY_CWD", by_cwd), \
                 patch.object(au, "CODEX_HOOKS_ERROR", None):
             status, detail = au.chk_codex_cfg(project)
