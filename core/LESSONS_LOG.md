@@ -1828,3 +1828,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: helpers that answer an empty list for a failure were reused without asking what empty means, and the limit rested on documentation only.
 - Layer that missed it: author; internal review and the test author caught it before any delivery.
 - Rule: in a new check, give every helper a third answer, "could not look", and log it; let a loop limit depend only on values the program itself can count.
+
+## 2027-01-02 — HK-STOP: a patch that stopped half-way looked applied (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: a patch script failed on one text, wrote none of its later files, and the command went on to build and test; only the last 20 lines of the output were read, so the error was not seen. A test written for the missing change found it.
+- Root cause: the command had no stop on error, and the output was read from its end.
+- Layer that missed it: author; the test author's case caught it.
+- Rule: a command that patches files starts with `set -e`, checks every replacement before it writes any file, and afterwards a search proves that the new text is there.

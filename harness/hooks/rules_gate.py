@@ -817,12 +817,19 @@ def literal(text: str) -> str:
     return text.translate(_UNMARK)
 
 
+_PLAIN_RE = re.compile(r"[\w ]{2,}")  # text without a meaning for a shell in any place: copied in one piece
+
+
 def _mark(text: str, chars: str) -> str:
     return text.translate(str.maketrans({ch: LITERAL[ch] for ch in chars}))
 
 
 # A here-document operator with its whole delimiter word, which may be quoted in part (`<<E"O"F`).
 DOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*((?:\\.|'[^'\n]*'|\"[^\"\n]*\"|[^\s;&|<>()'\"\\])+)")
+
+
+class _NotPowerShell(Exception):
+    """A here-document: PowerShell has none and refuses the whole command, so it is meant for bash."""
 
 
 class _Doc:
@@ -857,6 +864,10 @@ def _subst(cmd: str, i: int, ps: bool) -> tuple[int, str]:
         return min(j + 1, n), _mark(cmd[i:j + 1], "<")
     out, stack, docs, j, word = ["$("], [")"], [], i + 2, True
     while j < n:
+        if plain := _PLAIN_RE.match(cmd, j):
+            out.append(plain.group())
+            j, word = plain.end(), cmd[plain.end() - 1] == " "
+            continue
         ch, nxt, top = cmd[j], cmd[j + 1:j + 2], stack[-1]
         start, word = word, False
         if top == "'":
@@ -897,7 +908,9 @@ def _subst(cmd: str, i: int, ps: bool) -> tuple[int, str]:
             end = cmd.find("\n", j)
             j = n if end < 0 else end
             continue
-        elif not ps and ch == "<" and (found := DOC_RE.match(cmd, j)):
+        elif ch == "<" and (found := DOC_RE.match(cmd, j)):
+            if ps:
+                raise _NotPowerShell
             docs.append(_Doc(found))
             out.append(_mark(found.group(), "<()"))
             j = found.end()
@@ -933,6 +946,10 @@ def _bash_text(cmd: str, depth: int = 0) -> str:
     i, n, q, word = 0, len(cmd), "", True  # word: the next character starts a word
     sums = -1  # end of the arithmetic `(( ))` read now: `<<` is a shift there
     while i < n:
+        if plain := _PLAIN_RE.match(cmd, i):
+            out.append(plain.group())
+            i, word = plain.end(), cmd[plain.end() - 1] == " "
+            continue
         ch, nxt = cmd[i], cmd[i + 1:i + 2]
         start, word = word, False
         if q == "'":
@@ -1022,6 +1039,10 @@ def _ps_text(cmd: str) -> str:
     out: list[str] = []
     i, n, q, word = 0, len(cmd), "", True  # word: a `#` here starts a comment
     while i < n:
+        if plain := _PLAIN_RE.match(cmd, i):
+            out.append(plain.group())
+            i, word = plain.end(), cmd[plain.end() - 1] == " "
+            continue
         ch, nxt = cmd[i], cmd[i + 1:i + 2]
         start, word = word, False
         if q == "'":
@@ -1054,7 +1075,7 @@ def _ps_text(cmd: str) -> str:
             i = n if end < 0 else end
             continue
         elif ch == "<" and DOC_RE.match(cmd, i):
-            return ""  # PowerShell has no here-document: it refuses the whole command, which is meant for bash
+            raise _NotPowerShell
         elif ch == "<" and nxt == "#":
             end = cmd.find("#>", i + 2)
             out.append(" ")
@@ -1089,7 +1110,12 @@ def shell_text(cmd: str, shell: str) -> str:
     """The command with every quote, escape and comment read by the rules of that shell ("bash" or "ps"): an escaped
     quote and the like become marks (LITERAL), comments go, and a here-document is data. The quotes that are left are
     the real ones, so split_segments, tokenize and extract_subst cannot be misled by one that is only text (B255)."""
-    return strip_heredocs(_bash_text(cmd)) if shell == "bash" else _ps_text(cmd)
+    if shell == "bash":
+        return strip_heredocs(_bash_text(cmd))
+    try:
+        return _ps_text(cmd)
+    except _NotPowerShell:
+        return ""
 
 
 def extract_subst(cmd: str, mark: str = "x") -> tuple[str, list[str]]:
@@ -1216,6 +1242,9 @@ def findings_of(command: str, cwd: Cwd, shells: tuple[str, ...] = ("bash", "ps")
     _shells[:] = shells
     try:
         return found + [f for f in analyze(command, cwd) if f not in found]
+    except Exception:  # noqa: BLE001  main() would let the command pass and lose what the first two readings found
+        log({"verdict": "reading-error", "traceback": traceback.format_exc()[-1500:]})
+        return found or [("full-test", "a command whose quotes cannot be read; split it into plain commands", cwd)]
     finally:
         _shells.clear()
 

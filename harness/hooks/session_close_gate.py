@@ -405,7 +405,7 @@ def pick_sprint(led: dict, branches: list[str]) -> dict | None:
     return unclosed[0] if unclosed else None
 
 
-def open_tasks_of(sprint: dict, mine: set) -> list[tuple[str, str]]:
+def open_tasks_of(sprint: dict, mine: set, quiet: bool = False) -> list[tuple[str, str]]:
     """Tasks of this sprint that are neither done, nor validly blocked or disposed of."""
     out = []
     for t in sprint["tasks"]:
@@ -418,7 +418,7 @@ def open_tasks_of(sprint: dict, mine: set) -> list[tuple[str, str]]:
             continue
         if mine and t["id"] not in mine:
             continue  # attribution does not depend on the state: with own ids, only own tasks hold this session
-        if not mine:
+        if not mine and not quiet:
             log({"event": "stop", "verdict": "ownership-unknown", "task": str(t["id"]), "state": str(t["state"])})  # kept, bounded release
         out.append((str(t["id"]), str(t["state"])))
     return out

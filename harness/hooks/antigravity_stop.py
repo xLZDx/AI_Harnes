@@ -16,6 +16,7 @@ Kill switch HARNESS_ANTIGRAVITY_STOP=off. Decisions: state folder antigravity_st
 """
 from __future__ import annotations
 
+import calendar
 import hashlib
 import json
 import os
@@ -42,10 +43,18 @@ EDIT_TOOLS = ("write_file", "edit_file", "write_to_file", "replace_file_content"
 PATH_ARGS = ("Path", "TargetFile", "AbsolutePath")
 SPRINT_RE = re.compile(r"ledger\.py[\"']?\s+(?:sprint-regression\s+|approve\b[^;&|\n]*?--sprint[ =])[\"']?([\w.-]+)")
 LEDGER_PATH_RE = re.compile(r"([A-Za-z]:[\\/][^\"'\n;|&]*?)[\\/](?:\.harness-tools|tools)[\\/]ledger\.py")
-FOLDER_RE = re.compile(r"(?:\bgit(?:\.exe)?\s+-C|(?:^|[;&|\n]\s*)(?:cd(?:\s+/d)?|pushd|Set-Location|sl))\s+(\"[^\"\n]+\"|'[^'\n]+'|[^\s;&|]+)")
-PAUSE_RE = re.compile(r"(?:стоп|пауза|остановись|подожди|не\s+продолжай|stop|pause|wait)\s*(?:[.,!:;…—-]|хук\b|hook\b|$)", re.IGNORECASE)
-WORK_ORDER_RE = re.compile(r"продолж|довед|доделай|законч|сделай|исправь|continue|finish|complete|go\s+on", re.IGNORECASE)
-CHILD_MESSAGE_RE = re.compile(r"\[Message\] timestamp=\S+ sender=[0-9a-fA-F-]{8,64} ")
+_FOLDER = r"\s+(\"[^\"\n]+\"|'[^'\n]+'|[^\s;&|]+)"
+CD_RE = re.compile(r"(?:^|[;&|\n]\s*)(?:cd(?:\s+/d)?|pushd|Set-Location|sl)" + _FOLDER)
+GIT_C_RE = re.compile(r"\bgit(?:\.exe)?\s+-C" + _FOLDER)
+PAUSE_RE = re.compile(r"(?:(?:пожалуйста|please|ну)\W+)?(?:стоп|пауза|остановись|останови\s+работу|прекрати|подожди|не\s+продолжай|stop|pause|wait)"
+                      r"(?:\s+(?:working|work|now|here|пока|сейчас|работу|хук|hook|please|пожалуйста))*\s*(?:[.,!:;…—-]|$)", re.IGNORECASE)
+GO_ON_RE = re.compile(r"продолж|довед|\bcontinue|\bgo\s+on|(?:законч|доделай|заверш|\bfinish|\bcomplete)\w*\W+(?:[\w-]+\W+){0,3}?"
+                      r"(?:спринт|задач|вс[её]\b|sprint|tasks?\b)", re.IGNORECASE)  # stands above "change nothing in X"
+ORDER_RE = re.compile(GO_ON_RE.pattern + r"|\b(?:сделай|делай|исправь|возьми|начни|начинай|запусти|добавь|реализуй|го|go|do|start|take|"
+                      r"implement|fix|add|resume)\b", re.IGNORECASE)  # ends a pause
+NEGATED_RE = re.compile(r"\b(?:не|don['’]t|do\s+not|never|not)\s+(?:(?:надо|нужно|стоит|want\s+to|need\s+to)\s+)?\w+", re.IGNORECASE)
+OWN_OPENING = "Ход не закончен, работа осталась: "
+CHILD_MESSAGE_RE = re.compile(r"\[Message\] timestamp=\S+ sender=([0-9a-fA-F-]{8,64}) ")
 BLOCKER_RE = re.compile(r"(?:Блокеры|Blockers)\s*:\W*(OPERATOR|EXTERNAL|PROHIBITED)\b\W*\w", re.IGNORECASE)
 TASK_RE = re.compile(r"ledger\.py[\"']?\s+(?:start|verify|review|run-tests|link-commit|tokens|block)\s+[\"']?([\w.-]+)")
 COMMIT_RE = re.compile(r"\bgit(?:\.exe)?(?:\s+-[cC]\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\S+)|\s+--?[\w-]+(?:=\S+)?)*\s+commit(?=\s|$)")
@@ -82,11 +91,21 @@ def _arg(value) -> str:
     return text if isinstance(text, str) else ""
 
 
+def _when(stamp) -> float:
+    """Unix time of a log row; now when the row has none."""
+    try:
+        return calendar.timegm(time.strptime(str(stamp)[:19], "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        return time.time()
+
+
 def read_log(path: str) -> dict:
     """What the gate needs of the conversation's log: edited files, commit folders, (task or sprint id, folder its command
     names or "") oldest first, the text of the last answer, the operator's messages, whether the agent worked since the
-    last of them, and whether it waits for a subagent it just started."""
-    out: dict = {"edits": [], "commits": [], "ids": [], "message": "", "inputs": [], "worked": False, "waits": False}
+    last of them, and whether subagents it started since have not reported yet."""
+    out: dict = {"edits": [], "commits": [], "ids": [], "message": "", "inputs": [], "worked": False, "waits": False,
+                 "rows": 0}
+    spawned, reported, spawned_at = 0, set(), 0.0  # subagents since the operator's last message
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             try:
@@ -95,11 +114,14 @@ def read_log(path: str) -> dict:
                 continue  # the row being written
             if not isinstance(row, dict):
                 continue
+            out["rows"] += 1
             if row.get("type") == "USER_INPUT":
-                out["inputs"].append(_request(row.get("content")))
-                out["worked"] = out["waits"] = False
-            elif row.get("type") == "SYSTEM_MESSAGE" and CHILD_MESSAGE_RE.search(str(row.get("content") or "")[:600]):
-                out["waits"] = False
+                text = _request(row.get("content"))
+                if not text.startswith(OWN_OPENING):  # should the client write a hold down as a message of the user
+                    out["inputs"].append(text)
+                    out["worked"], spawned, reported = False, 0, set()
+            elif row.get("type") == "SYSTEM_MESSAGE":
+                reported.update(CHILD_MESSAGE_RE.findall(str(row.get("content") or "")[:600]))
             if row.get("type") != "PLANNER_RESPONSE":
                 continue
             calls = row.get("tool_calls") or []
@@ -112,7 +134,13 @@ def read_log(path: str) -> dict:
                     out["edits"] += [p for p in (_arg(args.get(k)) for k in PATH_ARGS) if p and Path(p).is_absolute()]
                     out["worked"] = True
                 elif name == "invoke_subagent":
-                    out["waits"] = True
+                    specs = args.get("Subagents")
+                    try:
+                        specs = json.loads(specs) if isinstance(specs, str) else specs
+                    except ValueError:
+                        specs = None
+                    spawned += len(specs) if isinstance(specs, list) else 1
+                    spawned_at = _when(row.get("created_at"))
                 elif name == "run_command":
                     command = _arg(args.get("CommandLine"))
                     commits = bool(COMMIT_RE.search(command))  # a command that only reads the history is no work
@@ -121,11 +149,12 @@ def read_log(path: str) -> dict:
                         ids += [i for found in TRAILER_RE.findall(command) for i in re.split(r",[ \t]*", found)]
                     if ids or commits:
                         out["worked"] = True
-                        folders = [close._msys_path(d) for d in FOLDER_RE.findall(command)]
-                        places = ([] if commits else LEDGER_PATH_RE.findall(command)) or folders
+                        places = [close._msys_path(d) for d in CD_RE.findall(command) + (GIT_C_RE.findall(command) if commits else [])]
+                        places = ([] if commits else LEDGER_PATH_RE.findall(command)) or places
                         place = next((d for d in reversed(places) if Path(d).is_absolute()), "")
                         out["ids"] += [(i, place) for i in ids or [""]]
                         out["commits"] += [place] if commits and place else []
+    out["waits"] = spawned > len(reported) and time.time() - spawned_at < CHILD_MAX_AGE_S
     return out
 
 
@@ -137,14 +166,14 @@ def _request(content) -> str:
 
 
 def _let_go(inputs: list[str], worked: bool) -> str:
-    """Why the operator's own messages let the turn end, or ''. A pause lasts over later questions, until an order."""
+    """Why the operator's own messages let the turn end, or ''. A pause lasts over later remarks, until an order."""
     last = inputs[-1] if inputs else ""
-    if _agentio._has_edit_cancellation(last) and not WORK_ORDER_RE.search(last):  # "do not touch X, finish the sprint"
+    if _agentio._has_edit_cancellation(last) and not GO_ON_RE.search(NEGATED_RE.sub(" ", last)):  # "do not touch X, finish the sprint"
         return "no-edit order"
     for text in reversed(inputs):
         if PAUSE_RE.match(text):
             return "paused"
-        if not text.endswith("?"):
+        if ORDER_RE.search(NEGATED_RE.sub(" ", text)) and not text.endswith("?"):
             break
     return "question" if last.endswith("?") and not worked else ""
 
@@ -239,7 +268,7 @@ def worked_sprints(facts: dict, homes: list[str], deadline: float,
 
 def sprint_items(root: Path, sprint: dict) -> list[str]:
     tasks = sprint.get("tasks") or []
-    left = close.open_tasks_of(sprint, set())
+    left = close.open_tasks_of(sprint, set(), quiet=True)
     if left:
         titles = {str(t["id"]): str(t.get("title") or "")[:90] for t in tasks}
         listing = "; ".join(f"{i} [{s}] {titles.get(i, '')}".strip() for i, s in left)
@@ -288,22 +317,25 @@ def _check(payload: dict) -> str | None:
             or payload.get("error") or payload.get("fullyIdle") is not True
             or (payload.get("rootConversationId") or conversation) != conversation):
         return None
-    if agent_visibility.child_entry(conversation) or _child_runs(conversation):
+    if agent_visibility.child_entry(conversation):
+        return None
+    if _child_runs(conversation):
+        log({"verdict": "let go", "why": "a subagent runs", "conversation": conversation})
         return None
     deadline = time.monotonic() + BUDGET_S
     facts = read_log(str(payload.get("transcriptPath") or ""))
     last = _request(payload.get("lastUserInput"))
-    if last and facts["inputs"][-1:] != [last]:
+    if last and not last.startswith(OWN_OPENING) and facts["inputs"][-1:] != [last]:
         facts["inputs"].append(last)  # not in the log yet
     why = "waits for a subagent" if facts["waits"] else _let_go(facts["inputs"], facts["worked"])
     if why:
         log({"verdict": "let go", "why": why, "conversation": conversation})
         return None
-    problems: list[str] = []
+    problems: list[str] = [] if facts["rows"] else ["the log of the conversation has no readable row"]
     homes = [str(payload.get("cwd") or "")] if payload.get("cwd") else [str(p) for p in payload.get("workspacePaths") or []][:4]
     sprints, repos, all_repos = worked_sprints(facts, homes, deadline, problems)
     items = [item for root, sprint in sprints for item in sprint_items(root, sprint)]
-    tasks_open = any(close.open_tasks_of(sprint, set()) for _, sprint in sprints)
+    tasks_open = any(close.open_tasks_of(sprint, set(), quiet=True) for _, sprint in sprints)
     signature = list(items)
     if claim.CLAIM_RE.search(facts["message"]):
         phrases = claim.open_phrase_lines(facts["message"])
@@ -328,7 +360,7 @@ def _check(payload: dict) -> str | None:
         log({"verdict": "released", "conversation": conversation, "items": items, "problems": problems[:6]})
         return None
     log({"verdict": "hold", "conversation": conversation, "items": items, "problems": problems[:6]})
-    return ("Ход не закончен, работа осталась: " + " | ".join(items) + ".\n"
+    return (OWN_OPENING + " | ".join(items) + ".\n"
             "Правило оператора: не останавливайся, пока текущий спринт не слит в main/master по всем правилам. Прочитай "
             "`ledger.py status`, возьми следующую открытую задачу (проверь, что над ней не работает другая сессия) и "
             "продолжай сейчас. То, что правда нельзя сделать, отметь "

@@ -265,6 +265,72 @@ def test_c5_many_short_lines_add_little_time():
     adds_little((("a", "a\n" * 100000),), ("bash",))
 
 
+# ---- after review: here-documents and a failure inside the new reading ------------------------------------------------
+
+def message(body, tag="'EOF'", command="git commit -m"):
+    return f'{command} "$(cat <<{tag}\n{body}\nEOF\n)"'
+
+
+def test_review_codex_a_message_from_a_quoted_here_document_stays_allowed():
+    body = 'Don\'t drop rows (the operator\'s rule). Before, "x; npm test; y" passed.'
+    allowed((message(body), message(body, command="gh pr create --title t --body")), ("bash", "codex"))
+
+
+def test_review_a_message_line_that_starts_with_a_forbidden_command_stays_allowed():
+    body = "Summary:\nnpm test\nnpm run lint\nvitest is (not) run\neslint . isn't either"
+    allowed((message(body), message(body, command="gh pr create --title t --body")), ("bash", "codex"))
+    # a quoted delimiter: a substitution in the body is text, the real shell does not run it
+    quoted = message("don't $({C}) or `{C}`", command="echo -m")
+    assert runs_marker((quoted,), "bash") == [False]
+    allowed((quoted.replace("{C}", "npm test"),), ("bash", "codex"))
+
+
+def test_review_a_substitution_in_an_unquoted_here_document_is_refused():
+    hidden_is_refused(("cat <<EOF\n$({C})\nEOF", "cat <<EOF\nit's `{C}`\nEOF",
+                       message("don't $({C})", "EOF", "echo -m"), message("it's (`{C}`)", "EOF", "echo -m")), "bash")
+
+
+def test_review_several_here_documents_tabs_and_one_inside_a_substitution():
+    hidden_is_refused((
+        'cat <<A <<B\nit\'s\nA\n"\nB\n{C}',
+        'cat <<A <<\'B\'\nit\'s\nA\n)\nB\necho \\" ; {C}',
+        "cat <<A; cat <<B\nit's\nA\n\"\nB\necho \\\" ; {C}",
+        'cat <<-EOF\n\tit\'s "\n\tEOF\necho \\" ; {C}',
+        'cat <<-A <<-B\n\t\'\n\tA\n\t"\n\t\tB\n{C}',
+        'x=$(cat <<EOF\nit\'s (\nEOF\n); echo \\" ; {C}',
+        'x="$(cat <<\'EOF\'\n) it\'s "\nEOF\n)"; echo \\" ; {C}',
+        'x=$(cat <<-A <<\'B\'\n\t)\n\tA\n\'\nB\n)\necho \\" ; {C}',
+    ), "bash")
+    allowed(("cat <<A <<B\nnpm test\nA\nnpm run lint\nB", "cat <<-EOF\n\tnpm test\n\tEOF"), ("bash", "codex"))
+
+
+def test_review_an_exception_inside_the_new_reading_refuses_and_leaves_no_state():
+    gate = judged()
+    harmless, forbidden = 'echo "hello"', 'echo "hello"; npm test'
+    assert decide(harmless, "bash", True) is None and decide(harmless, "codex", True) is None  # control
+
+    def boom(*_args):
+        raise RuntimeError("injected")
+
+    real, answers = gate.shell_text, []
+    gate.shell_text = boom
+    try:
+        for shell in ("bash", "powershell", "codex"):
+            for command in (harmless, forbidden):
+                try:
+                    answers.append((shell, command, decide(command, shell, True)))
+                except Exception as error:  # noqa: BLE001 - the hook's main() turns this into "allowed"
+                    answers.append((shell, command, f"RAISED {type(error).__name__}"))
+    finally:
+        gate.shell_text = real
+    bad = [(s, c, r and r[:80]) for s, c, r in answers
+           if not r or r.startswith("RAISED") or (c == forbidden and "whole test suite" not in r)]
+    assert not bad, bad
+    for shell in ("bash", "powershell", "codex"):
+        assert decide(harmless, shell, True) is None, shell
+        assert "whole test suite" in (decide(forbidden, shell, True) or ""), shell
+
+
 # ---- beyond the listed forms: the real shell runs a second command the gate does not see ------------------------------
 
 def test_more_bash_a_hash_after_an_escaped_character_or_a_substitution_is_no_comment():

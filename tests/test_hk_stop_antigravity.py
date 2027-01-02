@@ -2,8 +2,10 @@
 The adapter runs as its own process with the documented Stop payload on stdin; every case has its own project and state.
 Run: python -I -X utf8 tests/test_hk_stop_antigravity.py   (HK_AG_HOOKS=<folder> runs against another adapter)"""
 import json
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -92,6 +94,9 @@ class P(ag.World):
         path = self.side / "state" / "antigravity_stop" / "decisions.jsonl"
         return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()] if path.is_file() else []
 
+    def verdicts(self):
+        return [d.get("verdict") for d in self.decisions()]
+
     def errors(self):
         return [d for d in self.decisions() if d.get("verdict") == "error"]
 
@@ -102,6 +107,12 @@ def user(text):
 
 def stops(p, n, **over):
     return [bool(p.end(**over)) for _ in range(n)]
+
+
+def gate():
+    """The check in this process, for its pure readers; its import writes state folders, so they are temporary ones."""
+    os.environ["HARNESS_HOOK_STATE"] = str(hv2.fresh("stop-inproc"))
+    return ag.load("antigravity_stop_inproc", ag.HOOKS / "antigravity_stop.py")
 
 
 def held(p, *ids, **over):
@@ -286,6 +297,7 @@ def test_ac4_own_open_subagent():
     held(p)
     p.spawn(ag.CHILD, parent=CONV)
     released(p)
+    assert p.verdicts() == ["hold", "let go"], ("the release for a running subagent is not logged", p.decisions())
 
 
 def test_ac4_recorded_subagent_and_ac6_its_end_is_recorded():
@@ -345,6 +357,78 @@ def test_ac4_pause_and_no_edit_orders():
     released(p)
     p.chat(*first, user("не трогай X, доведи спринт до конца"))
     held(p)
+
+
+def test_ac4_which_operator_messages_let_the_turn_end():
+    let_go = gate()._let_go
+    cases = [(["Сделай только ревью, ничего не меняй"], True),
+             (["do not change any files, just finish your report"], True),
+             (["не трогай ПДСС, доведи спринт до конца"], False),
+             (["стоп", "ок, спасибо"], True), (["пауза", "возьми B255 в спринт"], False),
+             (["stop working now"], True), (["остановись пока"], True), (["пожалуйста, остановись"], True),
+             (["не останавливайся"], False), (["wait for CI and finish the sprint"], False),
+             # a negated order after a pause is not an order
+             (["стоп", "пока не продолжай"], True), (["стоп", "ничего не делай"], True),
+             (["stop", "don't continue yet"], True), (["stop", "do not start anything"], True)]
+    wrong = [(inputs, want) for inputs, want in cases if bool(let_go(inputs, True)) != want]
+    assert not wrong, ("(messages, should the turn end)", wrong)
+
+
+def test_ac4_three_subagents_in_one_call_and_an_old_spawn():
+    read_log = gate().read_log
+    p = P("three-children")
+    specs = [{"TypeName": "code-reviewer", "Role": "r", "Prompt": "p"}] * 3
+    spawn = ag.planner({"name": "invoke_subagent", "args": {"Subagents": json.dumps(specs)}})  # a list is its JSON text
+    a, b, c = (f"{n * 8}-cccc-4ccc-8ccc-{n * 12}" for n in "567")
+
+    def waits(*extra, row=spawn):
+        p.chat(user("do the task"), row, *extra)
+        return read_log(str(p.log_path(CONV)))["waits"]
+
+    def sent(sender):
+        return ag.system(f"[Message] timestamp=2027-01-02T10:00:00Z sender={sender} priority=MESSAGE_PRIORITY_LOW content=ok")
+
+    got = [waits(), waits(sent(a)), waits(sent(a), sent(b), sent(a)), waits(sent(a), sent(b), sent(c))]
+    assert got == [True, True, True, False], got
+
+    def at(age):
+        return {**spawn, "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age))}
+
+    assert [waits(row=at(29 * 60)), waits(row=at(31 * 60))] == [True, False]
+    # the same through the hook: still waiting, then held
+    p.talk(edit(p.wt / "a.py"))
+    p.chat(user("do the task"), ag.planner(edit(p.wt / "a.py")), spawn, sent(a), sent(b))
+    released(p)
+    p.chat(user("do the task"), ag.planner(edit(p.wt / "a.py")), spawn, sent(a), sent(b), sent(c))
+    held(p)
+
+
+def test_ac5_the_hooks_own_words_as_a_user_row_do_not_restart_the_count():
+    p = P("own-words")
+    work = [user("do the task"), ag.planner(edit(p.wt / "a.py"))]
+    p.chat(*work)
+    reason = held(p)
+    assert stops(p, 2) == [True, True]
+    p.chat(*work, user(reason))  # the log and lastUserInput now end with the hold itself
+    assert p.end() is None, ("the count started anew", p.decisions()[-1])
+
+
+def test_ac5_an_empty_or_rowless_log_is_incomplete_never_pass():
+    def check(kind):
+        p = P("log-" + kind)
+        p.write_log([ag.ASK], CONV)
+        p.log_path(CONV).write_bytes(b"" if kind == "empty" else b"\x00\xff not a row\n{cut")
+        assert p.end() is None
+        assert p.verdicts() == ["incomplete"], (kind, p.decisions())
+
+    ag.each(("empty", "rowless"), check)
+
+
+def test_ac4_git_c_of_another_project_before_the_ledger_call():
+    a, b = P("reads-a"), P("reads-b")
+    a.talk(run(f'git -C "{b.repo.as_posix()}" log -1; python .harness-tools/ledger.py start T1'))
+    reason = a.end()
+    assert reason and a.repo.name in reason and b.repo.name not in reason, reason
 
 
 def test_ac4_a_question_and_a_waiting_agent():
