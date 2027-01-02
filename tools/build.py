@@ -600,8 +600,7 @@ def copytree(src: Path, dst: Path) -> None:
     shutil.copytree(src, dst)
 
 
-ANTIGRAVITY_MODULES = ("antigravity_adapter.py", "_agentio.py", "_pm_approval.py", "agent_visibility.py", "rules_gate.py",
-                       "antigravity_stop.py", "closing_claim_gate.py", "session_close_gate.py", "_turn.py")
+ANTIGRAVITY_MODULES = ("antigravity_adapter.py", "_agentio.py", "_pm_approval.py", "agent_visibility.py", "rules_gate.py")
 
 
 def antigravity_hook_group(runtime: Path, python: str, workspace_root: Path | None = None) -> dict:

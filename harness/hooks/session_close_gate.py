@@ -405,32 +405,29 @@ def pick_sprint(led: dict, branches: list[str]) -> dict | None:
     return unclosed[0] if unclosed else None
 
 
-def open_tasks_of(sprint: dict, mine: set, quiet: bool = False) -> list[tuple[str, str]]:
-    """Tasks of this sprint that are neither done, nor validly blocked or disposed of."""
-    out = []
-    for t in sprint["tasks"]:
-        blocked = t.get("blocked")
-        valid_block = _agentio.valid_blocked_marker(blocked)  # same contract as the push gate
-        bad_disposition = (t.get("state") in _agentio.DISPOSITION_STATES
-                           and not _agentio.valid_disposition(t))  # NB-01: open, as the push gate refuses it
-        if not bad_disposition and (t.get("state") in OPEN_STATES_SKIP or valid_block
-                                    or _agentio.valid_disposition(t)):
-            continue
-        if mine and t["id"] not in mine:
-            continue  # attribution does not depend on the state: with own ids, only own tasks hold this session
-        if not mine and not quiet:
-            log({"event": "stop", "verdict": "ownership-unknown", "task": str(t["id"]), "state": str(t["state"])})  # kept, bounded release
-        out.append((str(t["id"]), str(t["state"])))
-    return out
-
-
 def ledger_open_tasks(root: Path, mine: set, branches: list[str] | None = None) -> list[tuple[str, str]] | None:
     """Open tasks of the sprint that this session should finish (the unclosed sprint of its work-copy branch, else the
     first unclosed one); None = ledger unreadable."""
     try:
         led = json.loads((root / ".harness" / "ledger.json").read_text(encoding="utf-8"))
         sprint = pick_sprint(led, branches or [])
-        return [] if sprint is None else open_tasks_of(sprint, mine)
+        if sprint is None:
+            return []
+        out = []
+        for t in sprint["tasks"]:
+            blocked = t.get("blocked")
+            valid_block = _agentio.valid_blocked_marker(blocked)  # same contract as the push gate
+            bad_disposition = (t.get("state") in _agentio.DISPOSITION_STATES
+                               and not _agentio.valid_disposition(t))  # NB-01: open, as the push gate refuses it
+            if not bad_disposition and (t.get("state") in OPEN_STATES_SKIP or valid_block
+                                        or _agentio.valid_disposition(t)):
+                continue
+            if mine and t["id"] not in mine:
+                continue  # attribution does not depend on the state: with own ids, only own tasks hold this session
+            if not mine:
+                log({"event": "stop", "verdict": "ownership-unknown", "task": str(t["id"]), "state": str(t["state"])})  # kept, bounded release
+            out.append((str(t["id"]), str(t["state"])))
+        return out
     except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
         return None
 

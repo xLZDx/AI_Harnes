@@ -27,8 +27,7 @@ import _agentio  # noqa: E402  shared Claude Code / Codex adapter
 
 CLAIM_RE = re.compile(r"Выполнимых\s+задач\s+не\s+осталось|No\s+doable\s+tasks\s+left", re.IGNORECASE)
 OPEN_RE = re.compile(
-    r"не\s+зелён|не\s+зелен|не\s+готов|не\s+сделан|не\s+проверен|ещё\s+не|еще\s+не|(?<!не )осталось|остаётся|остается|не\s+трогаю"
-    r"|не\s+проверял|недодел|незаверш|предстоит|следующ\w+\s+шаг"
+    r"не\s+зелён|не\s+зелен|не\s+готов|не\s+сделан|не\s+проверен|ещё\s+не|еще\s+не|осталось|остаётся|остается|не\s+трогаю"
     r"|только\s+в\s+новой\s+сессии|следующая\s+сессия|нужно\s+(?:одно\s+)?действие\s+от\s+вас"
     r"|NOT_RUN|not\s+done|not\s+verified|\bremaining\b|left\s+open|next\s+session|\bTODO\b|backlog\s+item",
     re.IGNORECASE,
