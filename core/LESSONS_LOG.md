@@ -1884,3 +1884,10 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the request asked for two last lines and did not say that the commit line may appear only once.
 - Layer that caught it: ledger.py approve.
 - Rule: a review request says "write the line with the commit id once, as the line before the last". An approval that cannot be recorded is asked for again at the same commit, never entered by hand.
+
+## 2027-01-02 — SUCCESS: a guard that must never miss a ban accepts a short list instead of refusing a long one (HK-AGSTOP)
+
+- Facts: the first Antigravity Stop check listed stop phrases and failed every review with one more phrase. The real messages showed that one word, "продолжай", covers most orders.
+- Root cause of the earlier failure: the open side of the language was listed (everything that can mean stop) instead of the closed side (the few plain orders), and the real messages were not counted first.
+- Layer: found by the reviewers, round after round; the author had not questioned the form of the rule.
+- Rule: before a guard reads free text, count the real texts, and list the side on which a miss does no harm.

@@ -277,13 +277,27 @@ def _finish_child(entry: dict[str, Any], completed: bool, log: str) -> None:
 
 
 def _stop(payload: Any) -> dict[str, Any]:
-    """The end of a conversation. Only that of a recorded subagent matters; the answer never holds the agent back."""
+    """The end of a conversation: the run of a recorded subagent is finished."""
     if isinstance(payload, dict) and payload.get("hookEventName") == "Stop" and payload.get("fullyIdle") is True:
         entry = _visibility().child_entry(str(payload.get("conversationId") or ""))
         if entry and not entry.get("stop"):
             completed = payload.get("terminationReason") == "NO_TOOL_CALL" and not payload.get("error")
             _finish_child(entry, completed, str(payload.get("transcriptPath") or ""))
     return {}
+
+
+def _hold_turn(payload: Any, workspace_root: Path | None) -> dict[str, Any]:
+    """{"decision": "continue"} for a main conversation that leaves its sprint unfinished after an order to go on, else {}."""
+    _visibility()  # puts this folder on sys.path
+    from antigravity_stop import hold_reason, log
+
+    scope = _workspace_scope(payload, workspace_root) if workspace_root is not None else isinstance(payload, dict)
+    if scope is None:
+        log({"verdict": "error", "why": "the workspace paths of the Stop payload are missing or ambiguous"})
+    if not scope:
+        return {}
+    reason = hold_reason(payload)
+    return {"decision": "continue", "reason": reason} if reason else {}
 
 
 def _resume_child(payload: dict[str, Any]) -> None:
@@ -492,7 +506,11 @@ def adapt(event: str, payload: Any, workspace_root: Path | None = None,
         # Older clients can keep a previous hook registration in memory.
         return {}
     if event == "Stop":  # the recorded run decides, not the folder the subagent ended in
-        return _stop(payload)
+        try:
+            _stop(payload)
+        except Exception as exc:  # the agent state is not readable; hold_reason meets the same error and logs it
+            _warn(f"the end of a subagent was not recorded ({type(exc).__name__})")
+        return _hold_turn(payload, workspace_root)
     if workspace_root is not None:
         scope = _workspace_scope(payload, workspace_root)
         if scope is False:

@@ -2774,4 +2774,18 @@ Before the installation the installed rules_gate.py and rules of every client eq
 Live probes through the registered commands of Claude, Codex and Antigravity, 18 of 18: a whole suite and the hiding forms of the client&#x27;s shell are refused, git status and a text with an apostrophe pass.
 Correction of what GPT-PM was told: &quot;for Codex and Antigravity both shells are read&quot; holds for Codex only. The adapter names PowerShell for Antigravity on Windows, so only the PowerShell reading is used there. This is right: `echo \&quot; ; npm test` is an unterminated string in PowerShell and runs nothing (run with a marker command), and the form with a backtick is refused. The product needs no change.
 NOT_RUN: a conversation in Antigravity and a new Claude or Codex session with the new hooks; running sessions keep the settings they started with.
+
+## 2027-01-02 — HK-AGSTOP: an Antigravity turn goes on after a plain order (B273)
+
+Project: Harness_v2. Sprint HK-AGSTOP, task HK-AGSTOP-1, branch hk-agstop on main ca338a7 plus the delivery record 3e2c7a5. The operator chose this sprint on 2027-01-02.
+Why the first version failed (HK-STOP, history up to 163b668): it tried to understand every wording of the operator, and each review found one more phrase it read wrongly. Most of those findings were a ban or a stop that was missed.
+Decision: the words are not interpreted. The last message is an order only when every word of it is in a short list (&quot;продолжай&quot;, &quot;доведи B255 и B270 до слияния и установки&quot;). One unknown word, a question mark or a bare number lets the turn end. A missed ban is impossible by construction, as long as no word of the list can forbid, stop or limit.
+Evidence for the list: 1930 operator messages counted in the local Antigravity logs (one message can stand in several log files); &quot;продолжай&quot; alone is the most frequent one (211). The list takes 243 of them for an order. Price: longer orders with other words (&quot;продолжай до достижения мвп1&quot;) are not enforced, only the text of the rule applies to them.
+Rejected: a list of stop words beside a go-on word (the same race as before, a missed stop holds the agent against the operator); a model call that judges the message (cost, time, a second unproven judge).
+An id alone (&quot;доведи B255&quot;) is no order, because it can mean one task of several; with &quot;до слияния&quot; or after the word sprint it is.
+Also simpler than before: no reading of shell commands. The sprint is the one the order names, else that of the checked-out branch, else the one named last in a ledger or commit command, else the only open one. A quoted command can therefore choose between open sprints, but it cannot cause a hold without an order. Uncommitted files are not checked: an open sprint covers them.
+Kept from the first version: at most 3 holds without progress and 10 in an hour, one hold for a named blocker, the end for errors, subagents, background work and failed turns, &quot;incomplete&quot; instead of &quot;pass&quot; in the log.
+Files: harness/hooks/antigravity_stop.py (new), antigravity_adapter.py (calls it), tools/build.py (ships it with closing_claim_gate.py), harness/rules/CORE.md (one sentence). The hooks of other clients are unchanged.
+Author&#x27;s probe through the adapter: an open task and a finished unclosed sprint are held, the fourth end is let go, &quot;продолжай, но не сливай&quot; and background work are let go. This is a diagnosis, not test evidence.
+NOT_RUN: a live Antigravity conversation (Gemini quota, needs the operator&#x27;s order for that run).
 </pre></main></body></html>
