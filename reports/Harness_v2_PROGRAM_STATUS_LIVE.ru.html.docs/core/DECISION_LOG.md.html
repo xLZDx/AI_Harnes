@@ -2712,4 +2712,6 @@ Not done: a refused start of a subagent counts as waiting for up to 30 minutes, 
 Real logs: 356 recorded invoke_subagent calls, each for one subagent; the list form is documented only.
 
 HK-STOP, last review at 7e66323: code-reviewer and reliability-reviewer APPROVE, only MINOR. Fixed after it: a commit belongs to the folder its own `-C` names; &quot;finished tasks&quot; in a request to list them is no order; more words for a pause and its end. Left: a report of a subagent started before the operator&#x27;s last message counts for a later one (its recorded run still covers the wait).
+
+HK-STOP, tests after the recorded runs at 8c4d307 (6bfca08f334c0908 and 9962c050b93e2a1b, exit 0): the comparison read origin/main and would have compared the gate with itself after the merge. It is pinned to 4451da5 now and holds push, pull request, lint and typecheck forms too: the base refuses 1971 of 4500 inputs, the new gate all of them. Existing tests of other sprints were not changed.
 </pre></main></body></html>

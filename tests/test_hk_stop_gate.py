@@ -2,8 +2,8 @@
 
 Expected results come from the task's acceptance criteria. Each hiding form is also started in the real Git Bash or
 pwsh with a harmless marker command in place of the refused one, which proves that the shell does run it. The gate's
-`decide` is called in process. `HK_STOP_GATE=main` judges the same cases with the gate of origin/main (to show that
-they can fail). The cases named `test_more_*` go beyond the forms the criteria list."""
+`decide` is called in process. `HK_STOP_GATE=main` judges the same cases with the gate of the sprint's base commit BASE (to
+show that they can fail); "main" in a name below means that base. The cases named `test_more_*` go beyond the forms the criteria list."""
 import functools
 import importlib.util
 import os
@@ -31,15 +31,19 @@ h = folders.h
 BRANCH_GATE = folders.gate
 BASH, PWSH = shutil.which("bash"), shutil.which("pwsh")
 PR = "gh pr create --title t --body b"
+# pinned: origin/main is this sprint itself after the merge, and the gate would be compared with itself
+BASE = "4451da5b8da1aef8dea590112f4185832efc4e81"
 
 
 @functools.lru_cache(maxsize=None)
 def main_gate():
-    """origin/main's gate beside its own _agentio.py and _pm_approval.py, in a temp folder."""
+    """The gate of BASE beside its own _agentio.py and _pm_approval.py, in a temp folder."""
     place = h.fresh("hk_stop_main")
     for name in ("rules_gate", "_agentio", "_pm_approval"):
-        done = subprocess.run(["git", "-C", str(TESTS.parent), "show", f"origin/main:harness/hooks/{name}.py"],
-                              capture_output=True, check=True)
+        done = subprocess.run(["git", "-C", str(TESTS.parent), "show", f"{BASE}:harness/hooks/{name}.py"],
+                              capture_output=True)
+        assert done.returncode == 0, (f"the base commit {BASE} cannot be read, so nothing can be compared: "
+                                      + done.stderr.decode("utf-8", "replace").strip())
         (place / f"{name}.py").write_bytes(done.stdout)
     # the two helpers are the branch's own unless main's differ
     for name in ("_agentio", "_pm_approval"):
@@ -159,26 +163,47 @@ def test_c2_powershell_an_unapproved_pull_request_behind_such_a_quote_is_refused
 
 PIECES = ('"', "'", '\\"', "\\'", '`"', "`'", "$'", "@'\n", "\n'@", '@"\n', '\n"@', "<<E\n", "\nE\n", "<<'E'\n", " # ",
           "<# ", " #>", "\n", " ; ", " & ", " | ", " && ", "$(", ")", "`", "\\", "\\\n", " ", "echo ", "x", "\u201d",
-          "\u2019", "bash -c ", "npm test", "npx vitest run", "eslint .", "npm run verify", "git commit -m ")
+          "\u2019", "bash -c ", "npm test", "npx vitest run", "eslint .", "npm run verify", "git commit -m ",
+          "gh pr create ", "git push", " origin main", "npm run lint", "npm run typecheck", "npx tsc --noEmit", "mypy .")
+
+# what a refusal of each family says
+FAMILIES = {"suite": "whole test suite", "lint": "is lint,", "typecheck": "is typecheck,", "push": "`git push` is denied",
+            "pr": "`gh pr create` is denied"}
 
 
 def test_c3_everything_main_refuses_is_still_refused():
     rng = random.Random(20270102)
     old, new = main_gate(), judged()
+    for gate in (old, new):  # control with the real ledger check: an unapproved push and pull request are refused
+        for command, family in (("git push origin main", "push"), (PR, "pr")):
+            assert FAMILIES[family] in (decide(command, "bash", gate=gate) or ""), (family, gate.__name__)
+    forced = ("npm test", " ; npm test", "\nnpm test", "eslint .", " ; gh pr create ", "\ngit push", " ; npm run typecheck",
+              "\nnpx tsc --noEmit")
     commands = []
     for _ in range(1500):
         parts = [rng.choice(PIECES) for _ in range(rng.randint(2, 9))]
-        parts.insert(rng.randrange(len(parts) + 1), rng.choice(("npm test", " ; npm test", "\nnpm test", "eslint .")))
+        parts.insert(rng.randrange(len(parts) + 1), rng.choice(forced))
         commands.append("".join(parts))
-    refused, lost = 0, []
-    for command in commands:
-        for shell in ("bash", "powershell", "codex"):
-            if decide(command, shell, gate=old):
-                refused += 1
-                if not decide(command, shell, gate=new):
-                    lost.append((shell, command))
-    print(f"  main refuses {refused} of {3 * len(commands)}")
-    assert refused > 1000, refused  # the set is not vacuous
+    refused, lost, seen = 0, [], dict.fromkeys(FAMILIES, 0)
+    # the ledger check costs several git calls for each push; here every push and pull request counts as unapproved
+    real = [(gate, gate.push_problems) for gate in {old, new}]
+    for gate, _ in real:
+        gate.push_problems = lambda *_args: ["no approval (stub)"]
+    try:
+        for command in commands:
+            for shell in ("bash", "powershell", "codex"):
+                reason = decide(command, shell, gate=old)
+                if reason:
+                    refused += 1
+                    for family, text in FAMILIES.items():
+                        seen[family] += text in reason
+                    if not decide(command, shell, gate=new):
+                        lost.append((shell, command))
+    finally:
+        for gate, problems in real:
+            gate.push_problems = problems
+    print(f"  base refuses {refused} of {3 * len(commands)}: {seen}")
+    assert refused > 1000 and min(seen.values()) > 50, (refused, seen)  # the set is not vacuous in any family
     assert not lost, (len(lost), lost[:5])
 
 

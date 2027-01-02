@@ -268,6 +268,7 @@ def test_ac4_payload_reasons_to_end():
                  {"lastUserInput": "<USER_REQUEST>пауза</USER_REQUEST>"}, {"terminationReason": "USER_CANCELED"},
                  {"terminationReason": "ERROR"}, {"error": "model request failed"}):
         assert p.end(**over) is None, over
+        assert not p.errors(), (over, p.errors())
     held(p, lastUserInput="не ставь на паузу, продолжай")
 
 
