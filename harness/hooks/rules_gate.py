@@ -80,6 +80,11 @@ VAR_REF_RE = re.compile(r"\$[A-Za-z_{(@*0-9]|%[A-Za-z_]\w*%|^![A-Za-z_]\w*!$")  
 # What extract_subst leaves in place of $(...) and backticks: a word nobody can read, like a variable. It holds a control
 # character that own_marks takes out of the command text first, so nothing written in a command can pass for it.
 SUBST = "$_\x01SUBST_"
+# What shell_text leaves in place of a character that is text and not syntax. literal() turns them back.
+LITERAL = {'"': "\x03", "'": "\x04", "\\": "\x05", "<": "\x06"}
+TEXT = "\x02"  # any other character that has lost its meaning for the shell
+_FORGED = str.maketrans(dict.fromkeys("\x01\x03\x04\x05\x06", TEXT))
+_UNMARK = str.maketrans({mark: ch for ch, mark in LITERAL.items()})
 VAR_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:\"([^\"]+)\"|'([^']+)'|\\?([A-Za-z_][\w.-]*))")
 
@@ -240,7 +245,7 @@ RAW_TOKEN_RE = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""")
 
 def plain_target(word: str) -> bool:
     """A substitution inside a target is only part of a file name: its command is judged on its own."""
-    return bool(PLAIN_TARGET_RE.match(word.replace(SUBST, "x")))
+    return bool(PLAIN_TARGET_RE.match(literal(word.replace(SUBST, "x"))))
 
 
 def drop_redirects(seg: str) -> str:
@@ -803,8 +808,178 @@ def classify_runner(b: str, rest: list[str], cwd: str) -> list[tuple]:
 
 
 def own_marks(command: str) -> str:
-    """The command as given by the caller, unable to hold the mark SUBST."""
-    return command.replace("\x01", "\x02")
+    """The command as given by the caller, unable to hold the mark SUBST or one of LITERAL."""
+    return command.translate(_FORGED)
+
+
+def literal(text: str) -> str:
+    """The marks of shell_text as the characters they stand for."""
+    return text.translate(_UNMARK)
+
+
+def _subst_end(cmd: str, i: int) -> int:
+    """Where the substitution that starts at cmd[i] (`$(` or a backtick) ends, counted as extract_subst does."""
+    n = len(cmd)
+    if cmd[i] == "`":
+        j = i + 1
+        while j < n and cmd[j] != "`":
+            j += 2 if cmd[j] == "\\" else 1
+        return min(j + 1, n)
+    depth, j = 1, i + 2
+    while j < n and depth:
+        depth += (cmd[j] == "(") - (cmd[j] == ")")
+        j += 1
+    return j
+
+
+def _bash_text(cmd: str, depth: int = 0) -> str:
+    """See shell_text. Substitutions are copied as they are (each is a command of its own, read later); the body of a
+    here-document is read on its own, so a quote in it cannot reach the commands after it."""
+    out: list[str] = []
+    docs: list[str] = []  # terminators of the here-documents that start after this line
+    i, n, q = 0, len(cmd), ""
+    while i < n:
+        ch = cmd[i]
+        nxt = cmd[i + 1] if i + 1 < n else ""
+        if q == "'":
+            q = "" if ch == "'" else q
+            out.append(LITERAL["<"] if ch == "<" else ch)
+        elif q == "$'":
+            if ch == "\\" and nxt:
+                out.append(LITERAL[nxt] if nxt in "'\\" else ch + nxt)
+                i += 2
+                continue
+            q = "" if ch == "'" else q
+            out.append(LITERAL["<"] if ch == "<" else ch)
+        elif ch == "\\" and nxt:
+            if nxt == '"' or nxt == "\\" or (nxt == "'" and not q):
+                out.append(LITERAL[nxt])
+            elif nxt != "\n":  # a backslash before a line end joins the two lines
+                out.append(ch + nxt)
+            i += 2
+            continue
+        elif (ch == "$" and nxt == "(") or ch == "`":
+            end = _subst_end(cmd, i)
+            out.append(cmd[i:end])
+            i = end
+            continue
+        elif ch == '"':
+            q = "" if q else ch
+            out.append(ch)
+        elif q:
+            out.append(LITERAL["<"] if ch == "<" else ch)
+        elif ch == "'":
+            q = "$'" if out and out[-1] == "$" else ch
+            out.append(ch)
+        elif ch == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|()"):
+            end = cmd.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        elif ch == "<" and (doc := HEREDOC_RE.match(cmd, i)):
+            docs.append(doc.group(2) or doc.group(3) or doc.group(4))
+            out.append(doc.group())
+            i = doc.end()
+            continue
+        elif ch == "\n" and docs:
+            out.append(ch)
+            i += 1
+            for tag in docs:
+                body: list[str] = []
+                last = ""
+                while i < n:
+                    end = cmd.find("\n", i)
+                    end = n if end < 0 else end
+                    line = cmd[i:end]
+                    i = min(end + 1, n)
+                    if line.strip() == tag:
+                        last = line
+                        break
+                    body.append(line)
+                text = "\n".join(body)
+                if body:
+                    out.append((_bash_text(text, depth + 1) if depth < 2 else text) + "\n")
+                out.append(last + "\n")
+            docs = []
+            continue
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out) + q[-1:]  # a quote left open: the shell runs nothing of it
+
+
+_PS_QUOTES = str.maketrans({**dict.fromkeys("\u201c\u201d\u201e", '"'), **dict.fromkeys("\u2018\u2019\u201a\u201b", "'")})
+_PS_HERE_RE = re.compile(r"@([\"'])[ \t\r]*\n")
+
+
+def _ps_escape(ch: str) -> str:
+    """What a PowerShell backtick and the character after it mean."""
+    if ch in LITERAL:
+        return LITERAL[ch]
+    if ch in "\r\n":
+        return " "
+    return ch if (ch.isalnum() and ch not in "nrt0abefv") or ch in "-_./:=" else TEXT
+
+
+def _ps_text(cmd: str) -> str:
+    """See shell_text. A backslash is an ordinary character in PowerShell, a backtick is the escape."""
+    cmd = cmd.translate(_PS_QUOTES)
+    out: list[str] = []
+    i, n, q = 0, len(cmd), ""
+    while i < n:
+        ch = cmd[i]
+        nxt = cmd[i + 1] if i + 1 < n else ""
+        if q == "'":
+            q = "" if ch == "'" else q
+            out.append(ch)
+        elif ch == "`":
+            out.append(_ps_escape(nxt) if nxt else "")
+            i += 2
+            continue
+        elif ch == "\\":
+            out.append("/" if nxt and nxt in "\"'$`" else ch)  # extract_subst would take it for an escape
+        elif ch == "$" and nxt == "(":
+            end = _subst_end(cmd, i)
+            out.append(cmd[i:end])
+            i = end
+            continue
+        elif ch == '"':
+            q = "" if q else ch
+            out.append(ch)
+        elif q:
+            out.append(ch)
+        elif ch == "'":
+            q = ch
+            out.append(ch)
+        elif ch == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|(){}"):
+            end = cmd.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        elif ch == "<" and nxt == "#":
+            end = cmd.find("#>", i + 2)
+            out.append(" ")
+            i = n if end < 0 else end + 2
+            continue
+        elif ch == "@" and (here := _PS_HERE_RE.match(cmd, i)):
+            quote = here.group(1)
+            end = cmd.find(f"\n{quote}@", here.end() - 1)
+            body = cmd[here.end():max(end, here.end())] if end >= 0 else cmd[here.end():]
+            if quote == '"':
+                body = re.sub(r"`([\s\S])", lambda m: _ps_escape(m.group(1)), body)
+                body = re.sub(r"\\(?=[\"'$`])", "/", body)
+            out.append(quote + body.replace('"', LITERAL['"']).replace("'", LITERAL["'"]) + quote)
+            i = n if end < 0 else end + 3
+            continue
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out) + q
+
+
+def shell_text(cmd: str, shell: str) -> str:
+    """The command with every quote, escape and comment read by the rules of that shell ("bash" or "ps"): an escaped
+    quote and the like become marks (LITERAL), comments go, and a here-document is data. The quotes that are left are
+    the real ones, so split_segments, tokenize and extract_subst cannot be misled by one that is only text (B255)."""
+    return strip_heredocs(_bash_text(cmd)) if shell == "bash" else _ps_text(cmd)
 
 
 def extract_subst(cmd: str, mark: str = "x") -> tuple[str, list[str]]:
@@ -861,23 +1036,35 @@ PS_COMMON_RE = re.compile(r"-(?:ea|wa|ev|wv|(?:error|warning|information|progres
 CD_WORDS = ("cd", "pushd", "popd", "set-location", "pop-location", "sl", "chdir")
 
 
+_shells: list[str] = []  # not empty while findings_of reads a command by the rules of these shells
+
+
 def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -> list[tuple]:
     if depth > 3:
         return [("full-test", "command nested deeper than 3 levels (substitution or shell -c) cannot be analysed; split it into plain commands", cwd)]
     if not depth:
         command = own_marks(command)
+    if not _shells:
+        return _analyze_text(strip_heredocs(command), cwd, depth, command_env)
+    found: list[tuple] = []
+    for shell in (_shells if not depth else ("bash", "ps")):  # a command inside a command may be for the other shell
+        found += [f for f in _analyze_text(shell_text(command, shell), cwd, depth, command_env) if f not in found]
+    return found
+
+
+def _analyze_text(text: str, cwd: str, depth: int, command_env: bool) -> list[tuple]:
     found: list[tuple] = []
     cur = cwd
     plain = getattr(cwd, "plain", False)
-    outer, inners = extract_subst(strip_heredocs(command), "x" if plain else SUBST)
+    outer, inners = extract_subst(text, "x" if plain else SUBST)
     segments = split_segments(outer)
     scoped_env = command_env or len(segments) > 1
     # a substitution runs where the shell is by then; after a `cd` in the same command that is not followed here
     moved = any(base(w[0]) in CD_WORDS for w in (clean_tokens(tokenize(seg)) for seg in segments) if w)
     for inner in inners:
-        found.extend(analyze(inner, mk_cwd(str(cwd), True, True) if moved and not plain else cwd, depth + 1, True))
+        found.extend(analyze(literal(inner), mk_cwd(str(cwd), True, True) if moved and not plain else cwd, depth + 1, True))
     for seg in segments:
-        toks = clean_tokens(tokenize(drop_redirects(seg)))
+        toks = clean_tokens([literal(t) for t in tokenize(drop_redirects(seg))])
         toks = clean_tokens(strip_case(toks)) if toks else toks
         if not toks:
             continue
@@ -904,14 +1091,20 @@ def analyze(command: str, cwd: str, depth: int = 0, command_env: bool = False) -
     return found
 
 
-def findings_of(command: str, cwd: Cwd) -> list[tuple]:
-    """Two readings of one command, and a finding of either counts. The strict one knows a word or a folder nobody can
+def findings_of(command: str, cwd: Cwd, shells: tuple[str, ...] = ("bash", "ps")) -> list[tuple]:
+    """Three readings of one command, and a finding of any counts. The strict one knows a word or a folder nobody can
     read; the plain one takes a substitution for an ordinary word (`npm $(echo exec) eslint` runs eslint) and a folder as
-    it is written. So the strict reading can only add refusals."""
+    it is written; the third is the strict one on shell_text, for the shells that may run the command. So the strict and
+    the third reading can only add refusals."""
     found = analyze(command, cwd)
     plain = mk_cwd(str(cwd), cwd.given)
     plain.plain = True
-    return found + [f for f in analyze(command, plain) if f not in found]
+    found += [f for f in analyze(command, plain) if f not in found]
+    _shells[:] = shells
+    try:
+        return found + [f for f in analyze(command, cwd) if f not in found]
+    finally:
+        _shells.clear()
 
 
 # ---- R2: ledger ----------------------------------------------------------------------------------------------------
@@ -1339,7 +1532,10 @@ def _judge(data: dict) -> str | None:
         return None
     agent = str(data.get("agent_type") or "")
     cwd = mk_cwd(str(data.get("cwd") or os.getcwd()), False)
-    findings = findings_of(command, cwd)
+    # Claude Code names the shell; under the other names (Codex on Windows runs PowerShell as "Bash") it can be either
+    shells = (("ps",) if _agentio.tool_name(data) == "PowerShell" else
+              ("bash",) if _agentio.client(data) == "claude" and _agentio.tool_name(data) == "Bash" else ("bash", "ps"))
+    findings = findings_of(command, cwd, shells)
     for kind, detail, fcwd in findings:
         if kind == "full-test":
             if detail.startswith("node --run ") and VAR_REF_RE.search(detail[len("node --run "):]):

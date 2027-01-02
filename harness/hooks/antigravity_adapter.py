@@ -277,13 +277,24 @@ def _finish_child(entry: dict[str, Any], completed: bool, log: str) -> None:
 
 
 def _stop(payload: Any) -> dict[str, Any]:
-    """The end of a conversation. Only that of a recorded subagent matters; the answer never holds the agent back."""
+    """The end of a conversation: a recorded subagent's run is finished, a main conversation may be sent back to work."""
     if isinstance(payload, dict) and payload.get("hookEventName") == "Stop" and payload.get("fullyIdle") is True:
         entry = _visibility().child_entry(str(payload.get("conversationId") or ""))
         if entry and not entry.get("stop"):
             completed = payload.get("terminationReason") == "NO_TOOL_CALL" and not payload.get("error")
             _finish_child(entry, completed, str(payload.get("transcriptPath") or ""))
     return {}
+
+
+def _hold_turn(payload: Any, workspace_root: Path | None) -> dict[str, Any]:
+    """{"decision": "continue"} for a main conversation that leaves its sprint unfinished, else {}."""
+    if not isinstance(payload, dict) or (workspace_root is not None and not _workspace_scope(payload, workspace_root)):
+        return {}
+    _visibility()  # puts this folder on sys.path
+    from antigravity_stop import hold_reason
+
+    reason = hold_reason(payload)
+    return {"decision": "continue", "reason": reason} if reason else {}
 
 
 def _resume_child(payload: dict[str, Any]) -> None:
@@ -492,7 +503,7 @@ def adapt(event: str, payload: Any, workspace_root: Path | None = None,
         # Older clients can keep a previous hook registration in memory.
         return {}
     if event == "Stop":  # the recorded run decides, not the folder the subagent ended in
-        return _stop(payload)
+        return _stop(payload) or _hold_turn(payload, workspace_root)
     if workspace_root is not None:
         scope = _workspace_scope(payload, workspace_root)
         if scope is False:
