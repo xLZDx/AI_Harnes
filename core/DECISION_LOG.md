@@ -2740,3 +2740,9 @@ HK-STOP, internal review of dee3da9 (the fixes after GPT-PM round 1): code-revie
 - "можешь продолжать" did not end a pause; "finish this sprint, do not go on to the next one" was a pause;
 - "сделай сводку по спринту, ничего не меняй" counted as an order to go on with the sprint: only verbs of sprint work do now, and no wish for a report;
 - a message that is not in the log yet starts a new turn; one command that cannot be read is a recorded problem and no longer ends the whole check; a damaged repository is a problem; a turn let go because of the payload leaves a log line.
+
+HK-STOP, internal review of abc2af2: reliability-reviewer APPROVE (2 MINOR), code-reviewer CHANGES (1 MAJOR, 4 MINOR), silent-failure-hunter CHANGES (2 MAJOR, 2 MINOR). Fixed:
+- any clause with "next" or "other" after an order was skipped, also "then stop before the next one": only a ban on going on to the next sprint is skipped now;
+- a block whose brace touches the command (`{git commit ...}`) and `$o=python ...` are read;
+- a command is read for one shell again: PowerShell on Windows, bash when PowerShell would refuse it or it holds the bash form of an escaped apostrophe. Reading both had made printed backticks count as work. Commands for other shells inside it are read for that shell;
+- a report counts as the thing asked for only when it is what the verb asks for ("закончи задачу по статусу" is an order); nesting deeper than three levels is recorded as unread; a message counts as already logged only when it is the same or a long copy cut short.

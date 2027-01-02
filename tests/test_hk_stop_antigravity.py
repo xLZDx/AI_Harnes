@@ -877,5 +877,63 @@ def test_an_unfinished_turn_writes_a_let_go_line_and_a_subagent_stays_silent():
     assert p.verdicts() == ["let go", "let go"], ("a subagent wrote a line", p.decisions())
 
 
+# ---------- last review: later pauses, go-on orders with report words, PowerShell forms, unreadable nesting ----------
+def test_last_pauses_and_go_on_orders():
+    g = gate()
+    wrong = [("not a pause", t) for t in ("finish the task, then stop until next Monday",
+                                           "доделай задачу и стоп до следующей недели",
+                                           "finish this task, then stop before the next one",
+                                           "закончи эту задачу и остановись перед следующей")
+             if g._let_go([t], True) != "paused"]
+    for text in ("исправь тест и продолжай другие задачи", "finish all open tasks from the backlog list",
+                 "закончи спринт до итогового ревью", "не меняй тесты, закончи задачу по статусу сервера"):
+        if g.orders(text) != ("order", True) or g._let_go([text], True):
+            wrong.append(("not a go-on order", text, g.orders(text), g._let_go([text], True)))
+    wrong += [("taken as go-on", t) for t in ("закончи отчёт по спринту", "finish the sprint report") if g.orders(t)[1]]
+    assert not wrong, wrong
+
+
+def test_last_powershell_blocks_and_quoted_text():
+    work_of = gate().work_of
+    led = ".harness-tools/ledger.py"
+    cases = [('if ($?) {git commit -m "Do it" -m "Task: HK-1"}', [("HK-1", "", True)]),
+             (f"try {{python {led} verify HK-1}} catch {{}}", [("HK-1", "", False)]),
+             (f"$o=python {led} verify HK-2", [("HK-2", "", False)])]
+    if os.name == "nt":  # in bash a backtick inside double quotes runs the command
+        cases += [(f'Write-Output "then run `python {led} start HK-1` yourself"', []),
+                  ("@'\nit's written down:\ngit commit -m \"Task: HK-1\"\n'@ | Set-Content notes.md", [])]
+    wrong = [(c, got) for c, want in cases if (got := work_of(c)) != want]
+    assert not wrong, wrong
+
+
+NESTED = "echo $(echo $(echo $(echo $(echo $(echo $(git commit -m x))))))"
+
+
+def test_last_six_nested_substitutions_are_incomplete():
+    work_of = gate().work_of
+    try:
+        got = work_of(NESTED)
+    except Exception:  # noqa: BLE001  which one is not part of the contract
+        pass
+    else:
+        raise AssertionError(("work_of did not raise", got))
+    wrong = []
+    for said in ("продолжай", "do the task"):
+        p = P("nested")
+        p.talk(run(NESTED))
+        assert p.end(lastUserInput=said) is None
+        last = p.decisions()[-1]
+        if last["verdict"] != "incomplete" or not any("was not read" in x for x in last.get("problems") or []):
+            wrong.append((said, last))
+    assert not wrong, wrong
+
+
+def test_last_a_message_that_quotes_the_logged_order_is_a_new_turn():
+    p = P("quoted-order")
+    p.chat(user("продолжай"), ag.planner(edit(p.wt / "a.py")))
+    held(p)
+    released(p, lastUserInput="объясни, что значит продолжай")
+
+
 if __name__ == "__main__":
     sys.exit(hv2.run_all(globals(), workers=10))

@@ -56,8 +56,10 @@ ORDER_RE = re.compile(_FILLER + r"(?:закончи(?:те|ть|м)?|закан�
                       r"сделай(?:те)?|делай(?:те)?|исправь(?:те)?|возьми(?:те)?|начни(?:те)?|начинай(?:те)?|запусти(?:те)?|добавь(?:те)?|реализуй(?:те)?|слей|"
                       r"установи|finish|complete|close|do(?!\s+not\b)|start|take|implement|fix|add|merge|ship)\b", re.IGNORECASE)
 # A wish for a report is no order to go on ("сделай сводку по спринту"), and only these verbs stand above "change nothing".
-SPRINT_VERB_RE = re.compile(_FILLER + r"(?:закон|заканч|додел|заверш|закр|возьм|начн|начин|реализ|слей|finish|complete|close|start|take|implement|merge|ship)", re.IGNORECASE)
+SPRINT_VERB_RE = re.compile(_FILLER + r"(?:закон|заканч|додел|заверш|закр|возьм|начн|начин|реализ|слей|finish|complete|close|start|take|implement|merge|ship)\w*", re.IGNORECASE)
 REPORT_RE = re.compile(r"сводк|отч[её]т|репорт|итог|обзор|список|статус|summar|report|overview|\blist\b|status", re.IGNORECASE)
+REPORT_OBJECT_RE = re.compile(r"\s+(?:(?:the|a|an|this|sprint|task|short|final|кратк\w+|этот|эту|итогов\w+)\s+){0,3}"
+                              r"(?:сводк|отч[её]т|репорт|обзор|summar|report|overview|list\b)", re.IGNORECASE)
 SPRINT_WORD_RE = re.compile(r"спринт|задач|вс[её]\b|sprint|\btasks?\b|\ball\b", re.IGNORECASE)
 LATER_RE = re.compile(r"(?:\s+[\w-]+){0,3}?\s+(?:завтра|позже|потом|tomorrow|later)\b", re.IGNORECASE)  # right after the verb
 PAUSE_RE = re.compile(_FILLER + r"(?:(?:стоп|стой|пауза|остановись|остановитесь|останавливайся|остановиться|прекрати|подожди|хватит|достаточно|stop|pause|wait)"
@@ -68,7 +70,7 @@ PAUSE_RE = re.compile(_FILLER + r"(?:(?:стоп|стой|пауза|остан�
                       r"|не\s+работай(?:\s+(?:сейчас|сегодня|больше))?|(?:do\s+not|don['’]t)\s+work(?:\s+(?:now|today|any\s?more))?"
                       r"|(?:больше\s+)?ничего\s+(?:больше\s+)?не\s+делай\b.*|(?:do\s+not|don['’]t)\s+do\s+anything\b.*)\s*",
                       re.IGNORECASE | re.DOTALL)
-NEXT_RE = re.compile(r"\b(?:следующ\w*|друг(?:ой|ую|ие|им)|next|another|other)\b", re.IGNORECASE)
+NOT_NEXT_RE = re.compile(_FILLER + r"(?:не\s+(?:надо\s+)?(?:продолжай|продолжать|начинай|начинать|бери)|(?:do\s+not|don['’]t)\s+(?:continue|go\s+on|start))\b.*\b(?:следующ\w*|друг(?:ой|ую|ие|им)|next|another|other)\b", re.IGNORECASE | re.DOTALL)
 TASK_COMMANDS = ("start", "verify", "review", "run-tests", "link-commit", "tokens", "block", "sprint-regression")
 TRAILER_RE = re.compile(r"\bTasks?:[ \t]*([\w.-]+(?:,[ \t]*[\w.-]+)*)")
 CHILD_MESSAGE_RE = re.compile(r"\[Message\] timestamp=\S+ sender=([0-9a-fA-F-]{8,64}) ")
@@ -140,6 +142,8 @@ def _runs(words: list[str], here: str, depth: int) -> tuple[list[tuple[str, str,
         words = words[1:] if "=" in words[0] else rules_gate.strip_wrapper(rules_gate.base(words[0]), words[1:])
     if len(words) > 2 and words[0].startswith("$") and words[1] == "=":  # PowerShell: $out = python ...
         words = words[2:]
+    elif words and (told := re.match(r"\$[\w:]+=(.+)", words[0])):
+        words = [told.group(1), *words[1:]]
     if not words:
         return [], here
     name = rules_gate.base(words[0])
@@ -148,7 +152,7 @@ def _runs(words: list[str], here: str, depth: int) -> tuple[list[tuple[str, str,
         return [], _joined(here, targets[-1]) if targets else ""
     if name in rules_gate.SHELLS:
         k = next((k for k, w in enumerate(words) if k and re.fullmatch(r"-\w*c|-c\w*|//?[ck]", w, re.IGNORECASE)), 0)
-        return (_work(" ".join(words[k + 1:]), here, depth + 1) if k else []), here
+        return (_work(" ".join(words[k + 1:]), here, depth + 1, "ps" if name in ("powershell", "pwsh", "cmd") else "bash") if k else []), here
     if name == "git":
         place, k = here, 1
         while k < len(words) and words[k].startswith("-"):
@@ -171,31 +175,35 @@ def _runs(words: list[str], here: str, depth: int) -> tuple[list[tuple[str, str,
     return [(i, place, False) for i in _ledger_ids(words[k + 1:])], here
 
 
-def _work(command: str, here: str, depth: int) -> list[tuple[str, str, bool]]:
-    if depth > 3 or ("ledger.py" not in command and "commit" not in command):
+def _work(command: str, here: str, depth: int, shell: str) -> list[tuple[str, str, bool]]:
+    if "ledger.py" not in command and "commit" not in command:
         return []
+    if depth > 3:
+        raise ValueError("commands nested deeper than 3 levels")  # read_log records it
+    text, inner = rules_gate.extract_subst(rules_gate.shell_text(command, shell))
     out: list[tuple[str, str, bool]] = []
-    for shell in ("ps", "bash"):  # the client does not say which shell runs the command
-        text, inner = rules_gate.extract_subst(rules_gate.shell_text(command, shell))
-        place = here
-        for segment in rules_gate.split_segments(text):
-            part: list[str] = []
-            for word in [*map(rules_gate.literal, rules_gate.tokenize(segment)), "{"]:
-                if word in ("{", "}"):  # a block: `if ($?) { git commit ... }`
-                    found, place = _runs(rules_gate.clean_tokens(rules_gate.strip_case(part)), place, depth)
-                    out += [w for w in found if w not in out]
-                    part = []
-                else:
-                    part.append(word)
-        for text in inner:
-            out += [w for w in _work(rules_gate.literal(text), place, depth + 1) if w not in out]
+    for segment in rules_gate.split_segments(text):
+        part: list[str] = []
+        for raw, word in [*zip(rules_gate.RAW_TOKEN_RE.findall(segment), rules_gate.tokenize(segment)), ("{", "{")]:
+            if raw in ("{", "}") or re.match(r"\{[\w&$]", raw):  # a block: `if ($?) { git commit ... }`, also `{git`
+                found, here = _runs(rules_gate.clean_tokens(rules_gate.strip_case(part)), here, depth)
+                out += [w for w in found if w not in out]
+                part, word = [], word[1:]
+            if raw.endswith("}") and "{" not in raw:
+                word = word.rstrip("}").rstrip("\"'")
+            if word:
+                part.append(rules_gate.literal(word))
+    for text in inner:
+        out += [w for w in _work(rules_gate.literal(text), here, depth + 1, shell) if w not in out]
     return out
 
 
 def work_of(command: str) -> list[tuple[str, str, bool]]:
     """[(task or sprint id or "", folder or "", is a commit)] of what this command runs: ledger commands on a task and git
     commits. It is read as the gate reads it, so a command that is only quoted, printed or commented is no work."""
-    out = _work(rules_gate.own_marks(command), "", 0)
+    command = rules_gate.own_marks(command)
+    bash = os.name != "nt" or "'\\''" in command or not rules_gate.shell_text(command, "ps")  # written for bash
+    out = _work(command, "", 0, "bash" if bash else "ps")
     commits = [w for w in out if w[2]]
     if len(commits) == 1 and not commits[0][0]:  # the message can stand in a here-document
         out.remove(commits[0])
@@ -275,7 +283,10 @@ def _clauses(text: str) -> list[str]:
 
 
 def _sprint_work(clause: str) -> bool:
-    return bool(SPRINT_WORD_RE.search(clause)) and not REPORT_RE.search(clause)
+    if not SPRINT_WORD_RE.search(clause):
+        return False
+    verb = SPRINT_VERB_RE.match(clause)
+    return not (REPORT_OBJECT_RE.match(clause, verb.end()) if verb else REPORT_RE.search(clause))
 
 
 def orders(text: str) -> tuple[str, bool]:
@@ -283,7 +294,7 @@ def orders(text: str) -> tuple[str, bool]:
     its tasks): "finish this and then stop" is a pause, "stop the server and continue" an order."""
     last, onward, ordered = "", False, False
     for clause in _clauses(text):
-        if ordered and NEXT_RE.search(clause):
+        if ordered and NOT_NEXT_RE.match(clause):
             continue  # "finish this sprint, do not go on to the next one": the order stands
         if PAUSE_RE.fullmatch(clause):
             last, onward = "pause", False
@@ -465,7 +476,8 @@ def _check(payload: dict) -> str | None:
     if last and not last.startswith(OWN_OPENING) and facts["inputs"][-1:] != [last]:
         logged = "".join(facts["inputs"][-1:])
         facts["inputs"].append(last)
-        if not logged or not (last in logged or logged in last):  # a new message that is not in the log yet
+        short, long = sorted((logged, last), key=len)
+        if len(short) < 40 or not long.startswith(short):  # not a copy cut short: a new message that is not in the log yet
             facts["worked"], facts["turn"] = False, (len(facts["edits"]), len(facts["commits"]), len(facts["ids"]))
     problems: list[str] = [] if facts["rows"] else ["the log of the conversation has no readable row"]
     problems += facts["unread"][:3]
