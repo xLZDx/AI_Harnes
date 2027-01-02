@@ -1870,4 +1870,20 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the design needed to know what the operator means in free text. The safe design, hold only on a plain order and let go on any doubt, was there from the start and was not taken.
 - Layer that missed it: author (design); every review confirmed the single fix and not the approach.
 - Rule: a gate that depends on free text acts only on a short list of exact forms and gives way on everything else. When the third round finds another sentence, change the design or split the sprint, so that finished work is not held up.
+
+## 2027-01-02 — HK-STOP: a probe with a wrong payload looked like three refusals (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the first live probe of the installed Antigravity gate lacked the field `cwd`; the adapter refused every command for that reason, and the three cases that expect a refusal were &quot;ok&quot;. Only the two cases that expect a permission showed it. With a right payload one expectation was wrong too: it used the quoting of bash for a client that runs PowerShell.
+- Root cause: the probe compared the decision and not its reason, and the cases were the same for clients with different shells.
+- Layer that caught it: the control cases that must pass.
+- Rule: a probe of a gate prints the reason of each refusal and always has cases that must be allowed; write the cases for the shell the client really runs.
+
+## 2027-01-02 — HK-STOP: an approval in a form the ledger cannot record (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: GPT-PM approved, but its answer had the line with the commit id near the top and at the end. The ledger takes exactly one, so a second request was needed.
+- Root cause: the request asked for two last lines and did not say that the commit line may appear only once.
+- Layer that caught it: ledger.py approve.
+- Rule: a review request says &quot;write the line with the commit id once, as the line before the last&quot;. An approval that cannot be recorded is asked for again at the same commit, never entered by hand.
 </pre></main></body></html>
