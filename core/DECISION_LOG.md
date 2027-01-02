@@ -2812,3 +2812,6 @@ HK-AGSTOP, internal review of 94cb67f by new agents: silent-failure-hunter APPRO
 - progress is now only a task state or a commit on the sprint's own branch, no longer the HEAD of other folders or other words of the agent; a sprint without a branch in the ledger has no commit progress and is let go after 3 holds;
 - of the ids in the latest command the last one counts again; of two messages that begin alike the one that is no order counts.
 The recorded run that had started at 94cb67f was stopped, because the product changed.
+
+HK-AGSTOP, internal review of 43c818c by new agents: code-reviewer, silent-failure-hunter and python-reviewer APPROVE, only MINOR (7 after removing doubles by hand, B283). Decision: they go to the backlog, not into another round, because each change of the product voids the runs and reviews, and every wrong hold is limited.
+Recorded run 84e8b95793db59ae at 43c818c: five files, exit 0, none skipped. Its tester named two gaps (a task state as progress, the expiry of the hourly limit); a case for each was added after it, tests only.

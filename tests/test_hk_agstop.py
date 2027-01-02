@@ -370,7 +370,7 @@ def test_ac5_blocker_named_in_the_message():
              ("external-open", TWO, "Блокеры: EXTERNAL - GitHub HTTP 503", [True, True, True, False])), check)
 
 
-def test_ac5_ten_holds_in_an_hour():
+def test_ac5_ten_holds_in_an_hour_and_again_when_they_are_older():
     p = P("hour")
     rows, got = [], []
     for _ in range(11):
@@ -378,6 +378,18 @@ def test_ac5_ten_holds_in_an_hour():
         p.chat(*rows)
         got.append(bool(p.end()))
     assert got == [True] * 10 + [False], got
+    path = count_file(p)
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**rec, "held": [t - 3601 for t in rec["held"]]}), encoding="utf-8")
+    held(p, "T1")  # the ten are more than an hour old
+
+
+def test_ac5_a_changed_task_state_is_progress():
+    p = P("state")
+    p.talk()
+    assert stops(p, 4) == [True, True, True, False]
+    p.ledger(sprint("S1", (("T1", "implemented"), ("T2", "implemented"))))  # no commit, the same message
+    held(p, "T1 [implemented]")
 
 
 def test_ac5_kill_switch():
