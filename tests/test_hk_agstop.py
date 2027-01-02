@@ -130,7 +130,7 @@ def test_ac1_each_example_order_holds_and_lists_every_open_task():
     tasks = (("B255", "todo"), ("B270", "implemented"), ("B271", "verified"), ("B272", "reviewed"), ("B273", "todo"),
              ("B274", "todo", NOT_BLOCKED), ("B100", "done"), ("B101", "todo", BLOCKED))
     p = P("orders", tasks)
-    for order in (GO, "доведи B255 и B270 до слияния и установки", "continue",
+    for order in (GO, "Продолжай дальше по плану", "continue", "/harness-flow продолжай",
                   "<USER_REQUEST>\nпродолжай\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>"):
         p.talk(order=order)
         held(p, "S1", "B255", "B270", "B271", "B272", "B273", "B274", absent=("B100", "B101"))
@@ -146,24 +146,6 @@ def test_ac1_all_tasks_done_and_the_sprint_not_closed():
 
 def two_sprints(name, branch):
     return P(name, branch=branch, sprints=[sprint("S1", TWO), sprint("S2", OTHER_SPRINT)])
-
-
-def test_ac1_sprint_named_in_the_order_beats_the_checked_out_branch():
-    second = (("B300", "todo"), ("B301", "todo"))
-    p = P("named", sprints=[sprint("S1", TWO), sprint("S2", second)])
-    p.talk()
-    held(p, "S1", "T1", "T2", absent=("B300",))  # the control: without a name the branch decides
-    for order in ("доведи S2 до слияния", "продолжай спринт S2", "доведи B300 и B301 до слияния и установки"):
-        p.talk(order=order)
-        held(p, "S2", "B300", "B301", absent=("T1", "T2"))
-
-
-def test_ac1_order_that_names_a_closed_sprint_lets_the_turn_end():
-    p = P("named-closed", branch="sprint/s2", sprints=[sprint("S1", DONE, state="closed"), sprint("S2", OTHER_SPRINT)])
-    p.talk()
-    held(p, "S2", "U1")  # the control
-    p.talk(order="продолжай спринт S1")
-    released(p)
 
 
 def test_ac1_the_project_of_the_workspace_when_cwd_is_outside_any_project():
@@ -230,12 +212,6 @@ def test_ac1_many_edited_folders_outside_any_project_do_not_hide_the_workspace()
     held(p, "S1", "T1", "T2")
 
 
-def test_ac1_order_that_names_a_closed_sprint_and_an_open_one_holds_for_the_open_one():
-    p = P("named-both", sprints=[sprint("S1", DONE, state="closed"), sprint("S2", OTHER_SPRINT)])
-    p.talk(order="доведи S2 и S1 до слияния")
-    held(p, "S2", "U1", "U2", absent=("T1", "T2"))
-
-
 # ---------- AC2: anything else than a plain order lets the turn end ----------
 def test_ac2_question_ban_stop_limit_also_after_an_order():
     p = P("words")
@@ -255,6 +231,17 @@ def test_ac2_the_payload_message_ahead_of_the_log_decides():
     p.talk()
     released(p, lastUserInput="стоп")
     held(p, "T1")
+
+
+def test_ac2_an_order_with_an_id_or_an_end_is_no_order():
+    p = P("no-order", sprints=[sprint("S1", TWO), sprint("S2", (("B255", "todo"), ("B270", "todo")))])
+    p.talk()
+    held(p, "T1")  # the control
+    for text in ("доведи B255 и B270 до слияния и установки", "доведи до конца", "continue to the end",
+                 "продолжай спринт S12", "доведи S2 до слияния", "продолжай спринт S1", "доведи S2 и S1 до слияния",
+                 "продолжай спринт S999"):
+        p.talk(order=text, say="Tests: NOT_RUN.\n" + CLAIM)
+        released(p)
 
 
 # ---------- AC3: the closing line beside an open item ----------
@@ -559,26 +546,6 @@ def test_ac6_a_count_file_that_cannot_be_read_ends_the_turn_with_an_error():
 
 
 # ---------- findings of the later review ----------
-def named_both(name, second=OTHER_SPRINT, say="Done for now."):
-    p = P(name, sprints=[sprint("S1", TWO), sprint("S2", second)])
-    p.talk(order="доведи S1 и S2 до слияния", say=say)
-    return p
-
-
-def test_both_named_sprints_are_listed():
-    held(named_both("both-named"), "S1", "T1", "T2", "S2", "U1", "U2")
-
-
-def test_a_named_sprint_that_can_only_wait_does_not_release_the_other():
-    p = named_both("both-blocked", (("U1", "todo", BLOCKED), ("U2", "todo", BLOCKED)))
-    held(p, "S1", "T1", "T2", absent=("U1", "U2"))
-
-
-def test_a_named_sprint_that_is_done_does_not_cut_the_holds_of_the_other():
-    p = named_both("both-done", (("U1", "done"), ("U2", "done")), say="Блокеры: EXTERNAL - x")
-    assert stops(p, 4) == [True, True, True, False]
-
-
 def test_the_latest_edit_moving_between_two_projects_is_no_progress():
     a, b = P("move-a"), P("move-b", sprints=[sprint("S1", OTHER_SPRINT)])
     edits, got = [edit(a.repo / "a.py")], []
@@ -660,15 +627,6 @@ def test_an_end_of_a_subagent_that_cannot_be_recorded_is_logged():
     assert "subagent end not recorded" in p.verdicts(), p.decisions()
 
 
-def test_a_sprint_named_in_the_order_is_none_for_another_project():
-    a, b = P("only-a"), P("only-b", branch="sprint/s7", sprints=[sprint("S7", OTHER_SPRINT)])
-    a.talk(order="доведи S1 до слияния")
-    both = [str(a.repo), str(b.repo)]
-    held(a, "S1", "T1", "T2", absent=("S7", "U1", b.repo.name), workspacePaths=both)
-    a.ledger(sprint("S1", DONE, state="closed"))
-    released(a, workspacePaths=both)
-
-
 def spawn_row(count, age=0):
     """One invoke_subagent call that starts `count` subagents, `age` seconds ago."""
     specs = [{"TypeName": "code-reviewer", "Role": "r", "Prompt": "p"}] * count
@@ -739,10 +697,11 @@ def test_the_last_id_of_the_latest_command_decides():
 
 
 def test_a_shorter_payload_message_that_is_no_order_counts():
-    p = P("cut", (("B255", "todo"),))
-    p.talk(order="доведи B255 до слияния")
-    held(p, "B255")  # the control
-    released(p, lastUserInput="доведи B255")
+    p = P("cut")
+    p.talk()
+    held(p, "T1")  # the control
+    p.talk(order="продолжай, но не сливай")
+    released(p, lastUserInput=GO)
 
 
 def test_a_damaged_closed_sprint_does_not_disturb_the_open_one():
@@ -752,6 +711,83 @@ def test_a_damaged_closed_sprint_does_not_disturb_the_open_one():
     p.talk()
     held(p, "S1", "T1", "T2")
     assert "error" not in p.verdicts() and not p.decisions()[-1]["problems"], p.decisions()
+
+
+# ---------- GPT-PM findings F02, F04, F05 ----------
+def test_f02_when_the_log_and_the_payload_differ_the_one_that_is_no_order_counts():
+    p = P("differ")
+    for logged, sent in (("стоп", GO), (GO, "стоп"), ("сделай сводку", GO)):
+        p.talk(order=logged)
+        assert p.end(lastUserInput=sent) is None, (logged, sent, p.decisions()[-1])
+    for logged in ("continue", "Продолжай дальше"):
+        p.talk(order=logged)
+        held(p, "T1", lastUserInput=GO)  # both are orders
+
+
+HEAD_SHIM = """import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import _agentio, antigravity_adapter
+real = _agentio.run_git
+def fake(args, cwd=None, timeout=None):
+    if any(str(a).startswith("refs/heads/sprint/") for a in args):
+        return subprocess.CompletedProcess(args, 128, "", "fatal: injected")
+    return real(args, cwd=cwd, timeout=timeout)
+_agentio.run_git = fake
+sys.exit(antigravity_adapter.main(["Stop"]))
+"""
+
+
+def test_f04_a_failed_lookup_of_the_branch_head_is_a_problem():
+    p = P("head-128")
+    p.talk()
+    shim = p.side / "shim.py"
+    shim.write_text(HEAD_SHIM, encoding="utf-8")
+    r = subprocess.run([ag.PY, "-I", "-X", "utf8", str(shim), str(ag.HOOKS)], input=json.dumps(p.payload()),
+                       capture_output=True, text=True, encoding="utf-8", env=p.env, timeout=60)
+    assert r.returncode == 0 and json.loads(r.stdout).get("decision") == "continue", (r.stdout, r.stderr)
+    assert any("git rev-parse" in x and "128" in x for x in p.decisions()[-1]["problems"]), p.decisions()
+
+
+SLOW_SHIM = """import sys, time
+sys.path.insert(0, sys.argv[1])
+import _agentio, antigravity_adapter
+real = _agentio.atomic_write_text
+def slow(*args, **kwargs):
+    time.sleep(0.25)  # between reading the count and writing it: without a lock every process reads the same count
+    return real(*args, **kwargs)
+_agentio.atomic_write_text = slow
+sys.exit(antigravity_adapter.main(["Stop"]))
+"""
+
+
+def test_f05_stop_events_at_the_same_moment_hold_three_times():
+    p = P("at-once")
+    p.talk()
+    shim = p.side / "slow.py"
+    shim.write_text(SLOW_SHIM, encoding="utf-8")
+    data = json.dumps(p.payload()).encode("utf-8")
+    procs = [subprocess.Popen([ag.PY, "-I", "-X", "utf8", str(shim), str(ag.HOOKS)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=p.env) for _ in range(6)]
+    for proc in procs:  # all are running before any gets its payload
+        proc.stdin.write(data)
+        proc.stdin.close()
+    got = []
+    for proc in procs:
+        out, err = proc.stdout.read(), proc.stderr.read()
+        assert proc.wait(60) == 0, err
+        got.append(json.loads(out).get("decision") == "continue")
+    assert sum(got) == 3 and "error" not in p.verdicts(), (got, p.decisions())
+
+
+def test_f05_a_count_that_stays_locked_ends_the_turn_with_an_error():
+    p = P("locked")
+    p.talk()
+    held(p, "T1")
+    agentio = ag.load("agentio_agstop", HERE.parent / "harness" / "hooks" / "_agentio.py")
+    with agentio.file_lock(count_file(p)) as got:
+        assert got
+        only_error(p)
+    held(p, "T1")  # released again
 
 
 # ---------- AC7: the built copy ----------

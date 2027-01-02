@@ -5,13 +5,13 @@ Antigravity calls its `Stop` hook when the agent wants to end the turn; the answ
 sends it back to work with the reason as a message. hold_reason() gives that reason, or None to let the turn end.
 
 The operator's words are not interpreted. The last message is an order only when EVERY word of it is in a short list
-("продолжай", "доведи B255 и B270 до слияния и установки"); one unknown word, a question mark or a bare number lets the
-turn end. So a ban, a stop or a limit can never be missed; the price is that an order in other words is not enforced.
+("продолжай", "Продолжай дальше по плану"); one unknown word, a number, an id or a question mark lets the turn end. So a ban,
+a stop or a limit can never be missed; the price is that an order in other words is not enforced.
 
 After such an order a turn is held when (1) the sprint of this conversation has an open task that is not validly blocked,
 or all its tasks are done and it is not closed, or (2) the message says that nothing is left beside an open item of its own.
-The sprint: in each project of the workspace or of an edited file, every open one that the order names, else the one whose
-branch is checked out there, else the one named last in a ledger or commit command of the conversation, else the only one.
+The sprint: in each project of the workspace or of an edited file, the open one whose branch is checked out there, else the
+one named last in a ledger or commit command of the conversation, else the only open one.
 Never held: a subagent, a failed or cancelled turn, background work (`fullyIdle` false), a subagent that still runs.
 At most MAX_HOLDS holds without progress since the operator's message (one, when the message names a blocker that the
 ledger cannot hold) and MAX_PER_HOUR in any hour. An error lets the turn end and is logged; a check that could not be
@@ -46,22 +46,14 @@ MAX_FOLDERS = 12  # each costs git calls
 EDIT_TOOLS = ("write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content")
 PATH_ARGS = ("Path", "TargetFile", "AbsolutePath")
 
-GO_ON = frozenset("продолжай продолжайте продолжи продолжить продолжать доведи доводи го continue proceed resume go".split())
+GO_ON = frozenset("продолжай продолжайте продолжи продолжить продолжать го continue proceed resume go".split())
 # No word here can forbid, stop, limit or narrow the work, alone or together with the others; so no verb of a single step
 # ("fix it", "слей") and no "всё", "это", "задачу". Add a word only if that stays true.
 NEUTRAL = frozenset(
     "и по порядку плану дальше пожалуйста автономно работу работать над спринт спринта спринту спринты спринтам "
     "следующие следущие текущий and on the sprint please working autonomously".split())
-# "до" and "to" name the end of the work. Only the end of the sprint is no limit, and nothing may follow it that narrows it
-# ("до завтра", "до B255", "до конца задачи").
-END_RE = re.compile(r"\b(?:до (?:самого )?(?:слияния|установки|конца|закрытия)(?: и (?:слияния|установки|закрытия))?"
-                    r"|to (?:the )?(?:merge|end|installation)(?: and (?:merge|installation))?)(?= ?(?:$|[.,!;]|спринта\b))",
-                    re.IGNORECASE)
-# An id counts only beside the merge or installation, which only the whole sprint has, or after the word sprint: "доведи B255"
-# and "доведи B255 до конца" may mean one task of several.
-# The id of a task (S12-T1, HK-STOP-1) never counts: it narrows the order.
-ID_RE = re.compile(r"R?B\d+|S\d+|HK(?:-[A-Z][A-Z0-9]*)+")  # B255, S12, HK-STOP
-SPRINT_ID_RE = re.compile(rf"\b(?:[Сс]принт|[Ss]print) (?:{ID_RE.pattern})(?=[ .,!;]|$)")
+# No id and no end of the work ("доведи S1 до слияния"): such an order has limits that the check would have to keep, and the
+# operator's 239 recorded orders in Antigravity hold none.
 FLOW_RE = re.compile(r"^/?harness-flow(?= )")  # the one skill that means "go on with the sprint"
 MAX_ORDER = 200  # characters; a longer message says more than "go on"
 
@@ -75,11 +67,8 @@ def is_order(text: str) -> bool:
     if len(text) > MAX_ORDER or "?" in text:
         return False
     text = FLOW_RE.sub("", re.sub(r"\s+", " ", text.strip()))
-    rest = END_RE.sub(" ", text)
-    ids = any(re.search(r"слияни|установк|merge|installation", end, re.IGNORECASE) for end in END_RE.findall(text))
-    words = [w for w in re.split(r"[\s,.!;:()\\]+", SPRINT_ID_RE.sub(" ", rest)) if w]
-    return any(w.lower() in GO_ON for w in words) and all(
-        w.lower() in GO_ON or w.lower() in NEUTRAL or (ids and ID_RE.fullmatch(w)) for w in words)
+    words = [w for w in re.split(r"[\s,.!;:()\\]+", text.lower()) if w]
+    return any(w in GO_ON for w in words) and all(w in GO_ON or w in NEUTRAL for w in words)
 
 
 def _state() -> Path:
@@ -193,12 +182,11 @@ def read_log(path: str) -> dict:
 
 
 def _last_request(payload: dict, inputs: list[str]) -> str:
-    """The operator's last message. The payload can be ahead of the log, or hold a copy that was cut short: of two messages
-    that begin alike the one that is no order counts."""
-    logged, sent = "".join(inputs[-1:]), _request(payload.get("lastUserInput"))
-    if not sent or sent.startswith(OWN_OPENING) or (logged.startswith(sent) and not is_order(logged)):
-        return logged
-    return sent
+    """The operator's last message. The log and the payload can each be behind the other, and nothing tells which one is:
+    when they differ, the one that is no order counts, so neither can override a stop."""
+    sent = _request(payload.get("lastUserInput"))
+    both = [text for text in ("" if sent.startswith(OWN_OPENING) else sent, "".join(inputs[-1:])) if text]
+    return next((text for text in both if not is_order(text)), both[0] if both else "")
 
 
 def _retried(read):
@@ -255,34 +243,32 @@ def _git(folder: str, args: list[str], problems: list[str]) -> str:
     return r.stdout.strip()
 
 
-def _named(sprints: list[dict], text: str) -> list[dict]:
-    """The sprints whose own id or task id stands in the text, in the order of the text, each once."""
-    owner = {str(i): s for s in sprints
-             for i in [s.get("id"), *(t.get("id") for t in s.get("tasks") or [] if isinstance(t, dict))] if i}
-    found = [owner[w] for w in (word.rstrip(".") for word in re.findall(r"[\w.-]+", text)) if w in owner]
-    return [s for k, s in enumerate(found) if s not in found[:k]]
-
-
-def _sprint_here(name: str, unclosed: list[dict], branches: list[str], commands: list[str], problems: list[str]) -> list[dict]:
-    """The one open sprint of a ledger that the conversation works on when the order names none; see the module text."""
-    hit = next(([s] for b in branches for s in unclosed if s.get("branch") == b), None)
-    for command in reversed(commands):
-        for word in reversed(re.findall(r"[\w.-]+", command)):
-            hit = hit or _named(unclosed, word)
-    hit = hit or (unclosed if len(unclosed) == 1 else [])
+def _sprint_here(name: str, unclosed: list[dict], branches: list[str], commands: list[str], problems: list[str]) -> dict | None:
+    """The one open sprint of a ledger that the conversation works on; see the module text."""
+    owner = {str(i): s for s in unclosed for i in [s["id"], *(t["id"] for t in s.get("tasks") or [])]}
+    words = (word.rstrip(".") for c in reversed(commands) for word in reversed(re.findall(r"[\w.-]+", c)))
+    hit = (next((s for b in branches for s in unclosed if s.get("branch") == b), None)
+           or next((owner[w] for w in words if w in owner), None) or (unclosed[0] if len(unclosed) == 1 else None))
     if unclosed and not hit:
         problems.append(f"{name}: {len(unclosed)} open sprints, none is known to be of this conversation")
     return hit
 
 
-def _head(folder: str, sprint: dict) -> str:
+def _ask(folder: str, args: list[str], problems: list[str]) -> str | None:
+    """The answer of a git call whose exit code 1 means no; None for no. Any other failure is a problem."""
+    r = rules_gate._git(args, cwd=folder)
+    if r.returncode not in (0, 1):
+        problems.append(f"git {args[0]} in {folder} failed ({r.returncode}): {r.stderr.strip()[:120]}")
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def _head(folder: str, sprint: dict, problems: list[str]) -> str:
     """The last commit of the sprint's own branch; "" when it is not known, which is no progress."""
     branch = str(sprint.get("branch") or "")
-    r = rules_gate._git(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=folder) if branch else None
-    return r.stdout.strip() if r and r.returncode == 0 else ""
+    return (_ask(folder, ["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], problems) or "") if branch else ""
 
 
-def find_sprints(facts: dict, request: str, homes: list[str], deadline: float, problems: list[str],
+def find_sprints(facts: dict, homes: list[str], deadline: float, problems: list[str],
                  broken: list[str]) -> list[tuple[Path, dict, str]]:
     """[(project, a sprint of this conversation, HEAD of its branch)], sorted, so that the order of the edits does not look
     like progress. broken: the ledgers that are damaged; one of them does not keep the others from being checked."""
@@ -307,16 +293,11 @@ def find_sprints(facts: dict, request: str, homes: list[str], deadline: float, p
             for sprint in unclosed:
                 _ = [sprint["id"], *(t["id"] for t in sprint.get("tasks") or [])]  # KeyError: an open sprint is damaged
                 sprint_item(path.parent.parent, sprint)  # a sprint that cannot be shown is a damaged one too
-            read.append((path.parent.parent, folder, branches, unclosed, _named(sprints, request)))
+            read.append((path.parent.parent, folder, branches, unclosed))
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             broken.append(f"{path}: {type(exc).__name__}: {exc}"[:200])
-    # An order that names a sprint is none for another one, neither the next one nor that of another project.
-    by_name = any(named for *_, named in read)
-    found = []
-    for root, folder, branches, unclosed, named in read:
-        hits = ([s for s in named if s in unclosed] if by_name
-                else _sprint_here(root.name, unclosed, [b for b in branches if b], facts["commands"], problems))
-        found += [(root, hit, _head(folder, hit)) for hit in hits]
+    found = [(root, hit, _head(folder, hit, problems)) for root, folder, branches, unclosed in read
+             if (hit := _sprint_here(root.name, unclosed, [b for b in branches if b], facts["commands"], problems))]
     return sorted(found, key=lambda f: (str(f[0]), str(f[1]["id"])))
 
 
@@ -352,23 +333,25 @@ def _limit(message: str, tasks_open: bool) -> int:
 
 def _hold(conversation: str, signature: str, heads: str, order: str, limit: int) -> bool:
     """Count this hold; False when the turn has to be let go. heads: the commits, "" when git did not tell them, which is no
-    progress. Two Stop events of ONE conversation at the same moment can
-    lose a count; the limits hold all the same."""
+    progress. Two Stop events of one conversation at the same moment count one after the other; without the lock the turn ends."""
     now = time.time()
     path = _state() / ("count-" + hashlib.sha256(conversation.encode("utf-8")).hexdigest()[:24] + ".json")
-    try:  # a file that is there and cannot be read is an error, which ends the turn: without the count nothing would end it
-        rec = json.loads(_retried(lambda: path.read_text(encoding="utf-8")))
-        same, held = int(rec["same"]), [float(t) for t in rec["held"] if 0 <= now - float(t) < 3600]
-    except (FileNotFoundError, ValueError, KeyError, TypeError) as exc:  # none yet, or damaged: written anew below
-        if not isinstance(exc, FileNotFoundError):
-            log({"verdict": "count damaged", "conversation": conversation, "why": type(exc).__name__})
-        rec, same, held = {}, 0, []
-    heads = heads or str(rec.get("heads") or "")
-    same = same + 1 if (rec.get("sig"), rec.get("order")) == (signature, order) and rec.get("heads") in (heads, "") else 1
-    go_on = same <= limit and len(held) < MAX_PER_HOUR
-    held += [now] if go_on else []
-    _agentio.atomic_write_text(path, json.dumps({"sig": signature, "heads": heads, "same": same, "order": order, "held": held}))
-    for old in _state().glob("count-*.json"):
+    with _agentio.file_lock(path) as got:
+        if not got:
+            raise OSError("the count file is locked")
+        try:  # a file that is there and cannot be read is an error, which ends the turn: without the count nothing would end it
+            rec = json.loads(_retried(lambda: path.read_text(encoding="utf-8")))
+            same, held = int(rec["same"]), [float(t) for t in rec["held"] if 0 <= now - float(t) < 3600]
+        except (FileNotFoundError, ValueError, KeyError, TypeError) as exc:  # none yet, or damaged: written anew below
+            if not isinstance(exc, FileNotFoundError):
+                log({"verdict": "count damaged", "conversation": conversation, "why": type(exc).__name__})
+            rec, same, held = {}, 0, []
+        heads = heads or str(rec.get("heads") or "")
+        same = same + 1 if (rec.get("sig"), rec.get("order")) == (signature, order) and rec.get("heads") in (heads, "") else 1
+        go_on = same <= limit and len(held) < MAX_PER_HOUR
+        held += [now] if go_on else []
+        _agentio.atomic_write_text(path, json.dumps({"sig": signature, "heads": heads, "same": same, "order": order, "held": held}))
+    for old in _state().glob("count-*"):
         try:
             if now - old.stat().st_mtime > KEEP_S:
                 old.unlink()
@@ -406,7 +389,7 @@ def _check(payload: dict) -> str | None:
     deadline = time.monotonic() + BUDGET_S
     rules_gate._push_deadline[:] = [deadline]  # bounds every git call below
     try:
-        sprints = find_sprints(facts, request, homes, deadline, problems, broken)
+        sprints = find_sprints(facts, homes, deadline, problems, broken)
     finally:
         rules_gate._push_deadline.clear()
     items = [(item, head) for root, sprint, head in sprints if (item := sprint_item(root, sprint))]

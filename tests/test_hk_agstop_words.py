@@ -28,11 +28,23 @@ def load(path, name):
 STOP = load(MODULE, "antigravity_stop_words")
 
 ORDERS = (
-    "продолжай", "Продолжай.", "продолжай дальше по плану", "доведи B255 и B270 до слияния и установки",
-    "продолжай, доведи HK-STOP до слияния", "Continue.", "continue to the end", "/harness-flow продолжай",
-    "продолжай спринт S12", "harness-flow продолжай", "продолжай до конца спринта", "доведи RB104 и HK-STOP до установки", "доведи до конца", "continue B255 to the merge",
+    "продолжай", "Продолжай.", "продолжай дальше по плану", "Продолжай дальше", "Continue.", "/harness-flow продолжай",
+    "harness-flow продолжай", "продолжай текущий спринт", "continue working on the sprint", "go on please",
 )
-
+# An id or an end of the work gives an order limits that the check does not keep: such a text is no order.
+WITH_ID_OR_END = (
+    "доведи B255 и B270 до слияния и установки", "продолжай, доведи HK-STOP до слияния", "continue to the end",
+    "продолжай спринт S12", "продолжай до конца спринта", "доведи RB104 и HK-STOP до установки", "доведи до конца",
+    "continue B255 to the merge", "продолжай до конца задачи", "продолжай до самого конца задачи",
+    "продолжай до слияния задачи", "доведи до закрытия задачи", "продолжай до конца таски",
+    "продолжай до конца и установки задачи", "продолжай до конца дня", "продолжай до конца B255",
+    "continue to the end of the task", "continue to the end task", "only-B255 доведи B255 и B270 до слияния и установки",
+    "only-B255 continue to the end", "доведи b255 до слияния", "доведи hk-stop до слияния", "продолжай спринт s12",
+    "доведи PR58 до слияния", "доведи V2 до слияния", "no-B255 continue to the end", "доведи B255, только до слияния",
+    "доведи B255 до конца", "доведи B255 до самого конца", "доведи B255 до закрытия", "continue B255 to the end",
+    "доведи S12-T1 до слияния", "доведи S12-T1 и RB104 до слияния", "доведи HK-STOP-1 до слияния",
+    "доведи S12-T1 до конца", "продолжай спринт S12-T1", "продолжай спринт HK-STOP-1",
+)
 BANS = (
     "стоп", "остановись", "не продолжай", "не надо", "не мержи", "не сливай", "не пушь", "не коммить", "не устанавливай",
     "ничего не делай", "подожди", "пауза", "хватит", "отмена", "отбой", "погоди", "потом", "только план",
@@ -116,13 +128,8 @@ def test_length_boundary_is_200_characters():
     assert (len(at), STOP.is_order(at), len(over), STOP.is_order(over)) == (200, True, 201, False)
 
 
-def test_the_end_of_anything_but_the_sprint_is_a_limit():
-    """'до конца задачи' is "until the end of the task", not of the sprint."""
-    orders_wrongly([
-        "продолжай до конца задачи", "продолжай до самого конца задачи", "продолжай до слияния задачи",
-        "доведи до закрытия задачи", "продолжай до конца таски", "продолжай до конца и установки задачи",
-        "продолжай до конца дня", "продолжай до конца B255", "continue to the end of the task", "continue to the end task",
-    ])
+def test_an_order_with_an_id_or_an_end_is_no_order():
+    orders_wrongly(WITH_ID_OR_END)
 
 
 def test_a_single_step_or_a_picked_option_is_no_order():
@@ -139,22 +146,6 @@ def test_only_harness_flow_may_stand_in_front():
     orders_wrongly(["/stop продолжай", "/pause go", "/plan продолжай", "/review continue",
                     "/harness-flow-review продолжай", "/stop /harness-flow продолжай", "/harness-flow /stop продолжай",
                     "продолжай /harness-flow stop", "/harness-flow"])
-
-
-def test_ids_count_only_in_capitals_and_in_the_known_forms():
-    orders_wrongly([
-        "only-B255 доведи B255 и B270 до слияния и установки", "only-B255 continue to the end", "доведи b255 до слияния",
-        "доведи hk-stop до слияния", "продолжай спринт s12", "доведи PR58 до слияния", "доведи V2 до слияния",
-        "no-B255 continue to the end", "доведи B255, только до слияния",
-    ])
-
-
-def test_ids_count_only_beside_the_merge_or_the_installation_and_task_ids_never():
-    orders_wrongly([
-        "доведи B255 до конца", "доведи B255 до самого конца", "доведи B255 до закрытия", "continue B255 to the end",
-        "доведи S12-T1 до слияния", "доведи S12-T1 и RB104 до слияния", "доведи HK-STOP-1 до слияния",
-        "доведи S12-T1 до конца", "продолжай спринт S12-T1", "продолжай спринт HK-STOP-1",
-    ])
 
 
 def test_with_and_current_are_no_longer_words_of_an_order():
@@ -190,9 +181,6 @@ ADVERSARIAL += ["[Message] timestamp=" + "x" * N, "[Message] timestamp=x sender=
 
 def test_time_of_is_order_and_of_every_pattern_is_bounded():
     uses = {  # each pattern the way the module applies it
-        "END_RE": lambda p, t: p.sub(" ", t),
-        "ID_RE": lambda p, t: p.fullmatch(t),
-        "SPRINT_ID_RE": lambda p, t: p.sub(" ", t),
         "FLOW_RE": lambda p, t: p.sub("", t),
         "BLOCKER_RE": lambda p, t: p.findall(t),
         "CHILD_MESSAGE_RE": lambda p, t: p.findall(t),

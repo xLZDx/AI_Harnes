@@ -1916,3 +1916,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the author took a resumed agent for a new run and did not try to record the evidence of the first one.
 - Layer that caught it: ledger.py verify.
 - Rule: after a product commit the closing tests and reviews are started as new agents; a resumed agent is for questions and for writing tests, not for evidence.
+
+## 2027-01-02 — HK-AGSTOP: a recognised order was not compared with what it orders (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: five internal rounds checked which words are an order and which sprint is at hand. None asked what happens when the order names a sprint that does not exist or an end before the installation. GPT-PM found both.
+- Root cause: the tests and the review requests spoke of bans and limits outside the word list, not of the limits that the allowed words themselves carry (an id, an end).
+- Layer that caught it: GPT-PM.
+- Rule: when reviews keep finding defects in one feature, count first how often the feature is used (here: 0 of 239 orders) and remove it before repairing it again. If it is needed, test each part of an order that can limit it (target, end, number) with a value that does not fit the present state.
