@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -645,6 +646,100 @@ def test_an_end_of_a_subagent_that_cannot_be_recorded_is_logged():
     (p.side / "state" / "agents" / "active.json").write_text("{damaged", encoding="utf-8")
     assert p.end(ag.CHILD) is None
     assert "subagent end not recorded" in p.verdicts(), p.decisions()
+
+
+def test_a_sprint_named_in_the_order_is_none_for_another_project():
+    a, b = P("only-a"), P("only-b", branch="sprint/s7", sprints=[sprint("S7", OTHER_SPRINT)])
+    a.talk(order="доведи S1 до слияния")
+    both = [str(a.repo), str(b.repo)]
+    held(a, "S1", "T1", "T2", absent=("S7", "U1", b.repo.name), workspacePaths=both)
+    a.ledger(sprint("S1", DONE, state="closed"))
+    released(a, workspacePaths=both)
+
+
+def spawn_row(count, age=0):
+    """One invoke_subagent call that starts `count` subagents, `age` seconds ago."""
+    specs = [{"TypeName": "code-reviewer", "Role": "r", "Prompt": "p"}] * count
+    row = ag.planner({"name": "invoke_subagent", "args": {"Subagents": json.dumps(specs)}})
+    if age:
+        row["created_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age))
+    return row
+
+
+def report(n):
+    sender = f"{n * 8}-cccc-4ccc-8ccc-{n * 12}"
+    return ag.system(f"[Message] timestamp=2027-01-02T10:00:00Z sender={sender} priority=MESSAGE_PRIORITY_LOW content=ok")
+
+
+def test_subagents_started_together_are_waited_for_until_all_have_reported():
+    p = P("batch")
+    other = ag.planner(call("view_file", Path=p.repo / "a.py"))
+    for rows in ([spawn_row(3), report("5")], [spawn_row(2), report("5"), report("5")],
+                 [spawn_row(3), other], [spawn_row(3), report("5"), other], [spawn_row(3, age=29 * 60), report("5")]):
+        p.chat(user(GO), *rows)
+        assert p.end() is None, (rows, p.decisions()[-1])
+    # each held step follows a new message of the operator, so that each counts anew
+    for n, rows in enumerate(([spawn_row(3), report("5"), report("6"), report("7"), other],
+                              [spawn_row(3, age=31 * 60), report("5")],
+                              [spawn_row(2), ag.generic("could not be started", status="ERROR")]), 2):
+        p.chat(*[user(GO)] * n, *rows)
+        held(p, "T1")
+
+
+def test_other_words_of_the_agent_are_no_progress():
+    p = P("words-of-agent")
+    got = []
+    for say in ("Done.", "Tests: NOT_RUN.\n" + CLAIM) * 2:
+        p.talk(say=say)
+        got.append(bool(p.end()))
+    assert got == [True, True, True, False], got
+
+
+def test_work_outside_the_sprints_branch_is_no_progress():
+    p = P("elsewhere", branch="main")
+    git(p.repo, "branch", "sprint/s1")
+    p.talk()
+    held(p, "T1")
+    hv2.commit(p.repo, "b.py", "z = 1\n", "on main")
+    held(p, "T1")
+    wt = p.side / "wt"
+    git(p.repo, "worktree", "add", "-q", "-b", "other", str(wt))
+    p.talk(edit(wt / "a.py"))
+    held(p, "T1")
+    hv2.commit(wt, "c.py", "z = 1\n", "on another branch")
+    released(p)
+
+
+def test_a_commit_on_the_sprints_branch_that_is_checked_out_nowhere_is_progress():
+    p = P("unvisited", branch="main")
+    git(p.repo, "branch", "sprint/s1")
+    p.talk()
+    assert stops(p, 4) == [True, True, True, False]
+    sha = git(p.repo, "commit-tree", "HEAD^{tree}", "-p", "sprint/s1", "-m", "work").strip()
+    git(p.repo, "update-ref", "refs/heads/sprint/s1", sha)
+    held(p, "T1")
+
+
+def test_the_last_id_of_the_latest_command_decides():
+    p = P("last-id", branch="main", sprints=[sprint("S1", (("S1-T1", "todo"),)), sprint("S2", (("S2-T1", "todo"),))])
+    p.talk(run("git commit -m 'Port the S2-T1 fix to S1' -m 'Task: S2-T1'"))
+    held(p, "S2-T1", absent=("S1-T1",))
+
+
+def test_a_shorter_payload_message_that_is_no_order_counts():
+    p = P("cut", (("B255", "todo"),))
+    p.talk(order="доведи B255 до слияния")
+    held(p, "B255")  # the control
+    released(p, lastUserInput="доведи B255")
+
+
+def test_a_damaged_closed_sprint_does_not_disturb_the_open_one():
+    p = P("old-damaged")
+    old = {"id": "S0", "state": "closed", "tasks": [{"state": "done"}]}  # a task without an id
+    p.ledger(old, sprint("S1", TWO))
+    p.talk()
+    held(p, "S1", "T1", "T2")
+    assert "error" not in p.verdicts() and not p.decisions()[-1]["problems"], p.decisions()
 
 
 # ---------- AC7: the built copy ----------

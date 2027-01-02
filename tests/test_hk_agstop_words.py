@@ -183,6 +183,9 @@ ADVERSARIAL += [
     "/" + "a" * N + "!", "Blockers:" + " " * N, "Блокеры:" + "-" * N, "Blockers: OPERATOR" + "-" * N,
     "Blockers" + " " * N, "до конца" + " " * N, "продолжай" + " " * N,
 ]
+ADVERSARIAL += [unit * (N // len(unit)) for unit in ("[Message] timestamp=", "[Message] timestamp=x sender=")]
+ADVERSARIAL += ["[Message] timestamp=" + "x" * N, "[Message] timestamp=x sender=" + "a" * N + "!",
+                "[Message] timestamp=" + "sender=" * (N // 7)]
 
 
 def test_time_of_is_order_and_of_every_pattern_is_bounded():
@@ -192,6 +195,7 @@ def test_time_of_is_order_and_of_every_pattern_is_bounded():
         "SPRINT_ID_RE": lambda p, t: p.sub(" ", t),
         "FLOW_RE": lambda p, t: p.sub("", t),
         "BLOCKER_RE": lambda p, t: p.findall(t),
+        "CHILD_MESSAGE_RE": lambda p, t: p.findall(t),
     }
     patterns = {n: v for n, v in vars(STOP).items() if isinstance(v, re.Pattern)}
     assert set(patterns) == set(uses), sorted(patterns)

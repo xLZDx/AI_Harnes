@@ -2807,4 +2807,11 @@ HK-AGSTOP, internal review of c5c0928: the three reviewers of before APPROVE (1 
 Fixed: an order that names two sprints of one ledger was checked for the last one only, now for all of them (MAJOR). Also: the order of the edits or a HEAD that git did not tell no longer looks like progress; a missing workspace folder or none at all is &quot;incomplete&quot;; the answer of the turn before is not used; with an unread line and no lastUserInput the turn ends, because a later message can stand there; half a character in a message no longer breaks the log; a subagent end that could not be recorded leaves a line.
 To the backlog (B283): edited folders of a repository without the harness cost git calls and can use up the 20 s before the workspace is looked at; it is logged &quot;incomplete&quot;.
 Recorded runs at c5c0928 were green at the end (23 files) and are void for the delivery, because the product changed.
+
+HK-AGSTOP, internal review of 94cb67f by new agents: silent-failure-hunter APPROVE (3 MINOR), code-reviewer CHANGES (1 MAJOR, 1 MINOR), python-reviewer CHANGES (1 MAJOR, 3 MINOR). All confirmed in the code and fixed in one batch:
+- an order that names a sprint of one project held the turn also for the sprint of another project: when any ledger knows a named id, only the named sprints count (found by two reviewers);
+- several subagents started by one call were taken for finished after the first report: the turn is let go until all have reported, for 30 minutes at most (found by two reviewers). 316 recorded calls of the last 250 conversations start one subagent each, so this form is documented only;
+- progress is now only a task state or a commit on the sprint&#x27;s own branch, no longer the HEAD of other folders or other words of the agent; a sprint without a branch in the ledger has no commit progress and is let go after 3 holds;
+- of the ids in the latest command the last one counts again; of two messages that begin alike the one that is no order counts.
+The recorded run that had started at 94cb67f was stopped, because the product changed.
 </pre></main></body></html>
