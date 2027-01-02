@@ -1,5 +1,6 @@
 """Functional tests for HK-STOP-2, criterion 1: the operator's rule "never stop until the current sprint is merged" is in
 the shared rules and, word for word, in the rules of every built client.
+HK-AGSTOP (B273): the Antigravity Stop check is shipped as an observer, so the rules promise no Stop hook.
 Run: python -I -X utf8 tests/test_hk_stop_rule.py   (HK_RULE_CORE=<file> reads another CORE.md, e.g. main's)"""
 import importlib.util
 import os
@@ -21,6 +22,18 @@ CONDITIONS = (
     "No status summary and no \"Выполнимых задач не осталось\" while a task, test, review, approval or merge of the sprint "
     "is open and not blocked",
     "Stop only for an operator-only item (with the verified error), on the operator's pause, or after the merge is confirmed",
+)
+# The operator's rule as it was delivered by HK-STOP (ca338a7), word for word.
+OPERATOR_WORDING = (
+    '- Hard rule (operator 2027-01-01, every project and client): never stop working until the current sp'
+    'rint is merged into `main`/`master` by all the rules (tests green, reviewer consensus, GPT-PM APPROV'
+    'E at the exact outgoing HEAD, PR merged with `--match-head-commit`). Before the closing line read `l'
+    'edger.py status` and your own message: an open item you name there is work to do now, or a backlog r'
+    'ow, not a footnote. No status summary and no "Выполнимых задач не осталось" while a task, test, revi'
+    'ew, approval or merge of the sprint is open and not blocked. Stop only for an operator-only item (wi'
+    "th the verified error), on the operator's pause, or after the merge is confirmed. Waiting for your o"
+    'wn running agent or job when no other step is left, or for an external service whose failure you che'
+    'cked, is no such stop: name it in the closing line and go on when it answers.'
 )
 CLIENT_RULES = ("claude/CLAUDE.md", "codex/AGENTS.md", "antigravity/.agents/rules/harness.md", "cline/rules/harness-v2.md")
 
@@ -63,13 +76,17 @@ def test_antigravity_rule_file_and_hook_folder():
     spec.loader.exec_module(build)
     shipped = sorted(p.name for p in (agents / "harness-hooks").iterdir() if p.name != "__pycache__")
     assert shipped == sorted(build.ANTIGRAVITY_MODULES), shipped
-    assert "antigravity_stop.py" not in shipped, shipped
+    assert {"antigravity_stop.py", "closing_claim_gate.py"} <= set(shipped), shipped
 
 
 def test_the_rule_promises_no_stop_hook_in_antigravity():
     assert "stop hook" not in rule_of(CORE.read_text(encoding="utf-8")).lower()
     text = (built() / "out" / "antigravity" / ".agents" / "rules" / "harness.md").read_text(encoding="utf-8")
     assert "stop hook sends" not in " ".join(text.split()).lower()
+
+
+def test_the_operators_wording_is_unchanged():
+    assert rule_of(CORE.read_text(encoding="utf-8")) == OPERATOR_WORDING
 
 
 if __name__ == "__main__":
