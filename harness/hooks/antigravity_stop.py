@@ -192,20 +192,23 @@ def _child_runs(conversation: str) -> bool:
 
 
 def _folders(edits: list[str], homes: list[str], deadline: float, problems: list[str]) -> list[str]:
-    """Existing folders of the workspace, then those of the edited files, the latest first; each once, bounded."""
+    """Existing folders of the edited files, the latest first, then those of the workspace; each once. The order decides
+    between two checked-out branches: the agent works where it edits. Each kind has its own limit, so neither hides the other."""
     out: dict[str, None] = {}
-    for p in dict.fromkeys([*homes, *(str(Path(e).parent) for e in reversed(edits))]):
-        if len(out) >= MAX_FOLDERS or time.monotonic() > deadline:
-            problems.append(f"only {len(out)} folders of the workspace and of the edited files were checked")
-            break
-        try:
-            d = Path(p)
-            while not d.is_dir() and d.parent != d:
-                d = d.parent
-            if d.is_absolute() and d.parent != d:
-                out.setdefault(str(d))
-        except OSError as exc:  # no access, or an unreachable share
-            problems.append(f"{p}: {type(exc).__name__}")
+    for group in ([str(Path(e).parent) for e in reversed(edits)], homes):
+        limit = len(out) + MAX_FOLDERS
+        for p in dict.fromkeys(group):
+            if len(out) >= limit or time.monotonic() > deadline:
+                problems.append(f"only {len(out)} folders of the edited files and of the workspace were checked")
+                break
+            try:
+                d = Path(p)
+                while not d.is_dir() and d.parent != d:
+                    d = d.parent
+                if d.is_absolute() and d.parent != d:
+                    out.setdefault(str(d))
+            except OSError as exc:  # no access, or an unreachable share
+                problems.append(f"{p}: {type(exc).__name__}")
     return list(out)
 
 
@@ -231,10 +234,9 @@ def _sprint_of(path: Path, heads: dict[str, str], request: str, commands: list[s
     """The open sprint of this ledger that the conversation is about; see the module text for the choice."""
     sprints = json.loads(_retried(lambda: path.read_text(encoding="utf-8")))["sprints"]
     unclosed = [s for s in sprints if s.get("state") != "closed"]
-    named = _named_last(sprints, [request])
-    if named:
-        return None if named.get("state") == "closed" else named  # an order for a finished sprint is none for the next one
-    hit = (next((s for b in heads for s in unclosed if s.get("branch") == b), None)
+    if not _named_last(unclosed, [request]) and _named_last(sprints, [request]):
+        return None  # an order for a finished sprint is none for the next one
+    hit = (_named_last(unclosed, [request]) or next((s for b in heads for s in unclosed if s.get("branch") == b), None)
            or _named_last(unclosed, commands) or (unclosed[0] if len(unclosed) == 1 else None))
     if unclosed and not hit:
         problems.append(f"{path.parent.parent.name}: {len(unclosed)} open sprints, none is known to be of this conversation")
@@ -247,7 +249,11 @@ def find_sprints(facts: dict, request: str, homes: list[str], deadline: float, p
     them does not keep the others from being checked."""
     ledgers: dict[str, tuple[Path, dict[str, str]]] = {}  # file -> (file, {branch: HEAD})
     for folder in _folders(facts["edits"], homes, deadline, problems):
-        path, why = rules_gate.find_ledger(folder)
+        try:
+            path, why = rules_gate.find_ledger(folder)
+        except OSError as exc:  # its harness folders cannot be inspected
+            path, why = None, ""
+            problems.append(f"{folder}: {type(exc).__name__}")
         if path is None:
             if why in (rules_gate.GIT_FAILED, rules_gate.MISSING_LEDGER):
                 problems.append(f"{folder}: {why}")
@@ -308,7 +314,9 @@ def _hold(conversation: str, signature: str, order: str, limit: int) -> bool:
     try:  # a file that is there and cannot be read is an error, which ends the turn: without the count nothing would end it
         rec = json.loads(_retried(lambda: path.read_text(encoding="utf-8")))
         same, held = int(rec["same"]), [float(t) for t in rec["held"] if 0 <= now - float(t) < 3600]
-    except (FileNotFoundError, ValueError, KeyError, TypeError):  # none yet, or damaged: written anew below
+    except (FileNotFoundError, ValueError, KeyError, TypeError) as exc:  # none yet, or damaged: written anew below
+        if not isinstance(exc, FileNotFoundError):
+            log({"verdict": "count damaged", "conversation": conversation, "why": type(exc).__name__})
         rec, same, held = {}, 0, []
     same = same + 1 if rec.get("sig") == signature and rec.get("order") == order else 1
     go_on = same <= limit and len(held) < MAX_PER_HOUR

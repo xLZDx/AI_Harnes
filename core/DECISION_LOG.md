@@ -2798,3 +2798,5 @@ HK-AGSTOP, internal review of f3bf1be: python-reviewer APPROVE (4 MINOR), code-r
 - an order that names a closed sprint does not hold the turn for the next one.
 Not changed: two Stop events of one conversation at the same moment can lose one count; the limits still end the turn.
 Not known: whether the live payload has `rootConversationId`; that needs the live run.
+
+HK-AGSTOP, internal review of 084999e: all three CHANGES with the same MAJOR, caused by the fix before: the workspace folders had moved in front of the edited ones, so with two checked-out sprint branches the agent was sent to the sprint of the main checkout instead of its own. Fixed: edited folders first, the workspace after them, each with its own limit. Also fixed (MINOR): an order that names an open and a closed sprint holds for the open one; a project whose harness folder cannot be inspected is "incomplete" and no longer ends the check; a damaged count file leaves a log line. The recorded regression that had started on 084999e was stopped, because the product changed.

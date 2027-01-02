@@ -207,6 +207,34 @@ def test_ac1_each_project_of_the_workspace_and_of_an_edited_file():
     held(a, "T1", "T2", "U1", "U2", a.repo.name, b.repo.name)
 
 
+def test_ac1_the_worktree_that_is_edited_beats_the_branch_of_the_workspace():
+    p = P("edit-wins", sprints=[sprint("S1", TWO), sprint("S2", OTHER_SPRINT)])  # the workspace is on the branch of S1
+    wt = p.side / "wt"
+    git(p.repo, "worktree", "add", "-q", "-b", "sprint/s2", str(wt))
+    p.talk(edit(wt / "a.py"))
+    held(p, "S2", "U1", "U2", absent=("S1", "T1", "T2"))
+    p.ledger(sprint("S1", (("T1", "todo", BLOCKED), ("T2", "todo", BLOCKED))), sprint("S2", OTHER_SPRINT))
+    held(p, "S2", "U1", "U2", absent=("S1", "T1", "T2"))
+    assert stops(p, 2) == [True, False], "the third hold without progress is the last"
+    hv2.commit(wt, "b.py", "z = 1\n", "b")
+    held(p, "S2", "U1")  # a commit in the worktree is progress
+
+
+def test_ac1_many_edited_folders_outside_any_project_do_not_hide_the_workspace():
+    p = P("many-outside")
+    folders = [p.side / f"d{i:02}" for i in range(14)]
+    for f in folders:
+        f.mkdir()
+    p.talk(*[edit(f / "x.txt") for f in folders])
+    held(p, "S1", "T1", "T2")
+
+
+def test_ac1_order_that_names_a_closed_sprint_and_an_open_one_holds_for_the_open_one():
+    p = P("named-both", sprints=[sprint("S1", DONE, state="closed"), sprint("S2", OTHER_SPRINT)])
+    p.talk(order="доведи S2 и S1 до слияния")
+    held(p, "S2", "U1", "U2", absent=("T1", "T2"))
+
+
 # ---------- AC2: anything else than a plain order lets the turn end ----------
 def test_ac2_question_ban_stop_limit_also_after_an_order():
     p = P("words")
@@ -487,9 +515,12 @@ def test_ac6_a_damaged_count_file_gives_a_fresh_count():
     p = P("count-damaged")
     p.talk()
     assert stops(p, 4) == [True, True, True, False]
-    for junk in ("{damaged", "[]", '{"same": "x"}'):
+    assert "count damaged" not in p.verdicts(), p.decisions()  # the control
+    for n, junk in enumerate(("{damaged", "[]", '{"same": "x"}'), 1):
         count_file(p).write_text(junk, encoding="utf-8")
         held(p, "T1")
+        assert p.verdicts()[-2:] == ["count damaged", "hold"], (junk, p.decisions())
+        assert p.verdicts().count("count damaged") == n, p.decisions()
 
 
 def test_ac6_a_count_file_that_cannot_be_read_ends_the_turn_with_an_error():
