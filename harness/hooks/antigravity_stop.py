@@ -7,8 +7,11 @@ sends it back to work with the reason as a message. hold_reason() gives that rea
 Held: (1) the sprint this conversation worked on has an open task that is not validly blocked, or all its tasks are done and
 the sprint is not closed; (2) the message says that nothing is left beside an open item of its own or an uncommitted change
 of a tracked file that the conversation edited. The reason shows the whole sprint, because the agent often saw only its last step.
-Never held: a subagent, a turn that failed or was cancelled, background work, a pause order, a conversation without work on
-an open sprint. At most MAX_HOLDS holds without progress and MAX_CHAIN in one turn. An error lets the turn end and is logged.
+Never held: a subagent, a turn that failed or was cancelled, background work, a pause or no-edit order, a question of the
+operator answered without sprint work, a conversation without work on an open sprint. At most MAX_HOLDS holds without
+progress since the operator's last message and MAX_PER_HOUR in any hour; a message that names a blocker the ledger cannot
+hold (see _limit) is held once. An error lets the turn end and is logged; a check that could not be completed is logged as
+"incomplete", never as "pass". The count does not use `continuationActive`, whose real values are not known.
 Kill switch HARNESS_ANTIGRAVITY_STOP=off. Decisions: state folder antigravity_stop, one file per conversation for the count.
 """
 from __future__ import annotations
@@ -30,14 +33,23 @@ import rules_gate  # noqa: E402
 import session_close_gate as close  # noqa: E402
 
 MAX_HOLDS = 3  # in a row without progress
-MAX_CHAIN = 10  # in one turn, whatever changed
-BUDGET_S = 20.0  # the client stops the hook after 45 s
+MAX_PER_HOUR = 10  # whatever changed
+BUDGET_S = 20.0  # for the git calls; the client stops the hook after 45 s
+KEEP_S = 7 * 24 * 3600  # count files of older conversations are removed
+LOG_MAX = 1024 * 1024
 CHILD_MAX_AGE_S = 30 * 60  # a subagent without a recorded end is taken for running this long
 EDIT_TOOLS = ("write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content")
 PATH_ARGS = ("Path", "TargetFile", "AbsolutePath")
 SPRINT_RE = re.compile(r"ledger\.py[\"']?\s+(?:sprint-regression\s+|approve\b[^;&|\n]*?--sprint[ =])[\"']?([\w.-]+)")
-TASK_RE = re.compile(r"ledger\.py[\"']?\s+(?:start|verify|review|run-tests|link-commit|tokens|block)\s+[\"']?([\w.-]+)"
-                     r"|\bTasks?:\s*([\w.-]+)")
+LEDGER_PATH_RE = re.compile(r"([A-Za-z]:[\\/][^\"'\n;|&]*?)[\\/](?:\.harness-tools|tools)[\\/]ledger\.py")
+FOLDER_RE = re.compile(r"(?:\bgit(?:\.exe)?\s+-C|(?:^|[;&|\n]\s*)(?:cd(?:\s+/d)?|pushd|Set-Location|sl))\s+(\"[^\"\n]+\"|'[^'\n]+'|[^\s;&|]+)")
+PAUSE_RE = re.compile(r"(?:стоп|пауза|остановись|подожди|не\s+продолжай|stop|pause|wait)\s*(?:[.,!:;…—-]|хук\b|hook\b|$)", re.IGNORECASE)
+WORK_ORDER_RE = re.compile(r"продолж|довед|доделай|законч|сделай|исправь|continue|finish|complete|go\s+on", re.IGNORECASE)
+CHILD_MESSAGE_RE = re.compile(r"\[Message\] timestamp=\S+ sender=[0-9a-fA-F-]{8,64} ")
+BLOCKER_RE = re.compile(r"(?:Блокеры|Blockers)\s*:\W*(OPERATOR|EXTERNAL|PROHIBITED)\b\W*\w", re.IGNORECASE)
+TASK_RE = re.compile(r"ledger\.py[\"']?\s+(?:start|verify|review|run-tests|link-commit|tokens|block)\s+[\"']?([\w.-]+)")
+COMMIT_RE = re.compile(r"\bgit(?:\.exe)?(?:\s+-[cC]\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\S+)|\s+--?[\w-]+(?:=\S+)?)*\s+commit(?=\s|$)")
+TRAILER_RE = re.compile(r"\bTasks?:[ \t]*([\w.-]+(?:,[ \t]*[\w.-]+)*)")
 
 
 def _state() -> Path:
@@ -45,11 +57,18 @@ def _state() -> Path:
 
 
 def log(rec: dict) -> None:
+    line = json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), **rec}, ensure_ascii=False)
     try:
-        with (_state() / "decisions.jsonl").open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), **rec}, ensure_ascii=False) + "\n")
+        path = _state() / "decisions.jsonl"
+        if path.is_file() and path.stat().st_size > LOG_MAX:
+            os.replace(path, path.with_suffix(".old.jsonl"))
     except OSError:
-        pass
+        pass  # another process has it open; the next call tries again
+    try:
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError as exc:
+        print(f"antigravity_stop: decision not logged ({type(exc).__name__}): {line[:600]}", file=sys.stderr)
 
 
 def _arg(value) -> str:
@@ -64,16 +83,24 @@ def _arg(value) -> str:
 
 
 def read_log(path: str) -> dict:
-    """What the gate needs of the conversation's log: edited files, commit folders, ids of tasks and sprints (oldest
-    first) and the text of the last answer."""
-    out: dict = {"edits": [], "commits": [], "tasks": [], "sprints": [], "message": ""}
+    """What the gate needs of the conversation's log: edited files, commit folders, (task or sprint id, folder its command
+    names or "") oldest first, the text of the last answer, the operator's messages, whether the agent worked since the
+    last of them, and whether it waits for a subagent it just started."""
+    out: dict = {"edits": [], "commits": [], "ids": [], "message": "", "inputs": [], "worked": False, "waits": False}
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             try:
                 row = json.loads(line)
             except ValueError:
                 continue  # the row being written
-            if not isinstance(row, dict) or row.get("type") != "PLANNER_RESPONSE":
+            if not isinstance(row, dict):
+                continue
+            if row.get("type") == "USER_INPUT":
+                out["inputs"].append(_request(row.get("content")))
+                out["worked"] = out["waits"] = False
+            elif row.get("type") == "SYSTEM_MESSAGE" and CHILD_MESSAGE_RE.search(str(row.get("content") or "")[:600]):
+                out["waits"] = False
+            if row.get("type") != "PLANNER_RESPONSE":
                 continue
             calls = row.get("tool_calls") or []
             if not calls:
@@ -83,26 +110,70 @@ def read_log(path: str) -> dict:
                 name = call.get("name") if isinstance(call, dict) else ""
                 if name in EDIT_TOOLS:
                     out["edits"] += [p for p in (_arg(args.get(k)) for k in PATH_ARGS) if p and Path(p).is_absolute()]
+                    out["worked"] = True
+                elif name == "invoke_subagent":
+                    out["waits"] = True
                 elif name == "run_command":
                     command = _arg(args.get("CommandLine"))
-                    out["tasks"] += [a or b for a, b in TASK_RE.findall(command)]
-                    out["sprints"] += SPRINT_RE.findall(command)
-                    if "commit" in command:
-                        for rx in close.COMMIT_DIR_RES:
-                            out["commits"] += [d for d in map(close._msys_path, rx.findall(command)) if Path(d).is_absolute()]
+                    commits = bool(COMMIT_RE.search(command))  # a command that only reads the history is no work
+                    ids = TASK_RE.findall(command) + SPRINT_RE.findall(command)
+                    if commits:
+                        ids += [i for found in TRAILER_RE.findall(command) for i in re.split(r",[ \t]*", found)]
+                    if ids or commits:
+                        out["worked"] = True
+                        folders = [close._msys_path(d) for d in FOLDER_RE.findall(command)]
+                        places = ([] if commits else LEDGER_PATH_RE.findall(command)) or folders
+                        place = next((d for d in reversed(places) if Path(d).is_absolute()), "")
+                        out["ids"] += [(i, place) for i in ids or [""]]
+                        out["commits"] += [place] if commits and place else []
     return out
 
 
-def _paused(payload: dict) -> bool:
-    text = re.sub(r"<[^<>]*>", " ", str(payload.get("lastUserInput") or ""))
-    return " ".join(text.strip().rstrip(".!…").casefold().split()) in _agentio._PAUSE_COMMANDS
+def _request(content) -> str:
+    """The operator's words in a user message of the log or the payload."""
+    text = str(content or "")
+    inner = re.search(r"<USER_REQUEST>(.*?)</USER_REQUEST>", text, re.S)
+    return (inner.group(1) if inner else text).strip()
+
+
+def _let_go(inputs: list[str], worked: bool) -> str:
+    """Why the operator's own messages let the turn end, or ''. A pause lasts over later questions, until an order."""
+    last = inputs[-1] if inputs else ""
+    if _agentio._has_edit_cancellation(last) and not WORK_ORDER_RE.search(last):  # "do not touch X, finish the sprint"
+        return "no-edit order"
+    for text in reversed(inputs):
+        if PAUSE_RE.match(text):
+            return "paused"
+        if not text.endswith("?"):
+            break
+    return "question" if last.endswith("?") and not worked else ""
 
 
 def _child_runs(conversation: str) -> bool:
+    for attempt in range(3):
+        try:
+            entries = agent_visibility.load()["agents"]
+            break
+        except OSError:  # Windows refuses a read while the file is being replaced
+            if attempt == 2:
+                raise
+            time.sleep(0.05)
     now = time.time()
     return any(e.get("session") == conversation and not e.get("stop")
                and now - max(float(e.get("start") or 0), float(e.get("activity") or 0)) < CHILD_MAX_AGE_S
-               for e in agent_visibility.load()["agents"])
+               for e in entries)
+
+
+def _git(folder: str, args: list[str], deadline: float, problems: list[str]) -> str | None:
+    """Output of a git call inside the time left; None when it failed. A call that could not run is a problem."""
+    left = deadline - time.monotonic()
+    if left <= 0.1:
+        problems.append(f"out of time before git {args[0]} in {folder}")
+        return None
+    r = _agentio.run_git(["-C", folder, "-c", "core.quotepath=false", *args], timeout=min(left, 10))
+    if r.returncode and not re.search("not a git repository|unknown revision|ambiguous argument", r.stderr):
+        problems.append(f"git {args[0]} in {folder} failed ({r.returncode}): {r.stderr.strip()[:120]}")
+    return r.stdout if r.returncode == 0 else None
 
 
 def _folders(paths: list[str]) -> list[str]:
@@ -119,40 +190,51 @@ def _folders(paths: list[str]) -> list[str]:
     return list(out)
 
 
-def worked_sprints(facts: dict, cwd: str, deadline: float) -> tuple[list[tuple[Path, dict]], list[str]]:
-    """([(project, sprint)], [worked repositories]): in each project the open sprint this conversation worked on, by the
-    branch of a folder it edited or committed in, else by the last task or sprint id it gave to the ledger."""
-    ledgers: dict[str, tuple[Path, list[str]]] = {}
-    repos: dict[str, None] = {}
+def worked_sprints(facts: dict, homes: list[str], deadline: float,
+                   problems: list[str]) -> tuple[list[tuple[Path, dict]], list[str], list[str]]:
+    """([(project, sprint)], [edited repositories], [all worked repositories]): in each project the open sprint this
+    conversation worked on, by the branch of a folder it edited or committed in, else by the last task or sprint id it gave
+    to that project's ledger (the same id can exist in two projects, so an id counts only for the folder its command
+    names, else for the folders the conversation runs in)."""
+    ledgers: dict[str, tuple[Path, list[str], list[str]]] = {}  # file -> (file, branches, ids)
+    repos: dict[str, bool] = {}
     worked = _folders(facts["edits"] + facts["commits"])
-    for folder in [*worked, cwd]:
-        if not folder or not Path(folder).is_dir():
-            continue
-        if time.monotonic() > deadline:
-            log({"verdict": "time-limit", "folder": folder})
-            break
-        root = claim.git_root(folder) if folder in worked else None
-        if root:
-            repos.setdefault(str(root))
-        path = rules_gate.find_ledger(folder)[0]
-        if path:
-            entry = ledgers.setdefault(os.path.normcase(str(path)), (Path(path), []))
-            branch = close._branch_of(folder) if folder in worked else None
-            if branch:
+    named: dict[str, list[str]] = {}
+    for i, place in facts["ids"]:
+        for home in [place] if place and Path(place).is_dir() else homes:  # a removed work copy names nothing
+            named.setdefault(home, []).append(i)
+    rules_gate._push_deadline[:] = [deadline]  # the time left also bounds the git calls of find_ledger
+    try:
+        for folder in dict.fromkeys([*worked, *list(named)[-6:]]):
+            if not folder or not Path(folder).is_dir():
+                continue
+            edited = folder in worked
+            root = (_git(folder, ["rev-parse", "--show-toplevel"], deadline, problems) or "").strip()
+            if not root:
+                continue
+            repos[root] = repos.get(root, False) or edited
+            path, why = rules_gate.find_ledger(folder)
+            if path is None:
+                if why in (rules_gate.GIT_FAILED, rules_gate.MISSING_LEDGER):
+                    problems.append(f"{folder}: {why}")
+                continue
+            entry = ledgers.setdefault(os.path.normcase(str(path)), (Path(path), [], []))
+            branch = (_git(folder, ["rev-parse", "--abbrev-ref", "HEAD"], deadline, problems) or "").strip() if edited else ""
+            if branch and branch != "HEAD":
                 entry[1].append(branch)
+            entry[2].extend(named.get(folder, []))
+    finally:
+        rules_gate._push_deadline.clear()
     found = []
-    for path, branches in ledgers.values():
+    for path, branches, ids in ledgers.values():
         unclosed = [s for s in json.loads(path.read_text(encoding="utf-8"))["sprints"] if s.get("state") != "closed"]
         hit = next((s for b in branches for s in unclosed if s.get("branch") == b), None)
         if hit is None:
-            ids = [(i, s) for s in unclosed for i in [s["id"], *(t["id"] for t in s.get("tasks", []))]]
-            named = {i: s for i, s in ids}
-            last = next((i for i in reversed(facts["tasks"]) if i in named), None) \
-                or next((i for i in reversed(facts["sprints"]) if i in named), None)
-            hit = named[last] if last else None
+            owner = {i: s for s in unclosed for i in [s["id"], *(t["id"] for t in s.get("tasks", []))]}
+            hit = next((owner[i] for i in reversed(ids) if i in owner), None)
         if hit:
             found.append((path.parent.parent, hit))
-    return found, list(repos)
+    return found, [r for r, edited in repos.items() if edited], list(repos)
 
 
 def sprint_items(root: Path, sprint: dict) -> list[str]:
@@ -162,26 +244,42 @@ def sprint_items(root: Path, sprint: dict) -> list[str]:
         titles = {str(t["id"]): str(t.get("title") or "")[:90] for t in tasks}
         listing = "; ".join(f"{i} [{s}] {titles.get(i, '')}".strip() for i, s in left)
         return [f"{root.name}, sprint {sprint['id']}: {len(tasks) - len(left)} of {len(tasks)} tasks closed, open: {listing}"]
-    if tasks and not any(t.get("blocked") for t in tasks):
+    if tasks and not any(t.get("blocked") and t.get("state") not in close.OPEN_STATES_SKIP for t in tasks):
         return [f"{root.name}, sprint {sprint['id']}: all {len(tasks)} tasks are done, but the sprint is not merged and closed "
                 "(regression, reviewers, GPT-PM APPROVE for the exact HEAD, push, PR, merge, installation, sprint-close)"]
     return []
 
 
-def _hold(conversation: str, signature: str, fresh_turn: bool) -> bool:
-    """Count this hold; False when the turn has to be let go."""
-    path = _state() / (hashlib.sha256(conversation.encode("utf-8")).hexdigest()[:24] + ".json")
+def _limit(message: str, tasks_open: bool) -> int:
+    """How often this turn may be held without progress. A blocker of an open task belongs into the ledger, but what only
+    the operator can do, and a wait after the last task (GPT-PM or GitHub does not answer), can only be said in the message:
+    such a turn is held once, so that the agent sees the whole list, and then believed."""
+    said = BLOCKER_RE.findall(message)
+    return 1 if said and (not tasks_open or said[-1].upper() == "OPERATOR") else MAX_HOLDS
+
+
+def _hold(conversation: str, signature: str, inputs: list[str], limit: int) -> bool:
+    """Count this hold; False when the turn has to be let go. Two Stop events of ONE conversation at the same moment can
+    lose a count; the limits hold all the same."""
+    now = time.time()
+    order = f"{len(inputs)}:" + hashlib.sha256("".join(inputs[-1:]).encode("utf-8")).hexdigest()[:16]  # a new message counts anew
+    path = _state() / ("count-" + hashlib.sha256(conversation.encode("utf-8")).hexdigest()[:24] + ".json")
     try:
         rec = json.loads(path.read_text(encoding="utf-8"))
-        same, chain = int(rec["same"]), int(rec["chain"])
+        same, held = int(rec["same"]), [float(t) for t in rec["held"] if 0 <= now - float(t) < 3600]
     except (OSError, ValueError, KeyError, TypeError):
-        rec, same, chain = {}, 0, 0
-    if fresh_turn:
-        rec, same, chain = {}, 0, 0
-    same = same + 1 if rec.get("sig") == signature else 1
-    chain += 1
-    _agentio.atomic_write_text(path, json.dumps({"sig": signature, "same": same, "chain": chain, "at": time.time()}))
-    return same <= MAX_HOLDS and chain <= MAX_CHAIN
+        rec, same, held = {}, 0, []
+    same = same + 1 if rec.get("sig") == signature and rec.get("order") == order else 1
+    go_on = same <= limit and len(held) < MAX_PER_HOUR
+    held += [now] if go_on else []
+    _agentio.atomic_write_text(path, json.dumps({"sig": signature, "same": same, "order": order, "held": held}))
+    for old in _state().glob("count-*.json"):
+        try:
+            if now - old.stat().st_mtime > KEEP_S:
+                old.unlink()
+        except OSError:
+            pass  # another process removes it
+    return go_on
 
 
 def _check(payload: dict) -> str | None:
@@ -190,15 +288,22 @@ def _check(payload: dict) -> str | None:
             or payload.get("error") or payload.get("fullyIdle") is not True
             or (payload.get("rootConversationId") or conversation) != conversation):
         return None
-    if _paused(payload):
-        log({"verdict": "paused", "conversation": conversation})
-        return None
     if agent_visibility.child_entry(conversation) or _child_runs(conversation):
         return None
     deadline = time.monotonic() + BUDGET_S
     facts = read_log(str(payload.get("transcriptPath") or ""))
-    sprints, repos = worked_sprints(facts, str(payload.get("cwd") or ""), deadline)
+    last = _request(payload.get("lastUserInput"))
+    if last and facts["inputs"][-1:] != [last]:
+        facts["inputs"].append(last)  # not in the log yet
+    why = "waits for a subagent" if facts["waits"] else _let_go(facts["inputs"], facts["worked"])
+    if why:
+        log({"verdict": "let go", "why": why, "conversation": conversation})
+        return None
+    problems: list[str] = []
+    homes = [str(payload.get("cwd") or "")] if payload.get("cwd") else [str(p) for p in payload.get("workspacePaths") or []][:4]
+    sprints, repos, all_repos = worked_sprints(facts, homes, deadline, problems)
     items = [item for root, sprint in sprints for item in sprint_items(root, sprint)]
+    tasks_open = any(close.open_tasks_of(sprint, set()) for _, sprint in sprints)
     signature = list(items)
     if claim.CLAIM_RE.search(facts["message"]):
         phrases = claim.open_phrase_lines(facts["message"])
@@ -206,27 +311,30 @@ def _check(payload: dict) -> str | None:
         signature += ["phrases"] if phrases else []
         own = {os.path.normcase(os.path.normpath(p)) for p in facts["edits"]}  # not the changes of somebody else
         for repo in repos:
-            dirty = claim.dirty_files(Path(repo)) if time.monotonic() < deadline else []
-            dirty = [d for d in dirty if os.path.normcase(os.path.normpath(os.path.join(repo, d))) in own]
+            status = _git(repo, ["status", "--porcelain", "-uno"], deadline, problems) or ""
+            dirty = [d for d in (ln[3:].split(" -> ")[-1].strip().strip('"') for ln in status.splitlines())
+                     if not claim.IGNORED_PATH_RE.search(d) and os.path.normcase(os.path.normpath(os.path.join(repo, d))) in own]
             if dirty:
                 items.append(f"uncommitted changes in {Path(repo).name}: " + ", ".join(dirty[:5])
                              + (f" (+{len(dirty) - 5})" if len(dirty) > 5 else ""))
                 signature.append(items[-1])
     if not items:
-        log({"verdict": "pass", "conversation": conversation})
+        log({"verdict": "incomplete" if problems else "pass", "conversation": conversation,
+             **({"problems": problems[:6]} if problems else {})})
         return None
-    for repo in repos[:3]:  # a new commit is progress
-        if time.monotonic() < deadline:
-            signature.append(_agentio.run_git(["-C", repo, "rev-parse", "HEAD"], timeout=5).stdout.strip())
-    if not _hold(conversation, "|".join(signature), payload.get("continuationActive") is False):
-        log({"verdict": "released", "conversation": conversation, "items": items})
+    for repo in all_repos[:4]:  # a new commit is progress
+        signature.append((_git(repo, ["rev-parse", "HEAD"], deadline, problems) or "").strip())
+    if not _hold(conversation, "|".join(signature), facts["inputs"], _limit(facts["message"], tasks_open)):
+        log({"verdict": "released", "conversation": conversation, "items": items, "problems": problems[:6]})
         return None
-    log({"verdict": "hold", "conversation": conversation, "items": items})
+    log({"verdict": "hold", "conversation": conversation, "items": items, "problems": problems[:6]})
     return ("Ход не закончен, работа осталась: " + " | ".join(items) + ".\n"
             "Правило оператора: не останавливайся, пока текущий спринт не слит в main/master по всем правилам. Прочитай "
-            "`ledger.py status`, возьми следующую открытую задачу и продолжай сейчас. То, что правда нельзя сделать, отметь "
+            "`ledger.py status`, возьми следующую открытую задачу (проверь, что над ней не работает другая сессия) и "
+            "продолжай сейчас. То, что правда нельзя сделать, отметь "
             "`ledger.py block <ID> --class OPERATOR|EXTERNAL|PROHIBITED --cause \"<проверенная причина>\"`; остальные пункты "
-            "сделай или запиши в backlog проекта. Не пиши «Выполнимых задач не осталось», пока это не так.\n"
+            "сделай или запиши в backlog проекта. Если все задачи готовы, а слияние ждёт внешний сервис или оператора, закончи "
+            "строкой «Блокеры: EXTERNAL - <проверенная ошибка>» (или OPERATOR). Не пиши «Выполнимых задач не осталось», пока это не так.\n"
             "The turn is not over: do the open items above, block what really cannot be done with a verified cause, and end "
             "only after the sprint is merged and closed.")
 

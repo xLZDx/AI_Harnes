@@ -81,9 +81,9 @@ VAR_REF_RE = re.compile(r"\$[A-Za-z_{(@*0-9]|%[A-Za-z_]\w*%|^![A-Za-z_]\w*!$")  
 # character that own_marks takes out of the command text first, so nothing written in a command can pass for it.
 SUBST = "$_\x01SUBST_"
 # What shell_text leaves in place of a character that is text and not syntax. literal() turns them back.
-LITERAL = {'"': "\x03", "'": "\x04", "\\": "\x05", "<": "\x06"}
+LITERAL = {'"': "\x03", "'": "\x04", "\\": "\x05", "<": "\x06", "(": "\x0e", ")": "\x0f"}
 TEXT = "\x02"  # any other character that has lost its meaning for the shell
-_FORGED = str.maketrans(dict.fromkeys("\x01\x03\x04\x05\x06", TEXT))
+_FORGED = str.maketrans(dict.fromkeys("\x01\x03\x04\x05\x06\x0e\x0f", TEXT))
 _UNMARK = str.maketrans({mark: ch for ch, mark in LITERAL.items()})
 VAR_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:\"([^\"]+)\"|'([^']+)'|\\?([A-Za-z_][\w.-]*))")
@@ -817,147 +817,248 @@ def literal(text: str) -> str:
     return text.translate(_UNMARK)
 
 
-def _subst_end(cmd: str, i: int) -> int:
-    """Where the substitution that starts at cmd[i] (`$(` or a backtick) ends, counted as extract_subst does."""
+def _mark(text: str, chars: str) -> str:
+    return text.translate(str.maketrans({ch: LITERAL[ch] for ch in chars}))
+
+
+# A here-document operator with its whole delimiter word, which may be quoted in part (`<<E"O"F`).
+DOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*((?:\\.|'[^'\n]*'|\"[^\"\n]*\"|[^\s;&|<>()'\"\\])+)")
+
+
+class _Doc:
+    """One here-document: its end line is the delimiter and nothing else (`<<-` allows tabs before it)."""
+    def __init__(self, found):
+        self.tabs, word = bool(found.group(1)), found.group(2)
+        self.tag = re.sub(r"\\(.)|['\"]", lambda m: m.group(1) or "", word)
+        self.expands = not re.search(r"[\\'\"]", word)  # the shell runs a substitution in the body
+
+    def body(self, cmd: str, i: int) -> tuple[str, int]:
+        """The body that starts at cmd[i], and where the line after its end starts."""
+        start, n = i, len(cmd)
+        while i < n:
+            end = cmd.find("\n", i)
+            end = n if end < 0 else end
+            line = cmd[i:end].rstrip("\r")
+            if (line.lstrip("\t") if self.tabs else line) == self.tag:
+                return cmd[start:i], min(end + 1, n)
+            i = end + 1
+        return cmd[start:], n
+
+
+def _subst(cmd: str, i: int, ps: bool) -> tuple[int, str]:
+    """The substitution that starts at cmd[i] (`$(`, in bash also a backtick): where it ends by the quoting rules of the
+    shell, and its text with a mark for every `<` and every bracket that is only text. So extract_subst, which counts
+    brackets, finds the same end, and strip_heredocs leaves it alone; literal() of the text is the command again."""
     n = len(cmd)
     if cmd[i] == "`":
         j = i + 1
         while j < n and cmd[j] != "`":
             j += 2 if cmd[j] == "\\" else 1
-        return min(j + 1, n)
-    depth, j = 1, i + 2
-    while j < n and depth:
-        depth += (cmd[j] == "(") - (cmd[j] == ")")
+        return min(j + 1, n), _mark(cmd[i:j + 1], "<")
+    out, stack, docs, j, word = ["$("], [")"], [], i + 2, True
+    while j < n:
+        ch, nxt, top = cmd[j], cmd[j + 1:j + 2], stack[-1]
+        start, word = word, False
+        if top == "'":
+            if ch == "'":
+                stack.pop()
+            out.append(_mark(ch, "<()"))
+        elif ch == ("`" if ps else "\\") and nxt:
+            out.append(ch + _mark(nxt, "<()"))
+            j += 2
+            continue
+        elif top == "$'":
+            if ch == "'":
+                stack.pop()
+            out.append(_mark(ch, "<()"))
+        elif ch == '"':
+            stack.pop() if top == ch else stack.append(ch)
+            out.append(ch)
+        elif ch == "$" and nxt == "(":
+            stack.append(")")
+            out.append("$(")
+            j, word = j + 2, True
+            continue
+        elif top == '"':
+            out.append(_mark(ch, "<()"))
+        elif ch == ")":
+            stack.pop()
+            out.append(ch)
+            if not stack:
+                return j + 1, "".join(out)
+        elif ch == "(":
+            stack.append(")")
+            out.append(ch)
+            word = True
+        elif ch == "'":
+            stack.append("$'" if not ps and out[-1] == "$" else ch)
+            out.append(ch)
+        elif ch == "#" and start:
+            end = cmd.find("\n", j)
+            j = n if end < 0 else end
+            continue
+        elif not ps and ch == "<" and (found := DOC_RE.match(cmd, j)):
+            docs.append(_Doc(found))
+            out.append(_mark(found.group(), "<()"))
+            j = found.end()
+            continue
+        elif ch == "\n" and docs:
+            after = j + 1
+            for doc in docs:
+                after = doc.body(cmd, after)[1]
+            out.append(_mark(cmd[j:after], "<()"))
+            docs, j, word = [], after, True
+            continue
+        else:
+            out.append(_mark(ch, "<"))
+            word = ch.isspace() or ch in ";&|"
         j += 1
-    return j
+    return n, "".join(out)
+
+
+def _doc_text(doc: _Doc, body: str, depth: int) -> str:
+    """A here-document as strip_heredocs reads it: the body on its own, so a quote in it cannot reach the commands after
+    it, the end line, and then the substitutions that the shell runs while it reads the body."""
+    text = _bash_text(body, depth + 1) if depth < 2 else body
+    text = re.sub(r"(?m)^(?=[ \t]*HERE[ \t]*$)", TEXT, text)
+    runs = extract_subst(_mark(body, "\"'"))[1] if doc.expands and ("$(" in body or "`" in body) else []
+    return (text.rstrip("\n") + "\n" if body else "") + "HERE\n" + "".join(
+        ": $(" + _mark(literal(run), "<()") + ")\n" for run in runs)
 
 
 def _bash_text(cmd: str, depth: int = 0) -> str:
-    """See shell_text. Substitutions are copied as they are (each is a command of its own, read later); the body of a
-    here-document is read on its own, so a quote in it cannot reach the commands after it."""
+    """See shell_text. A substitution is a command of its own, read later."""
     out: list[str] = []
-    docs: list[str] = []  # terminators of the here-documents that start after this line
-    i, n, q = 0, len(cmd), ""
+    docs: list[_Doc] = []  # the here-documents that start after this line
+    i, n, q, word = 0, len(cmd), "", True  # word: the next character starts a word
+    sums = -1  # end of the arithmetic `(( ))` read now: `<<` is a shift there
     while i < n:
-        ch = cmd[i]
-        nxt = cmd[i + 1] if i + 1 < n else ""
+        ch, nxt = cmd[i], cmd[i + 1:i + 2]
+        start, word = word, False
         if q == "'":
             q = "" if ch == "'" else q
-            out.append(LITERAL["<"] if ch == "<" else ch)
+            out.append(_mark(ch, "<"))
         elif q == "$'":
             if ch == "\\" and nxt:
-                out.append(LITERAL[nxt] if nxt in "'\\" else ch + nxt)
+                out.append(LITERAL[nxt] if nxt in "'\\" else ch + _mark(nxt, "<"))
                 i += 2
                 continue
             q = "" if ch == "'" else q
-            out.append(LITERAL["<"] if ch == "<" else ch)
+            out.append(_mark(ch, "<"))
         elif ch == "\\" and nxt:
             if nxt == '"' or nxt == "\\" or (nxt == "'" and not q):
                 out.append(LITERAL[nxt])
-            elif nxt != "\n":  # a backslash before a line end joins the two lines
+            elif nxt == "\n":  # a backslash before a line end joins the two lines
+                word = start
+            else:
                 out.append(ch + nxt)
             i += 2
             continue
         elif (ch == "$" and nxt == "(") or ch == "`":
-            end = _subst_end(cmd, i)
-            out.append(cmd[i:end])
-            i = end
+            i, text = _subst(cmd, i, False)
+            out.append(text)
+            continue
+        elif ch == "$" and nxt == "$":
+            out.append("$$")  # the process id: a quote after it is an ordinary one
+            i += 2
             continue
         elif ch == '"':
             q = "" if q else ch
             out.append(ch)
         elif q:
-            out.append(LITERAL["<"] if ch == "<" else ch)
+            out.append(_mark(ch, "<"))
         elif ch == "'":
             q = "$'" if out and out[-1] == "$" else ch
             out.append(ch)
-        elif ch == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|()"):
+        elif ch == "#" and start:
             end = cmd.find("\n", i)
             i = n if end < 0 else end
             continue
-        elif ch == "<" and (doc := HEREDOC_RE.match(cmd, i)):
-            docs.append(doc.group(2) or doc.group(3) or doc.group(4))
-            out.append(doc.group())
-            i = doc.end()
+        elif ch == "<" and i < sums:
+            out.append(LITERAL[ch])
+        elif ch == "<" and (found := DOC_RE.match(cmd, i)):
+            docs.append(_Doc(found))
+            out.append("<<'HERE'")
+            i = found.end()
             continue
         elif ch == "\n" and docs:
             out.append(ch)
-            i += 1
-            for tag in docs:
-                body: list[str] = []
-                last = ""
-                while i < n:
-                    end = cmd.find("\n", i)
-                    end = n if end < 0 else end
-                    line = cmd[i:end]
-                    i = min(end + 1, n)
-                    if line.strip() == tag:
-                        last = line
-                        break
-                    body.append(line)
-                text = "\n".join(body)
-                if body:
-                    out.append((_bash_text(text, depth + 1) if depth < 2 else text) + "\n")
-                out.append(last + "\n")
+            i, word = i + 1, True
+            for doc in docs:
+                body, i = doc.body(cmd, i)
+                out.append(_doc_text(doc, body, depth))
             docs = []
             continue
         else:
+            if ch == "(" and nxt == "(" and start and i > sums:
+                end = cmd.find("))", i)
+                sums = n if end < 0 else end
             out.append(ch)
+            word = ch in " \t\n;&|()<>"
         i += 1
+    for doc in docs:  # the operator is on the last line: no body
+        out.append("\n" + _doc_text(doc, "", depth))
     return "".join(out) + q[-1:]  # a quote left open: the shell runs nothing of it
 
 
 _PS_QUOTES = str.maketrans({**dict.fromkeys("\u201c\u201d\u201e", '"'), **dict.fromkeys("\u2018\u2019\u201a\u201b", "'")})
-_PS_HERE_RE = re.compile(r"@([\"'])[ \t\r]*\n")
+_PS_HERE_RE = re.compile(r"@([\"'])[ \t]*\n")
+_PS_NAME_RE = re.compile(r"\$\{[^}\n]{0,200}\}")
+_PS_RAW_RE = re.compile(r"--%(?=\s)[^\n|]*")
 
 
 def _ps_escape(ch: str) -> str:
     """What a PowerShell backtick and the character after it mean."""
     if ch in LITERAL:
         return LITERAL[ch]
-    if ch in "\r\n":
+    if ch == "\n":
         return " "
     return ch if (ch.isalnum() and ch not in "nrt0abefv") or ch in "-_./:=" else TEXT
 
 
 def _ps_text(cmd: str) -> str:
     """See shell_text. A backslash is an ordinary character in PowerShell, a backtick is the escape."""
-    cmd = cmd.translate(_PS_QUOTES)
+    cmd = cmd.translate(_PS_QUOTES).replace("\r\n", "\n").replace("\r", "\n")
     out: list[str] = []
-    i, n, q = 0, len(cmd), ""
+    i, n, q, word = 0, len(cmd), "", True  # word: a `#` here starts a comment
     while i < n:
-        ch = cmd[i]
-        nxt = cmd[i + 1] if i + 1 < n else ""
+        ch, nxt = cmd[i], cmd[i + 1:i + 2]
+        start, word = word, False
         if q == "'":
             q = "" if ch == "'" else q
             out.append(ch)
+            word = not q
         elif ch == "`":
             out.append(_ps_escape(nxt) if nxt else "")
+            word = nxt == "\n"
             i += 2
             continue
         elif ch == "\\":
             out.append("/" if nxt and nxt in "\"'$`" else ch)  # extract_subst would take it for an escape
         elif ch == "$" and nxt == "(":
-            end = _subst_end(cmd, i)
-            out.append(cmd[i:end])
-            i = end
+            i, text = _subst(cmd, i, True)
+            out.append(text)
+            word = not q
             continue
         elif ch == '"':
             q = "" if q else ch
             out.append(ch)
+            word = not q
         elif q:
             out.append(ch)
         elif ch == "'":
             q = ch
             out.append(ch)
-        elif ch == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|(){}"):
+        elif ch == "#" and start:
             end = cmd.find("\n", i)
             i = n if end < 0 else end
             continue
+        elif ch == "<" and DOC_RE.match(cmd, i):
+            return ""  # PowerShell has no here-document: it refuses the whole command, which is meant for bash
         elif ch == "<" and nxt == "#":
             end = cmd.find("#>", i + 2)
             out.append(" ")
-            i = n if end < 0 else end + 2
+            i, word = n if end < 0 else end + 2, True
             continue
         elif ch == "@" and (here := _PS_HERE_RE.match(cmd, i)):
             quote = here.group(1)
@@ -966,11 +1067,20 @@ def _ps_text(cmd: str) -> str:
             if quote == '"':
                 body = re.sub(r"`([\s\S])", lambda m: _ps_escape(m.group(1)), body)
                 body = re.sub(r"\\(?=[\"'$`])", "/", body)
-            out.append(quote + body.replace('"', LITERAL['"']).replace("'", LITERAL["'"]) + quote)
-            i = n if end < 0 else end + 3
+            out.append(quote + _mark(body, "\"'") + quote)
+            i, word = n if end < 0 else end + 3, True
+            continue
+        elif ch == "$" and nxt == "{" and (name := _PS_NAME_RE.match(cmd, i)):
+            out.append(_mark(name.group(), "\"'"))
+            i = name.end()
+            continue
+        elif ch == "-" and start and (raw := _PS_RAW_RE.match(cmd, i)):
+            out.append(_mark(raw.group(), "\"'"))  # everything up to the line end or a pipe is given on as it is
+            i = raw.end()
             continue
         else:
             out.append(ch)
+            word = ch.isspace() or ch in ";&|(){},=+"
         i += 1
     return "".join(out) + q
 
@@ -1036,6 +1146,7 @@ PS_COMMON_RE = re.compile(r"-(?:ea|wa|ev|wv|(?:error|warning|information|progres
 CD_WORDS = ("cd", "pushd", "popd", "set-location", "pop-location", "sl", "chdir")
 
 
+SYNTAX_RE = re.compile("[\"'`$\\\\#<@\\r\u2018-\u201e]")
 _shells: list[str] = []  # not empty while findings_of reads a command by the rules of these shells
 
 
@@ -1100,6 +1211,8 @@ def findings_of(command: str, cwd: Cwd, shells: tuple[str, ...] = ("bash", "ps")
     plain = mk_cwd(str(cwd), cwd.given)
     plain.plain = True
     found += [f for f in analyze(command, plain) if f not in found]
+    if not SYNTAX_RE.search(command):
+        return found  # nothing that the third reading could read in another way
     _shells[:] = shells
     try:
         return found + [f for f in analyze(command, cwd) if f not in found]

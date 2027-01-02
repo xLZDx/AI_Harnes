@@ -1820,3 +1820,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the adapter mapped the events that were needed for its first task; nobody listed the Stop gates of the other clients as missing there. The audit compares installed files with the build, not one client with another.
 - Layer that missed it: author and audit; the operator found it in daily use.
 - Rule: when a gate is added or an adapter is changed, write for every client whether the gate runs there, and if not, why.
+
+## 2027-01-02 — HK-STOP: "could not look" was written down as "nothing there" (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the first version of the Stop check logged `pass` when git had failed, reset its limit by a client field nobody had observed, and took a search in the history for work on a sprint. Five reviewers and testers found 25 points in 300 new lines.
+- Root cause: helpers that answer an empty list for a failure were reused without asking what empty means, and the limit rested on documentation only.
+- Layer that missed it: author; internal review and the test author caught it before any delivery.
+- Rule: in a new check, give every helper a third answer, "could not look", and log it; let a loop limit depend only on values the program itself can count.
