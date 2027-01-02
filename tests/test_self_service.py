@@ -1,4 +1,6 @@
-"""Acceptance tests for S9 self-service ladder (criteria A-D). Expected values come from the sprint plan criteria."""
+"""Acceptance tests for S9 self-service ladder (criteria A-D). Expected values come from the sprint plan criteria.
+Run: C:\\Python314\\python.exe -I -X utf8 tests/test_self_service.py"""
+import functools
 import json
 import os
 import re
@@ -8,8 +10,10 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path
+from unittest import mock
 
-import pytest
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hv2  # noqa: E402  (first: it puts temporary files, metrics and hook state into the folder of this run)
 
 ROOT = Path(__file__).resolve().parent.parent
 PY = sys.executable
@@ -23,6 +27,24 @@ def read(p):
     return Path(p).read_text(encoding="utf-8")
 
 
+def new_dir():
+    return Path(tempfile.mkdtemp(prefix="t_"))
+
+
+def cases(fn, **inputs):
+    """One case per input, named after it, so a failure says which input it was."""
+    for label, value in inputs.items():
+        def case(value=value):
+            try:
+                fn(value)
+            except BaseException as e:
+                e.add_note(f"input: {value!r}")
+                raise
+        name = f"test{fn.__name__}__{label}"
+        assert name not in globals(), name
+        globals()[name] = case
+
+
 # ---------- A ----------
 def test_a_core_has_ladder_and_operator_only_list():
     t = read(ROOT / "harness/rules/CORE.md")
@@ -34,23 +56,25 @@ def test_a_core_has_ladder_and_operator_only_list():
     assert "account" in low
 
 
-@pytest.fixture(scope="module")
+@functools.cache
 def built():
     r = subprocess.run([PY, "-I", str(ROOT / "tools" / "build.py")], capture_output=True, text=True, cwd=ROOT, timeout=300)
     assert r.returncode == 0, r.stdout[-500:] + r.stderr[-500:]
     return ROOT / "out"
 
 
-def test_a_build_outputs_contain_ladder(built):
-    assert "Self-service ladder" in read(built / "claude/CLAUDE.md")
-    assert "Self-service ladder" in read(built / "codex/AGENTS.md")
+def test_a_build_outputs_contain_ladder():
+    built_dir = built()
+    assert "Self-service ladder" in read(built_dir / "claude/CLAUDE.md")
+    assert "Self-service ladder" in read(built_dir / "codex/AGENTS.md")
 
 
 # ---------- B ----------
-def test_b_unblock_exists_and_built(built):
+def test_b_unblock_exists_and_built():
+    built_dir = built()
     assert (ROOT / "harness/commands/unblock.md").is_file()
-    assert (built / "claude/commands/unblock.md").is_file()
-    assert (built / "codex/prompts/unblock.md").is_file()
+    assert (built_dir / "claude/commands/unblock.md").is_file()
+    assert (built_dir / "codex/prompts/unblock.md").is_file()
 
 
 def test_b_unblock_text_contract():
@@ -92,11 +116,14 @@ def hook(question, tp):
     return p.returncode, out, h.get("permissionDecision"), h.get("permissionDecisionReason", "")
 
 
-@pytest.mark.parametrize("q", ["Please give me the API key for the deploy", "Please create the terraform state file"])
-def test_c_ask_without_attempts_denied_with_unblock(q):
+def _c_ask_without_attempts_denied_with_unblock(q):
     rc, out, dec, why = hook(q, transcript())
     assert rc == 0 and dec == "deny", out
     assert "/unblock" in why
+
+
+cases(_c_ask_without_attempts_denied_with_unblock, api_key="Please give me the API key for the deploy",
+      terraform="Please create the terraform state file")
 
 
 def test_c_ask_after_real_failed_attempt_allowed():
@@ -109,14 +136,14 @@ def test_c_ask_after_real_failed_attempt_allowed():
     assert rc == 0 and out == "", out
 
 
-@pytest.mark.parametrize("q", [
-    "Please pay the invoice for the cloud billing",
-    "Please enter your password to authorize the login",
-    "Please purchase the subscription and send the API key",
-])
-def test_c_money_and_password_never_denied(q):
+def _c_money_and_password_never_denied(q):
     rc, out, dec, why = hook(q, transcript())
     assert rc == 0 and out == "", out
+
+
+cases(_c_money_and_password_never_denied, invoice="Please pay the invoice for the cloud billing",
+      password="Please enter your password to authorize the login",
+      subscription="Please purchase the subscription and send the API key")
 
 
 # ---------- D ----------
@@ -127,13 +154,12 @@ def run_store(args, stdin="", d=None, env_extra=None):
     return subprocess.run([PY, "-I", str(STORE)] + args, input=stdin, capture_output=True, text=True, env=env, timeout=60)
 
 
-@pytest.fixture
-def sdir():
-    d = Path(tempfile.mkdtemp(prefix="secrets_")) / "store"
-    return d
+def new_sdir():
+    return Path(tempfile.mkdtemp(prefix="secrets_")) / "store"
 
 
-def test_d_put_created_then_exists_keeps_first(sdir):
+def test_d_put_created_then_exists_keeps_first():
+    sdir = new_sdir()
     r1 = run_store(["put", "MY_KEY"], DUMMY1, sdir)
     assert r1.returncode == 0 and r1.stdout.strip() == "created"
     r2 = run_store(["put", "MY_KEY"], DUMMY2, sdir)
@@ -143,7 +169,8 @@ def test_d_put_created_then_exists_keeps_first(sdir):
         assert DUMMY1 not in r.stdout + r.stderr and DUMMY2 not in r.stdout + r.stderr
 
 
-def test_d_names_lists_name_not_value(sdir):
+def test_d_names_lists_name_not_value():
+    sdir = new_sdir()
     run_store(["put", "LISTED_NAME"], DUMMY1, sdir)
     r = run_store(["names"], "", sdir)
     assert r.returncode == 0
@@ -164,8 +191,8 @@ def test_d_dir_inside_git_refused():
             shutil.rmtree(inside, ignore_errors=True)
 
 
-@pytest.mark.parametrize("bad", ["../x", "a/b", "..", "1abc", "a b", ""])
-def test_d_bad_name_refused(sdir, bad):
+def _d_bad_name_refused(bad):
+    sdir = new_sdir()
     r = run_store(["put", bad], DUMMY1, sdir)
     assert r.returncode != 0
     assert "created" not in r.stdout
@@ -173,7 +200,11 @@ def test_d_bad_name_refused(sdir, bad):
     assert not parent_escape.exists()
 
 
-def test_d_concurrent_put_exactly_one_created(sdir):
+cases(_d_bad_name_refused, parent="../x", slash="a/b", dots="..", digit_first="1abc", space="a b", empty="")
+
+
+def test_d_concurrent_put_exactly_one_created():
+    sdir = new_sdir()
     sdir.mkdir(parents=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("HARNESS_")}
     env["HARNESS_SECRET_DIR"] = str(sdir)
@@ -195,8 +226,8 @@ LEDGER = ROOT / "tools" / "ledger.py"
 ALL_CASES = ["prohibition", "money", "personal-secret", "captcha", "account", "irreversible-delete", "force-push", "production-data"]
 
 
-@pytest.fixture()
-def ledger_env(tmp_path):
+def ledger_env():
+    tmp_path = hv2.new_repo(new_dir())  # sprint-add records the HEAD of the repository as the sprint base
     lp = tmp_path / "ledger.json"
     env = {**os.environ, "HARNESS_LEDGER": str(lp), "PYTHONIOENCODING": "utf-8"}
 
@@ -219,46 +250,51 @@ def ledger_env(tmp_path):
     return run, blocked
 
 
-def test_e_operator_without_case_refused(ledger_env):
-    run, blocked = ledger_env
+def test_e_operator_without_case_refused():
+    run, blocked = ledger_env()
     r = run("block", "ST-T1", "--class", "OPERATOR", "--cause", "needs the operator to decide")
     assert r.returncode != 0
     assert blocked() is None
 
 
-@pytest.mark.parametrize("bad", ["foo", "Money", "", "decision", "prohibited"])
-def test_e_operator_unknown_case_refused(ledger_env, bad):
-    run, blocked = ledger_env
+def _e_operator_unknown_case_refused(bad):
+    run, blocked = ledger_env()
     r = run("block", "ST-T1", "--class", "OPERATOR", "--case", bad, "--cause", "needs the operator to decide")
     assert r.returncode != 0
     assert blocked() is None
 
 
-def test_e_operator_money_accepted(ledger_env):
-    run, blocked = ledger_env
+cases(_e_operator_unknown_case_refused, foo="foo", capital="Money", empty="", decision="decision", prohibited="prohibited")
+
+
+def test_e_operator_money_accepted():
+    run, blocked = ledger_env()
     r = run("block", "ST-T1", "--class", "OPERATOR", "--case", "money", "--cause", "real trading order needs the operator")
     assert r.returncode == 0, r.stderr
     b = blocked()
     assert b and b["class"] == "OPERATOR" and b["case"] == "money"
 
 
-@pytest.mark.parametrize("case", [c for c in ALL_CASES if c != "prohibition"])
-def test_e_operator_each_nonprohibition_case_accepted(ledger_env, case):
-    run, blocked = ledger_env
+def _e_operator_each_nonprohibition_case_accepted(case):
+    run, blocked = ledger_env()
     r = run("block", "ST-T1", "--class", "OPERATOR", "--case", case, "--cause", "only the operator can do this")
     assert r.returncode == 0, r.stderr
     assert blocked()["class"] == "OPERATOR"
 
 
-def test_e_prohibition_without_quoted_error_refused(ledger_env):
-    run, blocked = ledger_env
+cases(_e_operator_each_nonprohibition_case_accepted,
+      **{c.replace("-", "_"): c for c in ALL_CASES if c != "prohibition"})
+
+
+def test_e_prohibition_without_quoted_error_refused():
+    run, blocked = ledger_env()
     r = run("block", "ST-T1", "--class", "OPERATOR", "--case", "prohibition", "--cause", "the tool was prohibited by policy")
     assert r.returncode != 0
     assert blocked() is None
 
 
-def test_e_prohibition_with_quoted_error_accepted(ledger_env):
-    run, blocked = ledger_env
+def test_e_prohibition_with_quoted_error_accepted():
+    run, blocked = ledger_env()
     r = run("block", "ST-T1", "--class", "OPERATOR", "--case", "prohibition",
             "--cause", 'tool said "permission denied by policy X"')
     assert r.returncode == 0, r.stderr
@@ -266,13 +302,15 @@ def test_e_prohibition_with_quoted_error_accepted(ledger_env):
     assert b["class"] == "OPERATOR" and b["case"] == "prohibition"
 
 
-@pytest.mark.parametrize("klass", ["EXTERNAL", "PROHIBITED"])
-def test_e_other_classes_work_without_case(ledger_env, klass):
-    run, blocked = ledger_env
+def _e_other_classes_work_without_case(klass):
+    run, blocked = ledger_env()
     r = run("block", "ST-T1", "--class", klass, "--cause", "service returned HTTP 503 twice")
     assert r.returncode == 0, r.stderr
     b = blocked()
     assert b["class"] == klass and "case" not in b
+
+
+cases(_e_other_classes_work_without_case, external="EXTERNAL", prohibited="PROHIBITED")
 
 
 # ---------- F: put leaves no temp file; device names; ledger case rules ----------
@@ -284,7 +322,8 @@ def _race(sdir, name, n=6):
     return [p.communicate("dummy-race-value-%d" % i, timeout=120)[0].strip() for i, p in enumerate(procs)]
 
 
-def test_f_no_temp_file_left_after_put_and_second_batch_one_created(sdir):
+def test_f_no_temp_file_left_after_put_and_second_batch_one_created():
+    sdir = new_sdir()
     r = run_store(["put", "TMP_KEY"], DUMMY1, sdir)
     assert r.stdout.strip() == "created"
     assert sorted(os.listdir(sdir)) == ["TMP_KEY"]
@@ -297,8 +336,8 @@ def test_f_no_temp_file_left_after_put_and_second_batch_one_created(sdir):
     assert not [n for n in os.listdir(sdir) if n.startswith(".put-")]
 
 
-@pytest.mark.parametrize("bad", ["NUL", "nul", "CON", "COM1", "KEY\n", "KEY\r\n", " KEY"])
-def test_f_device_and_newline_names_refused_create_nothing(sdir, bad):
+def _f_device_and_newline_names_refused_create_nothing(bad):
+    sdir = new_sdir()
     r = run_store(["put", bad], DUMMY1, sdir)
     assert r.returncode != 0
     assert "created" not in r.stdout
@@ -307,15 +346,19 @@ def test_f_device_and_newline_names_refused_create_nothing(sdir, bad):
     assert not (sdir.parent / "NUL.txt").exists()
 
 
-def test_f_operator_prohibition_lone_apostrophe_refused(ledger_env):
-    run, blocked = ledger_env
+cases(_f_device_and_newline_names_refused_create_nothing, nul_upper="NUL", nul_lower="nul", con="CON", com1="COM1",
+      lf="KEY\n", crlf="KEY\r\n", leading_space=" KEY")
+
+
+def test_f_operator_prohibition_lone_apostrophe_refused():
+    run, blocked = ledger_env()
     r = run("block", "ST-T1", "--class", "OPERATOR", "--case", "prohibition", "--cause", "operator's approval needed here")
     assert r.returncode != 0
     assert blocked() is None
 
 
-def test_f_external_with_case_refused(ledger_env):
-    run, blocked = ledger_env
+def test_f_external_with_case_refused():
+    run, blocked = ledger_env()
     r = run("block", "ST-T1", "--class", "EXTERNAL", "--case", "money", "--cause", "service returned HTTP 503 twice")
     assert r.returncode != 0
     assert blocked() is None
@@ -336,33 +379,37 @@ def _run_store_cwd(args, d, cwd, stdin=b""):
     return subprocess.run([PY, "-I", str(STORE)] + args, input=stdin, capture_output=True, env=env, cwd=str(cwd), timeout=60)
 
 
-def test_g_put_without_os_link_still_publishes_and_never_overwrites(sdir, monkeypatch):
+def test_g_put_without_os_link_still_publishes_and_never_overwrites():
+    sdir = new_sdir()
     mod = _load_store()
-    monkeypatch.setenv("HARNESS_SECRET_DIR", str(sdir))
 
     def no_link(*a, **k):
         raise OSError("link not supported")
-    monkeypatch.setattr(os, "link", no_link)
-    assert mod.put("NOLINK_KEY", DUMMY1) == "created"
-    assert mod.put("NOLINK_KEY", DUMMY2) == "exists"
+    with mock.patch.dict(os.environ, {"HARNESS_SECRET_DIR": str(sdir)}), mock.patch.object(os, "link", no_link):
+        assert mod.put("NOLINK_KEY", DUMMY1) == "created"
+        assert mod.put("NOLINK_KEY", DUMMY2) == "exists"
     assert (sdir / "NOLINK_KEY").read_bytes() == DUMMY1.encode("utf-8")
     assert not [n for n in os.listdir(sdir) if n.startswith(".put-")]
 
 
-def test_g_git_error_other_than_not_a_repo_refuses_and_writes_nothing(sdir, monkeypatch):
+def test_g_git_error_other_than_not_a_repo_refuses_and_writes_nothing():
+    sdir = new_sdir()
     mod = _load_store()
-    monkeypatch.setenv("HARNESS_SECRET_DIR", str(sdir))
 
     def fake_run(*a, **k):
         return subprocess.CompletedProcess(a[0], 128, stdout="", stderr="fatal: detected dubious ownership")
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    with pytest.raises(SystemExit) as ei:
-        mod.put("GITERR_KEY", DUMMY1)
-    assert ei.value.code not in (0, None)
+    with mock.patch.dict(os.environ, {"HARNESS_SECRET_DIR": str(sdir)}), mock.patch.object(subprocess, "run", fake_run):
+        try:
+            mod.put("GITERR_KEY", DUMMY1)
+        except SystemExit as e:
+            assert e.code not in (0, None), e.code
+        else:
+            raise AssertionError("put did not exit")
     assert not sdir.exists() or os.listdir(sdir) == []
 
 
-def test_g_log_unknown_name_fails_and_leaves_decision_log_untouched(sdir, tmp_path):
+def test_g_log_unknown_name_fails_and_leaves_decision_log_untouched():
+    sdir, tmp_path = new_sdir(), new_dir()
     (tmp_path / "core").mkdir()
     log = tmp_path / "core" / "DECISION_LOG.md"
     log.write_bytes(b"# Decisions\n")
@@ -371,7 +418,8 @@ def test_g_log_unknown_name_fails_and_leaves_decision_log_untouched(sdir, tmp_pa
     assert log.read_bytes() == b"# Decisions\n"
 
 
-def test_g_log_twice_on_stored_name_appends_exactly_one_line(sdir, tmp_path):
+def test_g_log_twice_on_stored_name_appends_exactly_one_line():
+    sdir, tmp_path = new_sdir(), new_dir()
     (tmp_path / "core").mkdir()
     log = tmp_path / "core" / "DECISION_LOG.md"
     log.write_bytes(b"# Decisions\n")
@@ -383,22 +431,27 @@ def test_g_log_twice_on_stored_name_appends_exactly_one_line(sdir, tmp_path):
     assert DUMMY1 not in log.read_text(encoding="utf-8")
 
 
-def test_g_crash_between_temp_write_and_publish_leaves_nothing(sdir, monkeypatch):
+def test_g_crash_between_temp_write_and_publish_leaves_nothing():
+    sdir = new_sdir()
     mod = _load_store()
-    monkeypatch.setenv("HARNESS_SECRET_DIR", str(sdir))
-    with monkeypatch.context() as m:
-        def boom(*a, **k):
-            raise RuntimeError("simulated crash")
-        m.setattr(os, "link", boom)
-        m.setattr(os, "rename", boom)
-        with pytest.raises(RuntimeError):
-            mod.put("CRASH_KEY", DUMMY1)
-    assert os.listdir(sdir) == []
-    assert mod.put("CRASH_KEY", DUMMY2) == "created"
+
+    def boom(*a, **k):
+        raise RuntimeError("simulated crash")
+    with mock.patch.dict(os.environ, {"HARNESS_SECRET_DIR": str(sdir)}):
+        with mock.patch.object(os, "link", boom), mock.patch.object(os, "rename", boom):
+            try:
+                mod.put("CRASH_KEY", DUMMY1)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("the simulated crash did not reach the caller")
+        assert os.listdir(sdir) == []
+        assert mod.put("CRASH_KEY", DUMMY2) == "created"
     assert (sdir / "CRASH_KEY").read_bytes() == DUMMY2.encode("utf-8")
 
 
-def test_g_non_ascii_utf8_value_stored_byte_exact_and_not_printed(sdir, tmp_path):
+def test_g_non_ascii_utf8_value_stored_byte_exact_and_not_printed():
+    sdir, tmp_path = new_sdir(), new_dir()
     raw = "секрет-ключ-ÄÖ-日本語-\u20ac".encode("utf-8")
     r = _run_store_cwd(["put", "UNI_KEY"], sdir, tmp_path, raw + b"\n")
     assert r.returncode == 0, r.stderr
@@ -538,7 +591,7 @@ def test_h2_empty_path_default_dir_refused_creates_nothing():
 
 def test_h2_default_dir_outside_any_repo_with_working_git_still_created():
     if not shutil.which("git"):
-        pytest.skip("git not installed")
+        raise hv2.Skip("git not installed")
     home = _no_marker_base("h2_homegit_")
     r = subprocess.run([PY, "-I", str(STORE), "put", "DEF_KEY"], input=DUMMY1, capture_output=True, text=True, env=_home_env(home), timeout=60)
     assert r.returncode == 0, r.stderr
@@ -549,7 +602,7 @@ def test_h2_default_dir_outside_any_repo_with_working_git_still_created():
 def test_h2_gptpm_default_dir_is_external_git_work_tree_git_not_startable_refused():
     git = shutil.which("git")
     if not git:
-        pytest.skip("git not installed, cannot create the external bare repository")
+        raise hv2.Skip("git not installed, cannot create the external bare repository")
     w = _wrapper(PATCH_NO_GIT)
     home = _no_marker_base("h2_gptpm_home_")
     bare_base = _no_marker_base("h2_gptpm_bare_")
@@ -570,7 +623,7 @@ def test_h2_gptpm_default_dir_is_external_git_work_tree_git_not_startable_refuse
 def test_h2_external_git_dir_work_tree_git_not_startable_refused():
     git = shutil.which("git")
     if not git:
-        pytest.skip("git not installed, cannot create the external bare repository")
+        raise hv2.Skip("git not installed, cannot create the external bare repository")
     w = _wrapper(PATCH_NO_GIT)
     base = _no_marker_base("h2_ext_")
     bare = base / "bare.git"
@@ -697,3 +750,7 @@ def test_h3_fresh_lock_reaches_publish_and_returns_exists_without_overwrite():
     finally:
         os.link = orig
     assert target.read_bytes() == DUMMY1.encode("utf-8")
+
+
+if __name__ == "__main__":
+    raise SystemExit(hv2.run_all(globals()))

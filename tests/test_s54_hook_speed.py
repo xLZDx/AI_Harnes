@@ -293,8 +293,12 @@ def probe(hooks, logs, tag):
 def test_p1_readers_answer_as_before_on_every_log():
     logs = corpus()
     old, new = probe(old_hooks(), logs, "old"), probe(NEW, logs, "new")
-    diffs = [(n, k) for n in logs for k in old[n] if old[n][k] != new[n][k]]
+    # One intended difference. Both versions raise on the non-object rows of this log; since 85c428b (HK-CLOSE-3) the
+    # client is told by the last conversation row, not by scanning the last 8 rows, so the row that trips is another one.
+    changed = ("malformed", "read_turn")
+    diffs = [(n, k) for n in logs for k in old[n] if (n, k) != changed and old[n][k] != new[n][k]]
     assert not diffs, (len(diffs), diffs[:12])
+    assert new["malformed"]["read_turn"] == ["EXC", "AttributeError", "'int' object has no attribute 'get'"]
     for name, (_, texts) in logs.items():  # absolute expectations, not only the comparison
         if texts is not None:
             assert [r["text"] for r in new[name]["split"][0]] == texts, (name, [r["text"][:40] for r in new[name]["split"][0]])

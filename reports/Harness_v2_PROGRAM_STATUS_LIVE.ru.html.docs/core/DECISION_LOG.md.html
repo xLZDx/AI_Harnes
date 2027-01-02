@@ -2717,4 +2717,13 @@ HK-STOP, tests after the recorded runs at 8c4d307 (6bfca08f334c0908 and 9962c050
 
 HK-STOP, reviews of ba59838: code-reviewer, silent-failure-hunter and reliability-reviewer APPROVE with MINOR only. One of them was measured and turned out worse than rated: the pattern for &quot;finish the sprint&quot; needed 3.3 s for 40 hyphens in a message of the operator and would never have ended for a separator line of 80, so the Stop check would have been killed and the turn let go. The regression that had started was stopped and the pattern rewritten. All 19 patterns of the Stop check and of the new reading were then timed on 20000 characters of 35 repeated units: two more were slow (4 to 6 s) and are bounded now; none needs more than 0.3 s.
 Also fixed: more forms of &quot;finish&quot;, the adjective &quot;close&quot;, and the folder of a commit whose message itself says &quot;git commit&quot;.
+
+HK-STOP, regression at 4d0733a (64 named files, eight recorded batches): 59 green, 5 red, each red alone too, none caused by the sprint. The last recorded result of a file must be green before the sprint can be verified, so the old tests were repaired (tests only, no product file):
+- tests/test_s7_gaps.py: the refusal of tools/report.py is in Russian since the report rules; the case asserts that text, exit code 1 and the unchanged file.
+- tests/test_s7_round1.py: the block marker of the fixture had no cause and is invalid by the present contract; the fixture has a valid one and the invalid one is a case of its own that counts as open.
+- tests/test_s54_hook_speed.py: since 85c428b read_turn fails on another line of a malformed log than the baseline; only that answer is pinned, the rest stays compared (B277).
+Each repaired case was shown red against a product broken on purpose in a scratch clone.
+The commits of the sprint were made on hk-folders-record by mistake, because the command that should have created hk-stop had been refused; hk-stop was created at the same commit 4d0733a afterwards, nothing was rewritten.
+- tests/test_s8_metrics.py: since 222b41e every test run has a folder of its own; four cases expected the old fixed one. They assert the new place, still reject the real metrics folder, and turn red when the sink is not used.
+- tests/test_self_service.py: converted from pytest, which the operator prohibits, to a plain script; all 68 cases with the same inputs and expected values. Its ledger fixture creates a real repository, which sprint-add needs since e9c3498.
 </pre></main></body></html>

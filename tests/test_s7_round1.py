@@ -504,12 +504,16 @@ def unknown_events(log):
 
 
 NON_TODO = ["implemented", "verified", "not_run", "failed", "in_progress"]
+# a marker as `ledger.py block` writes it (known class, cause, time with zone), and one without cause and time
+VALID_BLOCK = {"class": "OPERATOR", "cause": "waiting for the operator password", "at": "2026-11-12T00:00:00+02:00"}
+INVALID_BLOCK = {"class": "OPERATOR"}
 
 
 def test_f4_with_own_ids_only_own_tasks_are_returned_whatever_their_state():
     sb = fb.sandbox("r1f4_mine")
     log = with_log(sb)
-    mk_ledger(sb["root"], ["todo"] + NON_TODO + ["done"], extra=[{**fb.mk_task("T-blocked", "implemented"), "blocked": {"class": "OPERATOR"}}])
+    mk_ledger(sb["root"], ["todo"] + NON_TODO + ["done"], extra=[{**fb.mk_task("T-blocked", "implemented"), "blocked": VALID_BLOCK},
+                                                             {**fb.mk_task("T-badblock", "implemented"), "blocked": INVALID_BLOCK}])
     got = scg.ledger_open_tasks(sb["root"], {"T-implemented"})
     assert got == [("T-implemented", "implemented")], got
     assert unknown_events(log) == [], "ownership is known: no ownership-unknown event"
@@ -518,15 +522,19 @@ def test_f4_with_own_ids_only_own_tasks_are_returned_whatever_their_state():
     # owned but done / blocked: never returned
     assert scg.ledger_open_tasks(sb["root"], {"T-done"}) == []
     assert scg.ledger_open_tasks(sb["root"], {"T-blocked"}) == []
+    # owned with an invalid marker: not blocked, so still open
+    assert scg.ledger_open_tasks(sb["root"], {"T-badblock"}) == [("T-badblock", "implemented")]
 
 
 def test_f4_without_own_ids_all_open_tasks_are_kept_and_logged_as_ownership_unknown():
     sb = fb.sandbox("r1f4_nomine")
     log = with_log(sb)
-    mk_ledger(sb["root"], ["todo"] + NON_TODO + ["done"], extra=[{**fb.mk_task("T-blocked", "failed"), "blocked": {"class": "EXTERNAL"}}])
+    mk_ledger(sb["root"], ["todo"] + NON_TODO + ["done"], extra=[{**fb.mk_task("T-blocked", "failed"), "blocked": VALID_BLOCK},
+                                                             {**fb.mk_task("T-badblock", "failed"), "blocked": INVALID_BLOCK}])
     got = scg.ledger_open_tasks(sb["root"], set())
-    assert sorted(got) == sorted([("T-todo", "todo")] + [("T-" + s, s) for s in NON_TODO]), got
-    assert unknown_events(log) == sorted([("T-todo", "todo")] + [("T-" + s, s) for s in NON_TODO]), unknown_events(log)  # none for done or blocked
+    want = sorted([("T-todo", "todo"), ("T-badblock", "failed")] + [("T-" + s, s) for s in NON_TODO])
+    assert sorted(got) == want, got
+    assert unknown_events(log) == want, unknown_events(log)  # none for done or validly blocked
 
 
 def test_f4_mine_in_progress_and_foreign_todo_returns_only_mine():
