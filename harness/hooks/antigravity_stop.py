@@ -46,19 +46,20 @@ EDIT_TOOLS = ("write_file", "edit_file", "write_to_file", "replace_file_content"
 PATH_ARGS = ("Path", "TargetFile", "AbsolutePath")
 
 GO_ON = frozenset("продолжай продолжайте продолжи продолжить продолжать доведи доводи го continue proceed resume go".split())
-# No word here can forbid, stop or limit the work, alone or together with the others. Add one only if that stays true.
+# No word here can forbid, stop, limit or narrow the work, alone or together with the others; so no verb of a single step
+# ("fix it", "слей") and no "всё", "это", "задачу". Add a word only if that stays true.
 NEUTRAL = frozenset(
-    "и по порядку плану дальше пожалуйста автономно работу работать над спринт спринта спринту спринты спринтам спринте "
-    "задачи задачам таски следующий следующие следущий следущие этот эту это текущий текущую все всё весь в возьми исправь почини сделай "
-    "закоммить запушь слей установи "
-    "and on with the this current next sprint sprints tasks all please working autonomously fix merge install it".split())
-# "до" and "to" name the end of the work; only these ends are the end of the sprint ("до завтра", "до B255" are limits).
+    "и по порядку плану дальше пожалуйста автономно работу работать над спринт спринта спринту спринты спринтам "
+    "следующие следущие текущий and on with the current sprint please working autonomously".split())
+# "до" and "to" name the end of the work. Only the end of the sprint is no limit, and nothing may follow it that narrows it
+# ("до завтра", "до B255", "до конца задачи").
 END_RE = re.compile(r"\b(?:до (?:самого )?(?:слияния|установки|конца|закрытия)(?: и (?:слияния|установки|закрытия))?"
-                    r"|to (?:the )?(?:merge|end|installation)(?: and (?:merge|installation))?)\b")
+                    r"|to (?:the )?(?:merge|end|installation)(?: and (?:merge|installation))?)(?= ?(?:$|[.,!;]|спринта\b))",
+                    re.IGNORECASE)
 # An id counts only beside the end of the sprint or after the word sprint: "доведи B255" alone may mean one task of several.
-ID_RE = re.compile(r"(?=.*\d)[a-z]{1,12}[a-z0-9]*(?:-[a-z0-9]+)*|hk-[a-z0-9-]+")  # B255, S12-T1, HK-STOP
-SPRINT_ID_RE = re.compile(rf"\b(?:спринт|sprint) (?:{ID_RE.pattern})(?=[\s,.!;:]|$)")
-SKILL_RE = re.compile(r"^/[\w:-]+(?=\s|$)")
+ID_RE = re.compile(r"R?B\d+|S\d+(?:-T\d+)?|HK-[A-Z][A-Z0-9-]*")  # B255, S12-T1, HK-STOP
+SPRINT_ID_RE = re.compile(rf"\b(?:[Сс]принт|[Ss]print) (?:{ID_RE.pattern})(?=[ .,!;]|$)")
+FLOW_RE = re.compile(r"^/?harness-flow(?= )")  # the one skill that means "go on with the sprint"
 MAX_ORDER = 200  # characters; a longer message says more than "go on"
 
 BLOCKER_RE = re.compile(r"(?:Блокеры|Blockers)\s*:\W*(OPERATOR|EXTERNAL|PROHIBITED)\b\W*\w", re.IGNORECASE)
@@ -69,12 +70,12 @@ def is_order(text: str) -> bool:
     """Is the whole message a plain order to go on with the work?"""
     if len(text) > MAX_ORDER or "?" in text:
         return False
-    text = re.sub(r"\s+", " ", SKILL_RE.sub("", text.strip()).lower())
+    text = FLOW_RE.sub("", re.sub(r"\s+", " ", text.strip()))
     rest = END_RE.sub(" ", text)
     ids = rest != text  # "до слияния"
     words = [w for w in re.split(r"[\s,.!;:()\\]+", SPRINT_ID_RE.sub(" ", rest)) if w]
-    return any(w in GO_ON for w in words) and all(
-        w in GO_ON or w in NEUTRAL or (ids and ID_RE.fullmatch(w)) for w in words)
+    return any(w.lower() in GO_ON for w in words) and all(
+        w.lower() in GO_ON or w.lower() in NEUTRAL or (ids and ID_RE.fullmatch(w)) for w in words)
 
 
 def _state() -> Path:

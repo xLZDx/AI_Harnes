@@ -1,0 +1,410 @@
+"""Functional tests for HK-AGSTOP-1: after a plain order to go on, Antigravity's Stop event holds a main conversation until
+its sprint is merged and closed. The adapter runs as its own process with the Stop payload on stdin, as the client runs it;
+every case has its own project and hook state. The word rule itself is covered by tests/test_hk_agstop_words.py.
+Run: python -I -X utf8 tests/test_hk_agstop.py   (HK_AG_HOOKS=<folder> runs against another adapter)"""
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import hv2  # noqa: E402
+import test_hk_antigravity as ag  # noqa: E402  the recorded fixtures: World, planner, clean environment
+
+CONV = ag.PARENT
+CLAIM = "Выполнимых задач не осталось"
+GO = "продолжай"
+BLOCKED = {"class": "EXTERNAL", "cause": "the provider is down, HTTP 503", "at": "2027-01-02T10:00:00+00:00"}
+NOT_BLOCKED = {"class": "OPERATOR"}  # no cause and no time: not a valid marker
+TWO = (("T1", "todo"), ("T2", "implemented"))
+DONE = (("T1", "done"), ("T2", "done"))
+OTHER_SPRINT = (("U1", "todo"), ("U2", "todo"))
+
+
+def call(name, **args):
+    """A tool call as the transcript records it: every value is a JSON string inside the string."""
+    return {"name": name, "args": {k: json.dumps(str(v)) for k, v in args.items()}}
+
+
+def edit(path):
+    return call("write_file", Path=Path(path).as_posix())
+
+
+def run(line):
+    return call("run_command", CommandLine=line)
+
+
+def start(task):
+    return run(f'python "D:/x/.harness-tools/ledger.py" start {task}')
+
+
+def user(text):
+    return {"type": "USER_INPUT", "status": "DONE", "content": text}
+
+
+def git(repo, *args):
+    r = hv2.git(repo, *args)
+    assert r.rc == 0, r.all
+    return r.out
+
+
+def sprint(sid, tasks, state="open"):
+    rows = [{"id": t[0], "title": "title of " + t[0], "state": t[1], **({"blocked": t[2]} if len(t) > 2 else {})}
+            for t in tasks]
+    return {"id": sid, "title": sid, "state": state, "branch": "sprint/" + sid.lower(), "tasks": rows}
+
+
+class P(ag.World):
+    """A harness project with a ledger, on the branch of sprint S1 unless another branch is given."""
+
+    def __init__(self, name, tasks=TWO, branch="sprint/s1", sprints=None, hooks=ag.HOOKS):
+        super().__init__("agstop-" + name, hooks)
+        self.said = GO
+        self.rows = []
+        hv2.commit(self.repo, "a.py", "x = 1\n", "a")
+        if branch != "main":
+            git(self.repo, "checkout", "-q", "-b", branch)
+        self.ledger(*(sprints or [sprint("S1", tasks)]))
+
+    def ledger(self, *sprints):
+        path = self.repo / ".harness" / "ledger.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({"sprints": list(sprints)}), encoding="utf-8")
+
+    def talk(self, *calls, order=GO, say="Done for now.", conv=CONV):
+        """One operator message, the agent's tool calls, its final answer."""
+        self.chat(user(order), *([ag.planner(*calls)] if calls else []), say=say, conv=conv)
+
+    def chat(self, *rows, say="Done for now.", conv=CONV):
+        self.rows = list(rows)
+        self.said = [r["content"] for r in rows if r["type"] == "USER_INPUT"][-1]
+        self.write_log([*rows, {**ag.FINAL, "content": say}], conv)
+
+    def payload(self, conv=CONV, **over):
+        """The payload repeats the last operator message, as the client does."""
+        return {"hookEventName": "Stop", "conversationId": conv, "rootConversationId": conv,
+                "workspacePaths": [str(self.repo)], "transcriptPath": str(self.log_path(conv)), "cwd": str(self.repo),
+                "lastUserInput": self.said, "terminationReason": "NO_TOOL_CALL", "error": "", "fullyIdle": True,
+                **over}
+
+    def end(self, conv=CONV, **over):
+        """The reason of the hold, or None when the turn may end."""
+        out = self.hook("Stop", self.payload(conv, **over))
+        if out.get("decision") == "continue":
+            assert isinstance(out.get("reason"), str) and out["reason"].strip(), out
+            return out["reason"]
+        assert out == {}, out
+        return None
+
+    def decisions(self):
+        path = self.side / "state" / "antigravity_stop" / "decisions.jsonl"
+        return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()] if path.is_file() else []
+
+    def verdicts(self):
+        return [d.get("verdict") for d in self.decisions()]
+
+
+def held(p, *parts, absent=(), conv=CONV, **over):
+    reason = p.end(conv, **over)
+    assert reason, ("the turn was released", over, p.decisions()[-2:])
+    assert not [x for x in parts if x not in reason], ("missing in the reason", parts, reason)
+    assert not [x for x in absent if x in reason], ("must not be in the reason", absent, reason)
+    return reason
+
+
+def released(p, **over):
+    reason = p.end(**over)
+    assert reason is None, ("the turn was held", over, reason)
+    assert "error" not in p.verdicts(), p.decisions()
+
+
+def stops(p, n, **over):
+    return [bool(p.end(**over)) for _ in range(n)]
+
+
+# ---------- AC1: held after an order, every open task is listed ----------
+def test_ac1_each_example_order_holds_and_lists_every_open_task():
+    tasks = (("B255", "todo"), ("B270", "implemented"), ("B271", "verified"), ("B272", "reviewed"), ("B273", "todo"),
+             ("B274", "todo", NOT_BLOCKED), ("B100", "done"), ("B101", "todo", BLOCKED))
+    p = P("orders", tasks)
+    for order in (GO, "доведи B255 и B270 до слияния и установки", "continue",
+                  "<USER_REQUEST>\nпродолжай\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>"):
+        p.talk(order=order)
+        held(p, "S1", "B255", "B270", "B271", "B272", "B273", "B274", absent=("B100", "B101"))
+
+
+def test_ac1_all_tasks_done_and_the_sprint_not_closed():
+    p = P("alldone", DONE)
+    p.talk()
+    held(p, "S1", "sprint-close")
+    p.ledger(sprint("S1", DONE, state="closed"))
+    released(p)
+
+
+def two_sprints(name, branch):
+    return P(name, branch=branch, sprints=[sprint("S1", TWO), sprint("S2", OTHER_SPRINT)])
+
+
+def test_ac1_sprint_named_in_the_order_beats_the_checked_out_branch():
+    p = two_sprints("named", "sprint/s1")
+    p.talk()
+    held(p, "S1", "T1", "T2", absent=("U1",))  # the control: without a name the branch decides
+    p.talk(order="доведи S2 до слияния")
+    held(p, "S2", "U1", "U2", absent=("T1", "T2"))
+    p.talk(order="доведи U1 и U2 до слияния и установки")
+    held(p, "S2", "U1", "U2", absent=("T1", "T2"))
+
+
+def test_ac1_checked_out_branch_beats_the_ledger_command():
+    p = two_sprints("branch", "sprint/s2")
+    p.talk(start("T1"))
+    held(p, "S2", "U1", "U2", absent=("T1", "T2"))
+
+
+def test_ac1_branch_of_the_edited_files_linked_worktree():
+    p = two_sprints("linked", "main")
+    wt = p.side / "wt"
+    git(p.repo, "worktree", "add", "-q", "-b", "sprint/s2", str(wt))
+    p.talk(call("replace_file_content", TargetFile=(wt / "a.py").as_posix()))
+    held(p, "S2", "U1", "U2", absent=("T1", "T2"))
+
+
+def test_ac1_sprint_named_last_in_a_ledger_or_commit_command():
+    p = two_sprints("command", "main")
+    p.talk(start("T1"), start("U1"))
+    held(p, "S2", "U1", "U2", absent=("T1", "T2"))
+    p.talk(start("U1"), run('git commit -m "Work." -m "Task: T1"'))
+    held(p, "S1", "T1", "T2", absent=("U1", "U2"))
+
+
+def test_ac1_the_only_open_sprint_beside_a_closed_one():
+    p = P("only", branch="main", sprints=[sprint("S0", (("Z1", "done"),), state="closed"), sprint("S1", TWO)])
+    p.talk()
+    held(p, "S1", "T1", "T2", absent=("S0", "Z1"))
+
+
+def test_ac1_each_project_of_the_workspace_and_of_an_edited_file():
+    a, b = P("proj-a"), P("proj-b", sprints=[sprint("S1", OTHER_SPRINT)])
+    a.talk(edit(b.repo / "a.py"))
+    held(a, "T1", "T2", "U1", "U2", a.repo.name, b.repo.name)
+
+
+# ---------- AC2: anything else than a plain order lets the turn end ----------
+def test_ac2_question_ban_stop_limit_also_after_an_order():
+    p = P("words")
+    work = [user(GO), ag.planner(edit(p.repo / "a.py"))]
+    p.chat(*work)
+    held(p, "T1")  # the control
+    for text in ("ты всё сделал?", "не продолжай", "стоп", "продолжай до T1", "продолжай завтра",
+                 "объясни, что значит продолжай"):
+        p.chat(*work, user(text), say="Tests: NOT_RUN.\n" + CLAIM)
+        released(p)
+    p.chat(*work, user("стоп"), user(GO))
+    held(p, "T1")  # a later order counts again
+
+
+def test_ac2_the_payload_message_ahead_of_the_log_decides():
+    p = P("ahead")
+    p.talk()
+    released(p, lastUserInput="стоп")
+    held(p, "T1")
+
+
+# ---------- AC3: the closing line beside an open item ----------
+def test_ac3_claim_beside_an_open_item_without_any_sprint():
+    p = P("claim", sprints=[sprint("S1", DONE, state="closed")])
+    for item in ("Tests: NOT_RUN.", "Отчёт ещё не готов."):
+        p.talk(say=f"{item}\n{CLAIM}")
+        held(p, item.rstrip("."))
+    p.talk(say="Tests: NOT_RUN.\nNo doable tasks left")
+    held(p, "NOT_RUN")
+    plain = hv2.mk_repo("agstop-plain")  # no harness at all; another conversation, so its own count
+    p.talk(say="Tests: NOT_RUN.\n" + CLAIM, conv=ag.OTHER)
+    held(p, "NOT_RUN", conv=ag.OTHER, cwd=str(plain), workspacePaths=[str(plain)])
+
+
+def test_ac3_no_open_item_no_claim_or_no_order_releases():
+    p = P("noitem", sprints=[sprint("S1", DONE, state="closed")])
+    for say in ("Замечаний не осталось, ничего не осталось.\n" + CLAIM, "Всё слито.\n" + CLAIM, "Tests: NOT_RUN."):
+        p.talk(say=say)
+        released(p)
+    p.talk(order="дай репорт", say="Tests: NOT_RUN.\n" + CLAIM)
+    released(p)
+
+
+def test_ac3_claim_and_open_task_are_both_listed():
+    p = P("both")
+    p.talk(say="Проверка: NOT_RUN.\n" + CLAIM)
+    held(p, "T1", "T2", "NOT_RUN")
+
+
+# ---------- AC4: turns that are never held ----------
+def test_ac4_payload_that_is_no_finished_turn_of_a_main_conversation():
+    p = P("payload")
+    p.talk()
+    held(p, "T1")
+    for over in ({"rootConversationId": ag.OTHER}, {"terminationReason": "ERROR"}, {"terminationReason": "USER_CANCELED"},
+                 {"terminationReason": "MAX_STEPS"}, {"error": "model request failed"}, {"fullyIdle": False},
+                 {"fullyIdle": "true"}, {"fullyIdle": None}):
+        released(p, **over)
+    held(p, "T1")
+
+
+def test_ac4_a_recorded_child_is_never_held():
+    p = P("child")
+    p.spawn(ag.CHILD, parent=CONV)
+    p.talk(conv=ag.CHILD)
+    released(p, conv=ag.CHILD)
+    released(p, conv=ag.CHILD)  # its run has ended: still a subagent
+
+
+def test_ac4_a_running_subagent():
+    p = P("running")
+    p.talk()
+    held(p, "T1")
+    p.spawn(ag.CHILD, parent=CONV)
+    released(p)
+    p.talk(conv=ag.CHILD)
+    p.stop(ag.CHILD)
+    held(p, "T1")  # it has ended
+    p.talk(call("invoke_subagent", TypeName="code-reviewer"))
+    released(p)  # the log ends with a start of a subagent
+
+
+def test_ac4_all_open_tasks_blocked_or_sprint_closed():
+    p = P("blocked", (("T1", "todo", BLOCKED), ("T2", "implemented", BLOCKED)))
+    p.talk(edit(p.repo / "a.py"))
+    released(p)
+    p.ledger(sprint("S1", (("T1", "done"), ("T2", "todo", BLOCKED))))
+    released(p)
+    p.ledger(sprint("S1", TWO, state="closed"))
+    released(p)
+    p.ledger(sprint("S1", TWO))
+    held(p, "T1")
+
+
+def test_ac4_several_open_sprints_none_known_is_incomplete():
+    p = two_sprints("unknown", "main")
+    p.talk()
+    released(p)
+    assert p.verdicts() == ["incomplete"], p.decisions()
+
+
+# ---------- AC5: limits ----------
+def test_ac5_three_holds_then_a_new_message_and_a_new_commit_count_anew():
+    p = P("limit")
+    p.talk()
+    assert stops(p, 5) == [True, True, True, False, False]
+    p.chat(*p.rows, user(GO))  # the same words as a new message
+    assert stops(p, 4) == [True, True, True, False], "a new message"
+    hv2.commit(p.repo, "b.py", "z = 1\n", "b")
+    assert stops(p, 4) == [True, True, True, False], "a new commit"
+
+
+def test_ac5_blocker_named_in_the_message():
+    def check(case):
+        name, tasks, say, want = case
+        p = P("named-" + name, tasks)
+        p.talk(say=say)
+        got = stops(p, len(want))
+        assert got == want, (name, got)
+
+    ag.each((("operator", TWO, "Блокеры: OPERATOR - нужен доступ оператора", [True, False]),
+             ("after-last", DONE, "Блокеры: EXTERNAL - GitHub HTTP 503", [True, False]),
+             ("external-open", TWO, "Блокеры: EXTERNAL - GitHub HTTP 503", [True, True, True, False])), check)
+
+
+def test_ac5_ten_holds_in_an_hour():
+    p = P("hour")
+    rows, got = [], []
+    for _ in range(11):
+        rows.append(user(GO))  # every round is a new message, so only the hourly limit can release
+        p.chat(*rows)
+        got.append(bool(p.end()))
+    assert got == [True] * 10 + [False], got
+
+
+def test_ac5_kill_switch():
+    p = P("off")
+    p.talk()
+    p.env["HARNESS_ANTIGRAVITY_STOP"] = "off"
+    released(p)
+    assert p.decisions() == [], p.decisions()
+    del p.env["HARNESS_ANTIGRAVITY_STOP"]
+    held(p, "T1")
+
+
+# ---------- AC6: failures ----------
+def only_error(p, n=1, **over):
+    assert p.end(**over) is None, "a broken check held the turn"
+    assert p.verdicts().count("error") == n, p.decisions()
+
+
+def test_ac6_broken_ledger_and_missing_transcript():
+    p = P("broken")
+    p.talk()
+    (p.repo / ".harness" / "ledger.json").write_text("{not json", encoding="utf-8")
+    only_error(p, 1)
+    p.ledger(sprint("S1", TWO))
+    only_error(p, 2, transcriptPath=str(p.side / "no-such.jsonl"))
+    held(p, "T1")
+
+
+def test_ac6_unreadable_agent_state():
+    p = P("agents")
+    p.talk()
+    active = p.side / "state" / "agents" / "active.json"
+    active.parent.mkdir(parents=True, exist_ok=True)
+    active.write_text("{damaged", encoding="utf-8")
+    only_error(p)
+
+
+def test_ac6_a_failed_git_call_is_incomplete_never_pass():
+    def check(kind):
+        p = P("nogit-" + kind)
+        p.talk(edit(p.repo / "a.py"))
+        if kind == "no-git":
+            empty = p.side / "empty"
+            empty.mkdir()
+            p.env["PATH"] = str(empty)
+        else:
+            bad = p.side / "bad.gitconfig"
+            bad.write_text("[broken\n", encoding="utf-8")
+            p.env["GIT_CONFIG_GLOBAL"] = str(bad)
+        assert p.end() is None, kind
+        assert p.verdicts() == ["incomplete"], (kind, p.decisions())
+
+    ag.each(("no-git", "bad-config"), check)
+
+
+def test_ac6_the_end_of_a_recorded_subagent_is_recorded_when_the_check_cannot_work():
+    p = P("end")
+    # broken before the run starts: a file changed during a run would make the run no evidence for another reason
+    (p.repo / ".harness" / "ledger.json").write_text("{not json", encoding="utf-8")
+    p.spawn(ag.CHILD, parent=CONV)
+    p.child_log(ag.CHILD, CONV, work=("view_file",))
+    assert not p.accepted()
+    assert p.end(ag.CHILD) is None
+    assert len(p.accepted()) == 1, p.runs()
+
+
+# ---------- AC7: the built copy ----------
+def test_ac7_the_built_antigravity_hooks_hold_the_turn():
+    src = hv2.copy_source("agstop_build")
+    r = hv2.run([hv2.PY, "-I", str(src / "tools" / "build.py")], src)
+    assert r.rc == 0, r.all
+    built = src / "out" / "antigravity" / ".agents" / "harness-hooks"
+    p = P("built", hooks=built)
+    assert p.adapter.is_file(), p.adapter
+    p.spawn(ag.CHILD, parent=CONV)
+    p.child_log(ag.CHILD, CONV, work=("view_file",))
+    p.stop(ag.CHILD)
+    assert len(p.accepted()) == 1, p.runs()
+    p.talk(edit(p.repo / "a.py"), start("T1"), say="Tests: NOT_RUN.\n" + CLAIM)
+    held(p, "S1", "T1", "T2", "NOT_RUN")
+    assert p.verdicts() == ["hold"] and not p.decisions()[0].get("problems"), p.decisions()
+    assert "Traceback" not in p.err and "No module" not in p.err, p.err
+
+
+if __name__ == "__main__":
+    sys.exit(hv2.run_all(globals(), workers=10))

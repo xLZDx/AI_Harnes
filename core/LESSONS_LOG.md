@@ -1885,9 +1885,18 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Layer that caught it: ledger.py approve.
 - Rule: a review request says "write the line with the commit id once, as the line before the last". An approval that cannot be recorded is asked for again at the same commit, never entered by hand.
 
-## 2027-01-02 — SUCCESS: a guard that must never miss a ban accepts a short list instead of refusing a long one (HK-AGSTOP)
+## 2027-01-02 — HK-AGSTOP: a guard that must never miss a ban accepts a short list instead of refusing a long one (SUCCESS)
 
+- Kind: SUCCESS
 - Facts: the first Antigravity Stop check listed stop phrases and failed every review with one more phrase. The real messages showed that one word, "продолжай", covers most orders.
-- Root cause of the earlier failure: the open side of the language was listed (everything that can mean stop) instead of the closed side (the few plain orders), and the real messages were not counted first.
-- Layer: found by the reviewers, round after round; the author had not questioned the form of the rule.
+- Root cause: the open side of the language was listed (everything that can mean stop) instead of the closed side (the few plain orders), and the real messages were not counted first.
+- Layer that caught it: the reviewers, round after round; the author had not questioned the form of the rule.
 - Rule: before a guard reads free text, count the real texts, and list the side on which a miss does no harm.
+
+## 2027-01-02 — HK-AGSTOP: an automatic answer was recorded as the operator's choice (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the question which sprint comes next was answered by the question policy after silence. The decision log said "the operator chose this sprint".
+- Root cause: the answer of the question tool looks the same for a person and for the policy, and the author did not check which it was.
+- Layer that caught it: the notice of the question policy at the next message.
+- Rule: write "chosen by the operator" only when the operator's own words are there; otherwise write that the recommended option was accepted after silence.
