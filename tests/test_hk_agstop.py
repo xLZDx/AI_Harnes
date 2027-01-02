@@ -3,6 +3,8 @@ its sprint is merged and closed. The adapter runs as its own process with the St
 every case has its own project and hook state. The word rule itself is covered by tests/test_hk_agstop_words.py.
 Run: python -I -X utf8 tests/test_hk_agstop.py   (HK_AG_HOOKS=<folder> runs against another adapter)"""
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -146,13 +148,29 @@ def two_sprints(name, branch):
 
 
 def test_ac1_sprint_named_in_the_order_beats_the_checked_out_branch():
-    p = two_sprints("named", "sprint/s1")
+    second = (("B300", "todo"), ("B301", "todo"))
+    p = P("named", sprints=[sprint("S1", TWO), sprint("S2", second)])
     p.talk()
-    held(p, "S1", "T1", "T2", absent=("U1",))  # the control: without a name the branch decides
-    p.talk(order="доведи S2 до слияния")
-    held(p, "S2", "U1", "U2", absent=("T1", "T2"))
-    p.talk(order="доведи U1 и U2 до слияния и установки")
-    held(p, "S2", "U1", "U2", absent=("T1", "T2"))
+    held(p, "S1", "T1", "T2", absent=("B300",))  # the control: without a name the branch decides
+    for order in ("доведи S2 до слияния", "продолжай спринт S2", "доведи B300 и B301 до слияния и установки"):
+        p.talk(order=order)
+        held(p, "S2", "B300", "B301", absent=("T1", "T2"))
+
+
+def test_ac1_order_that_names_a_closed_sprint_lets_the_turn_end():
+    p = P("named-closed", branch="sprint/s2", sprints=[sprint("S1", DONE, state="closed"), sprint("S2", OTHER_SPRINT)])
+    p.talk()
+    held(p, "S2", "U1")  # the control
+    p.talk(order="продолжай спринт S1")
+    released(p)
+
+
+def test_ac1_the_project_of_the_workspace_when_cwd_is_outside_any_project():
+    p = P("cwd-outside")
+    outside = p.side / "outside"
+    outside.mkdir()
+    p.talk()
+    held(p, "S1", "T1", "T2", cwd=str(outside), workspacePaths=[str(p.repo)])
 
 
 def test_ac1_checked_out_branch_beats_the_ledger_command():
@@ -290,6 +308,15 @@ def test_ac4_several_open_sprints_none_known_is_incomplete():
     assert p.verdicts() == ["incomplete"], p.decisions()
 
 
+def test_ac4_a_subagent_start_that_failed_is_not_a_running_subagent():
+    p = P("spawn-failed")
+    work = [user(GO), ag.planner(call("invoke_subagent", TypeName="code-reviewer"))]
+    p.chat(*work, ag.generic("Created subagent."))
+    released(p)  # the control: with a normal result the subagent is taken for running
+    p.chat(*work, ag.generic("the subagent could not be started", status="ERROR"))
+    held(p, "T1", "T2")
+
+
 # ---------- AC5: limits ----------
 def test_ac5_three_holds_then_a_new_message_and_a_new_commit_count_anew():
     p = P("limit")
@@ -386,6 +413,105 @@ def test_ac6_the_end_of_a_recorded_subagent_is_recorded_when_the_check_cannot_wo
     assert not p.accepted()
     assert p.end(ag.CHILD) is None
     assert len(p.accepted()) == 1, p.runs()
+
+
+def nothing_open(name):
+    return P(name, sprints=[sprint("S1", DONE, state="closed")])
+
+
+def test_ac6_a_log_that_was_not_wholly_read_is_incomplete_never_pass():
+    row = json.dumps(user(GO)).encode("utf-8")
+    cases = {"empty": (b"", "incomplete"), "no-row": (b"\x00\xff not a row\n{cut", "incomplete"),
+             "bad-line-inside": (row + b"\n{damaged\n" + row + b"\n", "incomplete"),
+             "last-line-being-written": (row + b"\n{cut", "pass")}  # the control
+
+    def check(kind):
+        data, want = cases[kind]
+        p = nothing_open("log-" + kind)
+        p.talk()
+        p.log_path(CONV).write_bytes(data)
+        assert p.end(lastUserInput=GO) is None, kind
+        assert p.verdicts() == [want], (kind, p.decisions())
+
+    ag.each(cases, check)
+
+
+def test_ac6_more_edited_folders_than_are_checked_is_incomplete():
+    def check(case):
+        count, want = case
+        p = nothing_open(f"folders-{count}")
+        folders = [p.side / f"d{i:02}" for i in range(count)]
+        for f in folders:
+            f.mkdir()
+        p.talk(*[edit(f / "x.txt") for f in folders])
+        released(p)
+        assert p.verdicts() == [want], (count, p.decisions())
+
+    ag.each(((13, "incomplete"), (3, "pass")), check)
+
+
+def test_ac6_a_damaged_project_does_not_hide_a_healthy_one():
+    def check(kind):
+        bad, good = P("damaged-" + kind), P("healthy-" + kind, sprints=[sprint("S1", OTHER_SPRINT)])
+        text = "{not json" if kind == "text" else json.dumps({"sprints": [{"state": "open"}]})
+        (bad.repo / ".harness" / "ledger.json").write_text(text, encoding="utf-8")
+        bad.talk(edit(good.repo / "a.py"))
+        held(bad, "U1", "U2", good.repo.name)
+        good.talk(edit(bad.repo / "a.py"))
+        held(good, "U1", "U2")
+        alone = P("alone-" + kind)
+        (alone.repo / ".harness" / "ledger.json").write_text(text, encoding="utf-8")
+        alone.talk()
+        assert alone.end() is None, kind
+        assert alone.verdicts() == ["error"], (kind, alone.decisions())
+
+    ag.each(("text", "shape"), check)
+
+
+def count_file(p):
+    (path,) = (p.side / "state" / "antigravity_stop").glob("count-*.json")
+    return path
+
+
+def deny_read(path, deny):
+    """The file stays where it is and can be replaced, but its content cannot be read."""
+    if os.name == "nt":
+        args = ["/deny", "*S-1-1-0:(RD)"] if deny else ["/remove:d", "*S-1-1-0"]
+        r = subprocess.run(["icacls", str(path), *args], capture_output=True)
+        assert r.returncode == 0, r.stdout
+    else:
+        path.chmod(0 if deny else 0o600)
+
+
+def test_ac6_a_damaged_count_file_gives_a_fresh_count():
+    p = P("count-damaged")
+    p.talk()
+    assert stops(p, 4) == [True, True, True, False]
+    for junk in ("{damaged", "[]", '{"same": "x"}'):
+        count_file(p).write_text(junk, encoding="utf-8")
+        held(p, "T1")
+
+
+def test_ac6_a_count_file_that_cannot_be_read_ends_the_turn_with_an_error():
+    p = P("count-unreadable")
+    p.talk()
+    held(p, "T1")
+    path = count_file(p)
+    deny_read(path, True)
+    try:
+        try:
+            path.read_bytes()
+        except OSError:
+            pass
+        else:
+            raise hv2.Skip("this account reads a file it was denied")
+        only_error(p, 1)
+    finally:
+        if path.exists():
+            deny_read(path, False)  # a replaced file has lost the entry already; then this changes nothing
+    path.unlink()
+    path.mkdir()  # a folder in its place
+    only_error(p, 2)
 
 
 # ---------- AC7: the built copy ----------

@@ -50,14 +50,16 @@ GO_ON = frozenset("продолжай продолжайте продолжи п
 # ("fix it", "слей") and no "всё", "это", "задачу". Add a word only if that stays true.
 NEUTRAL = frozenset(
     "и по порядку плану дальше пожалуйста автономно работу работать над спринт спринта спринту спринты спринтам "
-    "следующие следущие текущий and on with the current sprint please working autonomously".split())
+    "следующие следущие текущий and on the sprint please working autonomously".split())
 # "до" and "to" name the end of the work. Only the end of the sprint is no limit, and nothing may follow it that narrows it
 # ("до завтра", "до B255", "до конца задачи").
 END_RE = re.compile(r"\b(?:до (?:самого )?(?:слияния|установки|конца|закрытия)(?: и (?:слияния|установки|закрытия))?"
                     r"|to (?:the )?(?:merge|end|installation)(?: and (?:merge|installation))?)(?= ?(?:$|[.,!;]|спринта\b))",
                     re.IGNORECASE)
-# An id counts only beside the end of the sprint or after the word sprint: "доведи B255" alone may mean one task of several.
-ID_RE = re.compile(r"R?B\d+|S\d+(?:-T\d+)?|HK-[A-Z][A-Z0-9-]*")  # B255, S12-T1, HK-STOP
+# An id counts only beside the merge or installation, which only the whole sprint has, or after the word sprint: "доведи B255"
+# and "доведи B255 до конца" may mean one task of several.
+# The id of a task (S12-T1, HK-STOP-1) never counts: it narrows the order.
+ID_RE = re.compile(r"R?B\d+|S\d+|HK(?:-[A-Z][A-Z0-9]*)+")  # B255, S12, HK-STOP
 SPRINT_ID_RE = re.compile(rf"\b(?:[Сс]принт|[Ss]print) (?:{ID_RE.pattern})(?=[ .,!;]|$)")
 FLOW_RE = re.compile(r"^/?harness-flow(?= )")  # the one skill that means "go on with the sprint"
 MAX_ORDER = 200  # characters; a longer message says more than "go on"
@@ -72,7 +74,7 @@ def is_order(text: str) -> bool:
         return False
     text = FLOW_RE.sub("", re.sub(r"\s+", " ", text.strip()))
     rest = END_RE.sub(" ", text)
-    ids = rest != text  # "до слияния"
+    ids = any(re.search(r"слияни|установк|merge|installation", end, re.IGNORECASE) for end in END_RE.findall(text))
     words = [w for w in re.split(r"[\s,.!;:()\\]+", SPRINT_ID_RE.sub(" ", rest)) if w]
     return any(w.lower() in GO_ON for w in words) and all(
         w.lower() in GO_ON or w.lower() in NEUTRAL or (ids and ID_RE.fullmatch(w)) for w in words)
@@ -117,23 +119,27 @@ def _request(content) -> str:
 
 def read_log(path: str) -> dict:
     """Of the conversation's log: edited files and ledger or commit commands (oldest first), the last answer, the
-    operator's messages, and whether the last thing the agent did was to start a subagent."""
-    out: dict = {"edits": [], "commands": [], "message": "", "inputs": [], "waits": False, "rows": 0}
+    operator's messages, whether the last thing the agent did was to start a subagent, and the number of lines that could
+    not be read, without the last one, which may be the row being written (-1: no line was readable)."""
+    out: dict = {"edits": [], "commands": [], "message": "", "inputs": [], "waits": False, "unread": 0}
+    bad, rows = False, 0
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
+            out["unread"] += bad
             try:
-                row = json.loads(line)
+                row = json.loads(line) if line.strip() else {}
             except ValueError:
-                continue  # the row being written
-            if not isinstance(row, dict):
+                row = None
+            bad = not isinstance(row, dict)
+            if bad:
                 continue
-            out["rows"] += 1
+            rows += bool(row)
             kind = row.get("type")
             if kind == "USER_INPUT":
                 text = _request(row.get("content"))
                 if not text.startswith(OWN_OPENING):  # should the client write a hold down as a message of the user
                     out["inputs"].append(text)
-            if kind in ("USER_INPUT", "SYSTEM_MESSAGE"):  # also the report of a subagent
+            if kind in ("USER_INPUT", "SYSTEM_MESSAGE") or row.get("status") == "ERROR":  # a report, or the start failed
                 out["waits"] = False
             if kind != "PLANNER_RESPONSE":
                 continue
@@ -151,6 +157,8 @@ def read_log(path: str) -> dict:
                     command = _arg(args.get("CommandLine"))
                     if "ledger.py" in command or "commit" in command:
                         out["commands"].append(command)
+    if not rows:
+        out["unread"] = -1
     return out
 
 
@@ -162,33 +170,43 @@ def _last_request(payload: dict, inputs: list[str]) -> str:
     return sent
 
 
-def _child_runs(conversation: str) -> bool:
+def _retried(read):
+    """read(), tried again for a moment: Windows refuses a read while the file is being replaced."""
     for attempt in range(3):
         try:
-            entries = agent_visibility.load()["agents"]
-            break
-        except OSError:  # Windows refuses a read while the file is being replaced
+            return read()
+        except FileNotFoundError:
+            raise
+        except OSError:
             if attempt == 2:
                 raise
             time.sleep(0.05)
+
+
+def _child_runs(conversation: str) -> bool:
+    entries = _retried(agent_visibility.load)["agents"]
     now = time.time()
     return any(e.get("session") == conversation and not e.get("stop")
                and now - max(float(e.get("start") or 0), float(e.get("activity") or 0)) < CHILD_MAX_AGE_S
                for e in entries)
 
 
-def _folders(edits: list[str], homes: list[str]) -> list[str]:
-    """Existing folders of the edited files, the latest first, then those of the workspace; each once, bounded."""
+def _folders(edits: list[str], homes: list[str], deadline: float, problems: list[str]) -> list[str]:
+    """Existing folders of the workspace, then those of the edited files, the latest first; each once, bounded."""
     out: dict[str, None] = {}
-    for p in reversed(edits):
-        d = Path(p)
-        while not d.is_dir() and d.parent != d:
-            d = d.parent
-        if d.parent != d:
-            out.setdefault(str(d))
-        if len(out) >= MAX_FOLDERS:
+    for p in dict.fromkeys([*homes, *(str(Path(e).parent) for e in reversed(edits))]):
+        if len(out) >= MAX_FOLDERS or time.monotonic() > deadline:
+            problems.append(f"only {len(out)} folders of the workspace and of the edited files were checked")
             break
-    return list(dict.fromkeys([*out, *(h for h in homes if h and Path(h).is_dir())]))
+        try:
+            d = Path(p)
+            while not d.is_dir() and d.parent != d:
+                d = d.parent
+            if d.is_absolute() and d.parent != d:
+                out.setdefault(str(d))
+        except OSError as exc:  # no access, or an unreachable share
+            problems.append(f"{p}: {type(exc).__name__}")
+    return list(out)
 
 
 def _git(folder: str, args: list[str], problems: list[str]) -> str:
@@ -209,10 +227,26 @@ def _named_last(sprints: list[dict], commands: list[str]) -> dict | None:
     return None
 
 
-def find_sprints(facts: dict, request: str, homes: list[str], problems: list[str]) -> list[tuple[Path, dict, str]]:
-    """[(project, its sprint of this conversation, HEAD of a work copy of it)]; see the module text for the choice."""
+def _sprint_of(path: Path, heads: dict[str, str], request: str, commands: list[str], problems: list[str]) -> dict | None:
+    """The open sprint of this ledger that the conversation is about; see the module text for the choice."""
+    sprints = json.loads(_retried(lambda: path.read_text(encoding="utf-8")))["sprints"]
+    unclosed = [s for s in sprints if s.get("state") != "closed"]
+    named = _named_last(sprints, [request])
+    if named:
+        return None if named.get("state") == "closed" else named  # an order for a finished sprint is none for the next one
+    hit = (next((s for b in heads for s in unclosed if s.get("branch") == b), None)
+           or _named_last(unclosed, commands) or (unclosed[0] if len(unclosed) == 1 else None))
+    if unclosed and not hit:
+        problems.append(f"{path.parent.parent.name}: {len(unclosed)} open sprints, none is known to be of this conversation")
+    return hit
+
+
+def find_sprints(facts: dict, request: str, homes: list[str], deadline: float, problems: list[str],
+                 broken: list[str]) -> list[tuple[Path, dict, str]]:
+    """[(project, its sprint of this conversation, HEAD of a work copy of it)]. broken: the ledgers that are damaged; one of
+    them does not keep the others from being checked."""
     ledgers: dict[str, tuple[Path, dict[str, str]]] = {}  # file -> (file, {branch: HEAD})
-    for folder in _folders(facts["edits"], homes):
+    for folder in _folders(facts["edits"], homes, deadline, problems):
         path, why = rules_gate.find_ledger(folder)
         if path is None:
             if why in (rules_gate.GIT_FAILED, rules_gate.MISSING_LEDGER):
@@ -224,13 +258,15 @@ def find_sprints(facts: dict, request: str, homes: list[str], problems: list[str
             heads[branch] = _git(folder, ["rev-parse", "HEAD"], problems)
     found = []
     for path, heads in ledgers.values():
-        unclosed = [s for s in json.loads(path.read_text(encoding="utf-8"))["sprints"] if s.get("state") != "closed"]
-        hit = (_named_last(unclosed, [request]) or next((s for b in heads for s in unclosed if s.get("branch") == b), None)
-               or _named_last(unclosed, facts["commands"]) or (unclosed[0] if len(unclosed) == 1 else None))
+        try:
+            hit = _sprint_of(path, heads, request, facts["commands"], problems)
+            if hit:
+                sprint_item(path.parent.parent, hit)  # a sprint that cannot be shown is a damaged one too
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            broken.append(f"{path}: {type(exc).__name__}: {exc}"[:200])
+            continue
         if hit:
             found.append((path.parent.parent, hit, heads.get(str(hit.get("branch"))) or "".join(list(heads.values())[:1])))
-        elif unclosed:
-            problems.append(f"{path.parent.parent.name}: {len(unclosed)} open sprints, none is known to be of this conversation")
     return found
 
 
@@ -269,10 +305,10 @@ def _hold(conversation: str, signature: str, order: str, limit: int) -> bool:
     lose a count; the limits hold all the same."""
     now = time.time()
     path = _state() / ("count-" + hashlib.sha256(conversation.encode("utf-8")).hexdigest()[:24] + ".json")
-    try:
-        rec = json.loads(path.read_text(encoding="utf-8"))
+    try:  # a file that is there and cannot be read is an error, which ends the turn: without the count nothing would end it
+        rec = json.loads(_retried(lambda: path.read_text(encoding="utf-8")))
         same, held = int(rec["same"]), [float(t) for t in rec["held"] if 0 <= now - float(t) < 3600]
-    except (OSError, ValueError, KeyError, TypeError):
+    except (FileNotFoundError, ValueError, KeyError, TypeError):  # none yet, or damaged: written anew below
         rec, same, held = {}, 0, []
     same = same + 1 if rec.get("sig") == signature and rec.get("order") == order else 1
     go_on = same <= limit and len(held) < MAX_PER_HOUR
@@ -307,11 +343,14 @@ def _check(payload: dict) -> str | None:
         return let_go("the last message is no plain order to go on")
     if facts["waits"] or _child_runs(conversation):
         return let_go("a subagent runs")
-    homes = [str(payload.get("cwd") or "")] if payload.get("cwd") else [str(p) for p in payload.get("workspacePaths") or []][:4]
-    problems: list[str] = []
-    rules_gate._push_deadline[:] = [time.monotonic() + BUDGET_S]  # bounds every git call below
+    homes = [str(p) for p in [payload.get("cwd"), *(payload.get("workspacePaths") or [])] if p]
+    problems = ["the conversation log has no readable line" if facts["unread"] < 0
+                else f"{facts['unread']} lines of the conversation log were not read"] if facts["unread"] else []
+    broken: list[str] = []
+    deadline = time.monotonic() + BUDGET_S
+    rules_gate._push_deadline[:] = [deadline]  # bounds every git call below
     try:
-        sprints = find_sprints(facts, request, homes, problems)
+        sprints = find_sprints(facts, request, homes, deadline, problems, broken)
     finally:
         rules_gate._push_deadline.clear()
     items = [(item, head) for root, sprint, head in sprints if (item := sprint_item(root, sprint))]
@@ -323,12 +362,13 @@ def _check(payload: dict) -> str | None:
         texts += [f"in your own message: «{line}»" for line in phrases[:10]]
         signature += ["phrases"] if phrases else []
     if not texts:
-        return let_go("nothing open was found", "incomplete" if problems else "pass", problems=problems[:6])
+        return let_go("nothing open was found", "error" if broken else "incomplete" if problems else "pass",
+                      problems=(broken + problems)[:6])
     order = f"{len(facts['inputs'])}:{hashlib.sha256(request.encode('utf-8')).hexdigest()[:16]}"  # a new message counts anew
     tasks_open = any(_is_open(t) for _, sprint, _ in sprints for t in sprint.get("tasks") or [])
     if not _hold(conversation, "|".join(signature), order, _limit(facts["message"], tasks_open)):
-        return let_go("held often enough", "released", items=texts, problems=problems[:6])
-    log({"verdict": "hold", "conversation": conversation, "items": texts, "problems": problems[:6]})
+        return let_go("held often enough", "released", items=texts, problems=(broken + problems)[:6])
+    log({"verdict": "hold", "conversation": conversation, "items": texts, "problems": (broken + problems)[:6]})
     return (OWN_OPENING + " | ".join(texts) + ".\n"
             "Правило оператора: не останавливайся, пока текущий спринт не слит в main/master по всем правилам. Прочитай "
             "`ledger.py status`, возьми следующую открытую задачу (проверь, что над ней не работает другая сессия) и "

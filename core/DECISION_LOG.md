@@ -2789,3 +2789,12 @@ NOT_RUN: a live Antigravity conversation (Gemini quota, needs the operator's ord
 
 HK-AGSTOP, tests of 8ac4c0f: functional-test-reviewer 27 cases green by the criteria; tdd-guide found four kinds of narrower requests that the word list took for an order ("продолжай до конца задачи", "go fix it", "/stop продолжай", "only-B255 доведи ... до слияния"). All confirmed. Fixed by making the list shorter, not by adding exceptions: no verbs of a single step, no "всё", "это", "задачи"; the end of the work must be the end of the sprint; ids only in capitals of the known forms; only the skill harness-flow may stand in front.
 tests/test_hk_stop_rule.py (existing) changed: it asserted that Antigravity has no Stop check, true for HK-STOP and wrong since this sprint. It asserts now that the check is shipped, that every client's rules name it, and that the operator's wording is the one of ca338a7 word for word.
+
+HK-AGSTOP, internal review of f3bf1be: python-reviewer APPROVE (4 MINOR), code-reviewer CHANGES (1 MAJOR, 2 MINOR), silent-failure-hunter CHANGES (2 MAJOR, 3 MINOR). All confirmed in the code and fixed in one batch:
+- an id beside "до конца" or "to the end" ("доведи B255 до конца") narrows the order to one task: ids count only beside the merge or the installation or after the word sprint; ids of a task (S12-T1) and the words "with" and "current" never count (found by tdd-guide);
+- a subagent whose start failed (status ERROR in the log) was taken for a running one;
+- with a `cwd` in the payload the folders of the workspace were not looked at; now both are, and a list that was cut short, a folder without access or an unreadable log is "incomplete", not "pass";
+- one damaged ledger no longer ends the check of the other projects; reads are tried again while another process replaces the file; a count file that exists and cannot be read ends the turn with an error instead of starting the count anew;
+- an order that names a closed sprint does not hold the turn for the next one.
+Not changed: two Stop events of one conversation at the same moment can lose one count; the limits still end the turn.
+Not known: whether the live payload has `rootConversationId`; that needs the live run.
