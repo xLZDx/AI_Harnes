@@ -257,27 +257,32 @@ def test_c4_codex_a_bash_here_document_stays_allowed():
 # ---- criterion 5: time ------------------------------------------------------------------------------------------------
 
 def seconds(gate, command, shell):
-    start = time.perf_counter()
-    decide(command, shell, gate=gate)
-    return time.perf_counter() - start
+    """Processor time of this process, the best of two: other work on the machine does not count."""
+    took = []
+    for _ in range(2):
+        start = time.process_time()
+        decide(command, shell, gate=gate)
+        took.append(time.process_time() - start)
+    return min(took)
 
 
 def test_c5_one_long_text_is_judged_in_under_two_seconds():
     command = 'git commit -m "' + "a b " * 50000 + '"'
     for shell in ("bash", "powershell", "codex"):
-        took = min(seconds(judged(), command, shell) for _ in range(2))
+        took = seconds(judged(), command, shell)
         assert took < 2.0, (shell, took)
 
 
 def adds_little(commands, shells):
-    """The new version adds under 2 s to main's own time; 2 s more are the margin for a loaded machine."""
+    """The new version adds under 2 s of processor time to main's own."""
     bad = []
     for name, command in commands:
         for shell in shells:
             old = seconds(main_gate(), command, shell)
             new = seconds(judged(), command, shell)
-            if new - old >= 4.0:
-                bad.append((name, shell, "main", round(old, 1), "new", round(new, 1)))
+            print(f"  {name} {shell}: main {old:.2f} s, new {new:.2f} s, added {new - old:.2f} s")
+            if new - old >= 2.0:
+                bad.append((name, shell, "main", round(old, 2), "new", round(new, 2)))
     assert not bad, bad
 
 
