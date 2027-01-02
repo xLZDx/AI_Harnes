@@ -504,8 +504,11 @@ def test_ac4_a_blocker_named_in_the_message():
 def test_ac5_a_changed_last_user_input_alone_counts_anew():
     p = P("lastinput")
     p.talk(edit(p.wt / "a.py"))
-    assert stops(p, 4, lastUserInput="first order") == [True, True, True, False]
-    assert p.end(lastUserInput="second order"), ("a changed lastUserInput did not start the count anew", p.decisions()[-1])
+    assert stops(p, 4, lastUserInput="продолжай") == [True, True, True, False]
+    assert p.end(lastUserInput="доведи спринт до конца"), ("a changed lastUserInput did not start the count anew",
+                                                           p.decisions()[-1])
+    # a new message that is not in the log yet starts a turn without work
+    assert p.end(lastUserInput="Объясни архитектуру") is None, p.decisions()[-1]
 
 
 def test_ac5_a_new_commit_is_progress():
@@ -780,6 +783,98 @@ def test_f01_long_operator_messages_are_read_in_time():
             if took >= 4:
                 slow.append((start_of + " + 20000 x " + name, round(took, 1)))
     assert not slow, ("(input, seconds)", slow)
+
+
+# ---------- reviews of dee3da9: wrapped commands, later orders, unread commands, damaged repositories, let-go lines ----------
+def test_work_of_blocks_shells_substitutions_and_assignments():
+    work_of = gate().work_of
+    led = ".harness-tools/ledger.py"
+    cases = [('git add -A; if ($?) { git commit -m "x" -m "Task: HK-1" }', [("HK-1", "", True)]),
+             (f"if ($?) {{ python {led} verify S1-T1 }}", [("S1-T1", "", False)]),
+             ('cmd /c "cd /d D:/repo && git commit -m x"', [("", "D:/repo", True)]),
+             ('powershell -Command "cd D:/repo; git commit -m x"', [("", "D:/repo", True)]),
+             (f'bash -lc "cd D:/repo && python {led} start HK-1"', [("HK-1", "D:/repo", False)]),
+             (f"$out = python {led} verify HK-1 --by x", [("HK-1", "", False)]),
+             (f'echo "$(python {led} start HK-1)"', [("HK-1", "", False)]),
+             ("git commit -m 'don'\\''t' && python tools/ledger.py verify S1-T1",
+              [("", "", True), ("S1-T1", "", False)]),
+             ('bash -c "echo git commit"', []),
+             ('if (Test-Path x) { echo "git commit -m y" }', [])]
+    wrong = []
+    for command, want in cases:
+        got = sorted((i, place.replace("\\", "/"), c) for i, place, c in work_of(command))
+        if got != sorted(want):
+            wrong.append((command, got))
+    assert not wrong, wrong
+
+
+def test_orders_after_a_pause_and_reports_are_no_go_on():
+    g = gate()
+    assert g.orders("можешь продолжать") == ("order", True)
+    assert not g._let_go(["стоп", "можешь продолжать"], True)
+    for text in ("Доделай этот спринт, но не надо продолжать следующий",
+                 "finish the sprint, do not go on to the next one"):
+        assert g.orders(text) == ("order", True), (text, g.orders(text))
+        assert not g._let_go([text], True), text
+    for text in ("сделай краткую сводку по спринту", "do a summary of all tasks, don't change anything",
+                 "закончи отчёт по спринту", "сделай отчёт по спринту, ничего не меняй"):
+        assert not g.orders(text)[1], (text, g.orders(text))
+    assert g._let_go(["сделай отчёт по спринту, ничего не меняй"], True) == "no-edit order"
+
+
+RAISE_SHIM = """import sys
+sys.path.insert(0, sys.argv[1])
+import rules_gate, antigravity_adapter
+def broken(*args, **kwargs):
+    raise ValueError("boom")
+rules_gate.shell_text = broken
+sys.exit(antigravity_adapter.main(["Stop"]))
+"""
+
+
+def test_an_unread_command_is_a_problem_and_the_check_goes_on():
+    def check(case):
+        name, said, with_edit = case
+        p = P("unread-" + name)
+        p.talk(*([edit(p.wt / "a.py")] if with_edit else []), run("git commit -m x"))
+        shim = p.side / "shim.py"
+        shim.write_text(RAISE_SHIM, encoding="utf-8")
+        r = subprocess.run([ag.PY, "-I", "-X", "utf8", str(shim), str(ag.HOOKS)],
+                           input=json.dumps(p.payload(lastUserInput=said)), capture_output=True, text=True,
+                           encoding="utf-8", env=p.env, timeout=60)
+        assert r.returncode == 0, r.stderr
+        last = p.decisions()[-1]
+        assert (json.loads(r.stdout).get("decision") == "continue") == with_edit, (name, last)
+        assert last["verdict"] == ("hold" if with_edit else "incomplete"), (name, said, last)
+        assert any("was not read" in x for x in last.get("problems") or []), (name, last)
+
+    ag.each((("edit", "продолжай", True), ("only-go-on", "продолжай", False), ("only-order", "do the task", False)), check)
+
+
+def test_a_git_file_that_points_nowhere_is_a_problem():
+    p = P("gone-gitdir")
+    broken = p.side / "broken"
+    broken.mkdir()
+    (broken / ".git").write_text(f"gitdir: {(p.side / 'deleted').as_posix()}\n", encoding="utf-8")
+    p.talk(edit(broken / "a.py"))
+    assert p.end() is None
+    last = p.decisions()[-1]
+    assert last["verdict"] == "incomplete" and any("broken" in x for x in last.get("problems") or []), last
+
+
+def test_an_unfinished_turn_writes_a_let_go_line_and_a_subagent_stays_silent():
+    p = P("letgo-line")
+    p.talk(edit(p.wt / "a.py"))
+    payload = p.payload()
+    del payload["fullyIdle"]
+    assert p.hook("Stop", payload) == {}
+    assert p.end(terminationReason="USER_CANCELED") is None
+    assert p.verdicts() == ["let go", "let go"], p.decisions()
+    assert p.end(rootConversationId=ag.OTHER) is None
+    p.spawn(ag.CHILD, parent=CONV)
+    p.talk(edit(p.wt / "a.py"), conv=ag.CHILD)
+    assert p.end(ag.CHILD) is None and p.end(ag.CHILD, terminationReason="ERROR") is None
+    assert p.verdicts() == ["let go", "let go"], ("a subagent wrote a line", p.decisions())
 
 
 if __name__ == "__main__":

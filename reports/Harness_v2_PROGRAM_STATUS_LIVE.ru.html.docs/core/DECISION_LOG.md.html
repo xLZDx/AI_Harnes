@@ -2736,4 +2736,10 @@ HK-STOP, GPT-PM round 1 (request 8206d8e7-f648-44dd-99f6-af7faaa7befd, head 7d85
 Rejected: reading the intent of a message with a model call (cost, time, and a second unproven judge).
 All patterns were timed again as they are used, on 20000 characters of 41 repeated units with three beginnings: long runs of blanks were slow and are squeezed first; the worst is 2.0 s.
 The test author then looked for ordinary words that were still missed: a stop behind an order in one message (&quot;finish this and then stop&quot;), 15 more ways to say stop and 8 to say go on, two sentences taken for a pause by mistake (&quot;Остановись на втором варианте&quot;). Fixed: the last order or stop in a message counts. The lists stay lists: a wording they do not know can cost up to 3 holds or one missed hold, never an endless loop. Tests of the Stop check: 52 cases.
+
+HK-STOP, internal review of dee3da9 (the fixes after GPT-PM round 1): code-reviewer 2 MAJOR, silent-failure-hunter 1 MAJOR, reliability-reviewer 1 MAJOR, all CHANGES, all confirmed. Fixed in antigravity_stop.py:
+- the exact reading of commands had lost ordinary forms (`if ($?) { git commit ... }`, `cmd /c`, `powershell -Command`, `bash -c`, `$out = python ...`, a substitution): blocks, command strings and substitutions are read now, in both shells&#x27; readings, to a depth of three;
+- &quot;можешь продолжать&quot; did not end a pause; &quot;finish this sprint, do not go on to the next one&quot; was a pause;
+- &quot;сделай сводку по спринту, ничего не меняй&quot; counted as an order to go on with the sprint: only verbs of sprint work do now, and no wish for a report;
+- a message that is not in the log yet starts a new turn; one command that cannot be read is a recorded problem and no longer ends the whole check; a damaged repository is a problem; a turn let go because of the payload leaves a log line.
 </pre></main></body></html>
