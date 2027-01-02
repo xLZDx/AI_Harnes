@@ -287,7 +287,8 @@ def _stop(payload: Any) -> dict[str, Any]:
 
 
 def _hold_turn(payload: Any, workspace_root: Path | None) -> dict[str, Any]:
-    """{"decision": "continue"} for a main conversation that leaves its sprint unfinished after an order to go on, else {}."""
+    """{"decision": "continue"} for a main conversation that leaves its sprint unfinished after an order to go on, when holding is
+    switched on (antigravity_stop.py); by default only its log is written and the answer is {}."""
     _visibility()  # puts this folder on sys.path
     from antigravity_stop import hold_reason, log
 

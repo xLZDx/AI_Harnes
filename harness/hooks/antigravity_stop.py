@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""The end of an Antigravity turn: after a plain order to go on, the agent works until its sprint is merged and closed.
+"""The end of an Antigravity turn beside an unfinished sprint: OBSERVATION ONLY, it holds nobody unless it is switched on.
 
-Antigravity calls its `Stop` hook when the agent wants to end the turn; the answer {"decision": "continue", "reason": ...}
-sends it back to work with the reason as a message. hold_reason() gives that reason, or None to let the turn end.
+Antigravity calls its `Stop` hook when the agent wants to end the turn. By default the check only writes a line "would hold"
+to its log when the turn ends after a plain order to go on while the sprint is open. The reviews kept finding cases in which
+a hold would go beyond the operator's order (backlog B286 names the known ones); the log shows how often such turns happen.
+With HARNESS_ANTIGRAVITY_STOP=hold the answer is {"decision": "continue", "reason": ...}, which sends the agent back to work.
+"off" switches the check off. hold_reason() gives the reason, or None to let the turn end.
 
 The operator's words are not interpreted. The last message is an order only when EVERY word of it is in a short list
 ("продолжай", "Продолжай дальше по плану"); one unknown word, a number, an id or a question mark lets the turn end. So a ban,
 a stop or a limit can never be missed; the price is that an order in other words is not enforced.
 
-After such an order a turn is held when the sprint of this conversation has an open task that is not validly blocked, or all
+After such an order a turn would be held when the sprint of this conversation has an open task that is not validly blocked, or all
 its tasks are done and it is not closed. Nothing else holds a turn; when the message says that nothing is left beside open
 items of its own, the reason names them too.
 The sprint: in each project of the workspace or of an edited file, the open one whose branch is checked out there, else the
@@ -17,7 +20,7 @@ Never held: a turn in which the operator answered a question, cancelled an actio
 At most MAX_HOLDS holds without progress since the operator's message (one, when the message names a blocker that the
 ledger cannot hold) and MAX_PER_HOUR in any hour. An error lets the turn end and is logged; a check that could not be
 completed is logged as "incomplete", never as "pass".
-Kill switch HARNESS_ANTIGRAVITY_STOP=off. Decisions: state folder antigravity_stop, one count file per conversation.
+Decisions: state folder antigravity_stop, one count file per conversation.
 """
 from __future__ import annotations
 
@@ -425,6 +428,8 @@ def _check(payload: dict) -> str | None:
     if not texts:
         return let_go("nothing open was found", "error" if broken else "incomplete" if problems else "pass",
                       problems=(broken + problems)[:6])
+    if _mode() != "hold":
+        return let_go("observation only", "would hold", order=request, items=texts, problems=(broken + problems)[:6])
     order = f"{len(facts['inputs'])}:{hashlib.sha256(request.encode('utf-8')).hexdigest()[:16]}"  # a new message counts anew
     tasks_open = any(_is_open(t) for _, sprint, _ in sprints for t in sprint.get("tasks") or [])
     if not _hold(conversation, "|".join(signature), heads, order, _limit(facts["message"], tasks_open)):
@@ -442,8 +447,12 @@ def _check(payload: dict) -> str | None:
             "only after the sprint is merged and closed. Do not do what the operator forbade or has to order first: name it.")
 
 
+def _mode() -> str:
+    return os.environ.get("HARNESS_ANTIGRAVITY_STOP", "").strip().lower()
+
+
 def hold_reason(payload: dict) -> str | None:
-    if os.environ.get("HARNESS_ANTIGRAVITY_STOP", "").lower() in {"off", "0", "false"}:
+    if _mode() in {"off", "0", "false"}:
         return None
     try:
         return _check(payload)

@@ -69,6 +69,7 @@ class P(ag.World):
         super().__init__("agstop-" + name, hooks)
         self.said = GO
         self.rows = []
+        self.env["HARNESS_ANTIGRAVITY_STOP"] = "hold"  # by default the check only observes
         hv2.commit(self.repo, "a.py", "x = 1\n", "a")
         if branch != "main":
             git(self.repo, "checkout", "-q", "-b", branch)
@@ -394,6 +395,11 @@ def test_a_last_message_without_words_is_no_order():
     p = P("no-words")
     p.talk()
     held(p, "T1")  # the control
+    released(p, lastUserInput="<USER_REQUEST></USER_REQUEST>")  # the payload is ahead of the log
+    held(p, "T1", lastUserInput="")  # the client sent nothing: the log counts
+    payload = p.payload()
+    del payload["lastUserInput"]
+    assert p.hook("Stop", payload).get("decision") == "continue", p.decisions()
     for empty in ("<USER_REQUEST>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>", ""):
         p.chat(user(GO), user(empty))
         released(p, lastUserInput=GO)
@@ -451,7 +457,7 @@ def test_ac5_kill_switch():
     p.env["HARNESS_ANTIGRAVITY_STOP"] = "off"
     released(p)
     assert p.decisions() == [], p.decisions()
-    del p.env["HARNESS_ANTIGRAVITY_STOP"]
+    p.env["HARNESS_ANTIGRAVITY_STOP"] = "hold"
     held(p, "T1")
 
 
@@ -973,6 +979,91 @@ def test_a_full_log_is_rotated_once_and_old_counts_leave_the_lock_files():
     assert [f.exists() for f in stale] == [False, True], [f.name for f in state.iterdir()]
 
 
+# ---------- the default: the check observes and holds nobody ----------
+class Observed(P):
+    """As the check is delivered: HARNESS_ANTIGRAVITY_STOP is not set, or has the value given."""
+
+    def __init__(self, name, *args, mode=None, **kwargs):
+        super().__init__("observed-" + name, *args, **kwargs)
+        self.mode(mode)
+
+    def mode(self, value):
+        if value is None:
+            self.env.pop("HARNESS_ANTIGRAVITY_STOP", None)
+        else:
+            self.env["HARNESS_ANTIGRAVITY_STOP"] = value
+
+    def would_hold(self, *parts, times=1, **over):
+        """The answer is {} each time and the log says "would hold"; returns that line without its time."""
+        before = len(self.decisions())
+        for _ in range(times):
+            assert self.hook("Stop", self.payload(**over)) == {}, "the default held the turn"
+        lines = [{k: v for k, v in d.items() if k != "ts"} for d in self.decisions()[before:]]
+        assert [d["verdict"] for d in lines] == ["would hold"] * times, lines
+        assert all(d == lines[0] for d in lines), ("repeated stops differ", lines)
+        assert lines[0]["order"] == GO, lines[0]
+        missing = [x for x in parts if x not in " ".join(lines[0]["items"])]
+        assert not missing, (missing, lines[0])
+        assert not list((self.side / "state" / "antigravity_stop").glob("count-*")), "a count file was written"
+        return lines[0]
+
+
+def test_default_an_open_task_is_logged_and_never_held():
+    p = Observed("open")
+    p.talk()
+    p.would_hold("S1", "T1", "T2", times=5)  # also the second and the fifth stop
+    p.talk(say="Tests: NOT_RUN.\n" + CLAIM)
+    p.would_hold("T1", "in your own message", "NOT_RUN")
+
+
+def test_default_all_done_but_not_closed_is_logged_and_never_held():
+    p = Observed("done", DONE)
+    p.talk()
+    p.would_hold("S1", "sprint-close", times=2)
+
+
+def test_default_a_stop_a_question_and_an_error_are_never_a_would_hold():
+    p = Observed("quiet")
+    for order in ("стоп", "ты всё сделал?"):
+        p.talk(order=order)
+        assert p.end() is None, order
+    p.talk()
+    for over in ({"terminationReason": "ERROR"}, {"error": "model request failed"},
+                 {"transcriptPath": str(p.side / "no-such.jsonl")}):
+        assert p.end(**over) is None, over
+    (p.repo / ".harness" / "ledger.json").write_text("{not json", encoding="utf-8")
+    assert p.end() is None
+    assert p.verdicts() == ["let go", "let go", "let go", "let go", "error", "error"], p.decisions()
+
+
+def test_default_an_unknown_value_holds_nobody():
+    p = Observed("unknown-value")
+    p.talk()
+    for value in ("", "on", "1", "true", "observe", "holding"):
+        p.mode(value)
+        p.would_hold("T1")
+    p.mode("hold")
+    held(p, "T1")  # the control
+
+
+def test_default_switched_off_writes_nothing():
+    p = Observed("switched-off")
+    p.talk()
+    for value in ("off", "0", "false", "OFF"):
+        p.mode(value)
+        assert p.end() is None, value
+    assert not (p.side / "state" / "antigravity_stop").exists(), p.decisions()
+
+
+def test_default_the_end_of_a_recorded_subagent_is_recorded():
+    p = Observed("child-end")
+    p.spawn(ag.CHILD, parent=CONV)
+    p.child_log(ag.CHILD, CONV, work=("view_file",))
+    assert not p.accepted()
+    assert p.end(ag.CHILD) is None
+    assert len(p.accepted()) == 1, p.runs()
+
+
 # ---------- AC7: the built copy ----------
 def test_ac7_the_built_antigravity_hooks_hold_the_turn():
     src = hv2.copy_source("agstop_build")
@@ -989,6 +1080,13 @@ def test_ac7_the_built_antigravity_hooks_hold_the_turn():
     held(p, "S1", "T1", "T2", "NOT_RUN")
     assert p.verdicts() == ["hold"] and not p.decisions()[0].get("problems"), p.decisions()
     assert "Traceback" not in p.err and "No module" not in p.err, p.err
+    d = Observed("built", hooks=built)  # the same built copy as it is delivered: no variable set
+    d.talk()
+    d.would_hold("S1", "T1", "T2", times=2)
+    registered = (built.parent / "hooks.json").read_text(encoding="utf-8")
+    assert "HARNESS_ANTIGRAVITY_STOP" not in registered, registered
+    d.options = ["--workspace-root", str(d.repo), "--rules-file", str(hv2.SRC / "harness" / "rules" / "CORE.md")]
+    d.would_hold("T1")  # with the options of the registered hook
 
 
 if __name__ == "__main__":
