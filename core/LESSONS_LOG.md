@@ -1908,3 +1908,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: one list had two uses, what to look at and what comes first, and only one of them was in mind. No test had two checked-out sprint branches.
 - Layer that caught it: all three reviewers of the fix.
 - Rule: before the order of a list is changed, look for every reader that takes the first match, and add a test with two candidates.
+
+## 2027-01-02 — HK-AGSTOP: resumed agents gave evidence that the ledger cannot use (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: test and review agents were continued by messages after each commit. Their work was done on the new commit, but the registry keeps the first start, so the ledger refused all of it and the closing round had to run again.
+- Root cause: the author took a resumed agent for a new run and did not try to record the evidence of the first one.
+- Layer that caught it: ledger.py verify.
+- Rule: after a product commit the closing tests and reviews are started as new agents; a resumed agent is for questions and for writing tests, not for evidence.

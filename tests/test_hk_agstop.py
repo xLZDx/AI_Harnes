@@ -545,6 +545,108 @@ def test_ac6_a_count_file_that_cannot_be_read_ends_the_turn_with_an_error():
     only_error(p, 2)
 
 
+# ---------- findings of the later review ----------
+def named_both(name, second=OTHER_SPRINT, say="Done for now."):
+    p = P(name, sprints=[sprint("S1", TWO), sprint("S2", second)])
+    p.talk(order="доведи S1 и S2 до слияния", say=say)
+    return p
+
+
+def test_both_named_sprints_are_listed():
+    held(named_both("both-named"), "S1", "T1", "T2", "S2", "U1", "U2")
+
+
+def test_a_named_sprint_that_can_only_wait_does_not_release_the_other():
+    p = named_both("both-blocked", (("U1", "todo", BLOCKED), ("U2", "todo", BLOCKED)))
+    held(p, "S1", "T1", "T2", absent=("U1", "U2"))
+
+
+def test_a_named_sprint_that_is_done_does_not_cut_the_holds_of_the_other():
+    p = named_both("both-done", (("U1", "done"), ("U2", "done")), say="Блокеры: EXTERNAL - x")
+    assert stops(p, 4) == [True, True, True, False]
+
+
+def test_the_latest_edit_moving_between_two_projects_is_no_progress():
+    a, b = P("move-a"), P("move-b", sprints=[sprint("S1", OTHER_SPRINT)])
+    edits, got = [edit(a.repo / "a.py")], []
+    for repo in (b.repo, a.repo, b.repo, a.repo):
+        edits.append(edit(repo / "a.py"))
+        a.talk(*edits)
+        got.append(bool(a.end()))
+    assert got == [True, True, True, False], got
+
+
+def test_a_head_that_git_cannot_tell_for_one_stop_is_no_progress():
+    p = P("head-gone")
+    p.talk()
+    ref = p.repo / ".git" / "refs" / "heads" / "sprint" / "s1"
+    sha = ref.read_bytes()
+    got = [bool(p.end())]
+    ref.write_text("junk\n", encoding="utf-8")
+    got.append(bool(p.end()))
+    assert any("git rev-parse" in x for x in p.decisions()[-1]["problems"]), p.decisions()  # it did fail
+    ref.write_bytes(sha)
+    got += stops(p, 2)
+    assert got == [True, True, True, False], got
+
+
+def test_a_workspace_that_is_not_there_is_incomplete():
+    p = P("no-workspace")
+    p.talk()
+    missing = str(p.side / "not-there")
+    assert p.end(cwd=missing, workspacePaths=[missing]) is None
+    payload = p.payload()
+    del payload["cwd"], payload["workspacePaths"]
+    assert p.hook("Stop", payload) == {}
+    assert p.verdicts() == ["incomplete", "incomplete"], p.decisions()
+
+
+def unanswered(p, before):
+    """The operator's order again, after an earlier answer, with no answer yet in the log."""
+    p.write_log([user(GO), {**ag.FINAL, "content": before}, user(GO)], CONV)
+
+
+def test_a_blocker_of_the_turn_before_does_not_count():
+    p = P("old-blocker")
+    unanswered(p, "Блокеры: OPERATOR - x")
+    assert stops(p, 4) == [True, True, True, False]
+
+
+def test_a_closing_claim_of_the_turn_before_does_not_count():
+    p = nothing_open("old-claim")
+    unanswered(p, "Tests: NOT_RUN.\n" + CLAIM)
+    released(p)
+    assert p.verdicts() == ["pass"], p.decisions()
+
+
+def test_an_unread_line_and_no_message_in_the_payload_lets_go():
+    p = P("unread-last")
+    p.talk()
+    rows = [json.dumps(r, ensure_ascii=False) for r in (user(GO), ag.FINAL)]
+    p.log_path(CONV).write_text(f"{rows[0]}\n{{damaged\n{rows[1]}\n", encoding="utf-8")
+    held(p, "T1")  # the control: the payload says what the last message is
+    payload = p.payload()
+    del payload["lastUserInput"]
+    assert p.hook("Stop", payload) == {}
+    assert p.verdicts()[-1] == "incomplete", p.decisions()
+
+
+def test_a_lone_surrogate_in_an_open_item_holds_and_the_log_stays_readable():
+    p = nothing_open("surrogate")
+    p.talk(say="Tests: NOT_RUN \ud83d\n" + CLAIM)
+    assert "NOT_RUN" in (p.end() or ""), p.decisions()
+    assert p.verdicts() == ["hold"], p.decisions()
+
+
+def test_an_end_of_a_subagent_that_cannot_be_recorded_is_logged():
+    p = P("end-lost")
+    p.spawn(ag.CHILD, parent=CONV)
+    p.child_log(ag.CHILD, CONV, work=("view_file",))
+    (p.side / "state" / "agents" / "active.json").write_text("{damaged", encoding="utf-8")
+    assert p.end(ag.CHILD) is None
+    assert "subagent end not recorded" in p.verdicts(), p.decisions()
+
+
 # ---------- AC7: the built copy ----------
 def test_ac7_the_built_antigravity_hooks_hold_the_turn():
     src = hv2.copy_source("agstop_build")

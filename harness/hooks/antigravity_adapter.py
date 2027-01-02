@@ -508,7 +508,10 @@ def adapt(event: str, payload: Any, workspace_root: Path | None = None,
     if event == "Stop":  # the recorded run decides, not the folder the subagent ended in
         try:
             _stop(payload)
-        except Exception as exc:  # the agent state is not readable; hold_reason meets the same error and logs it
+        except Exception as exc:
+            _visibility()
+            from antigravity_stop import log
+            log({"verdict": "subagent end not recorded", "why": f"{type(exc).__name__}: {exc}"[:200]})
             _warn(f"the end of a subagent was not recorded ({type(exc).__name__})")
         return _hold_turn(payload, workspace_root)
     if workspace_root is not None:

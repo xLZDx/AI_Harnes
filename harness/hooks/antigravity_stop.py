@@ -10,7 +10,7 @@ turn end. So a ban, a stop or a limit can never be missed; the price is that an 
 
 After such an order a turn is held when (1) the sprint of this conversation has an open task that is not validly blocked,
 or all its tasks are done and it is not closed, or (2) the message says that nothing is left beside an open item of its own.
-The sprint: in each project of the workspace or of an edited file, the open one that the order names, else the one whose
+The sprint: in each project of the workspace or of an edited file, every open one that the order names, else the one whose
 branch is checked out there, else the one named last in a ledger or commit command of the conversation, else the only one.
 Never held: a subagent, a failed or cancelled turn, background work (`fullyIdle` false), a subagent that still runs.
 At most MAX_HOLDS holds without progress since the operator's message (one, when the message names a blocker that the
@@ -93,7 +93,7 @@ def log(rec: dict) -> None:
     except OSError:
         pass  # another process has it open; the next call tries again
     try:
-        with (_state() / "decisions.jsonl").open("a", encoding="utf-8") as fh:
+        with (_state() / "decisions.jsonl").open("a", encoding="utf-8", errors="backslashreplace") as fh:
             fh.write(line + "\n")
     except OSError as exc:
         print(f"antigravity_stop: decision not logged ({type(exc).__name__}): {line[:600]}", file=sys.stderr)
@@ -136,6 +136,7 @@ def read_log(path: str) -> dict:
             rows += bool(row)
             kind = row.get("type")
             if kind == "USER_INPUT":
+                out["message"] = ""  # the answer before it is not the one of this turn
                 text = _request(row.get("content"))
                 if not text.startswith(OWN_OPENING):  # should the client write a hold down as a message of the user
                     out["inputs"].append(text)
@@ -207,8 +208,12 @@ def _folders(edits: list[str], homes: list[str], deadline: float, problems: list
                     d = d.parent
                 if d.is_absolute() and d.parent != d:
                     out.setdefault(str(d))
+                if group is homes and str(d) != str(Path(p)):
+                    problems.append(f"{p}: the folder of the workspace does not exist")
             except OSError as exc:  # no access, or an unreachable share
                 problems.append(f"{p}: {type(exc).__name__}")
+    if not out:
+        problems.append("no folder of the workspace or of an edited file is known")
     return list(out)
 
 
@@ -220,24 +225,22 @@ def _git(folder: str, args: list[str], problems: list[str]) -> str:
     return r.stdout.strip()
 
 
-def _named_last(sprints: list[dict], commands: list[str]) -> dict | None:
-    """The sprint whose own id or task id stands in the latest of these commands."""
+def _named(sprints: list[dict], text: str) -> list[dict]:
+    """The sprints whose own id or task id stands in the text, in the order of the text, each once."""
     owner = {str(i): s for s in sprints for i in [s["id"], *(t["id"] for t in s.get("tasks") or [])]}
-    for command in reversed(commands):
-        for word in reversed(re.findall(r"[\w.-]+", command)):
-            if word.rstrip(".") in owner:
-                return owner[word.rstrip(".")]
-    return None
+    found = [owner[w] for w in (word.rstrip(".") for word in re.findall(r"[\w.-]+", text)) if w in owner]
+    return [s for k, s in enumerate(found) if s not in found[:k]]
 
 
-def _sprint_of(path: Path, heads: dict[str, str], request: str, commands: list[str], problems: list[str]) -> dict | None:
-    """The open sprint of this ledger that the conversation is about; see the module text for the choice."""
+def _sprints_of(path: Path, heads: dict[str, str], request: str, commands: list[str], problems: list[str]) -> list[dict]:
+    """The open sprints of this ledger that the conversation is about: all that the order names, else one; see the module text."""
     sprints = json.loads(_retried(lambda: path.read_text(encoding="utf-8")))["sprints"]
     unclosed = [s for s in sprints if s.get("state") != "closed"]
-    if not _named_last(unclosed, [request]) and _named_last(sprints, [request]):
-        return None  # an order for a finished sprint is none for the next one
-    hit = (_named_last(unclosed, [request]) or next((s for b in heads for s in unclosed if s.get("branch") == b), None)
-           or _named_last(unclosed, commands) or (unclosed[0] if len(unclosed) == 1 else None))
+    if _named(sprints, request):
+        return _named(unclosed, request)  # an order for a finished sprint is none for the next one
+    hit = (next(([s] for b in heads for s in unclosed if s.get("branch") == b), None)
+           or next((named[-1:] for c in reversed(commands) if (named := _named(unclosed, c))), None)
+           or (unclosed if len(unclosed) == 1 else []))
     if unclosed and not hit:
         problems.append(f"{path.parent.parent.name}: {len(unclosed)} open sprints, none is known to be of this conversation")
     return hit
@@ -245,7 +248,8 @@ def _sprint_of(path: Path, heads: dict[str, str], request: str, commands: list[s
 
 def find_sprints(facts: dict, request: str, homes: list[str], deadline: float, problems: list[str],
                  broken: list[str]) -> list[tuple[Path, dict, str]]:
-    """[(project, its sprint of this conversation, HEAD of a work copy of it)]. broken: the ledgers that are damaged; one of
+    """[(project, a sprint of this conversation, HEAD of its work copy or "" when unknown)], sorted, so that the order of the
+    edits does not look like progress. broken: the ledgers that are damaged; one of
     them does not keep the others from being checked."""
     ledgers: dict[str, tuple[Path, dict[str, str]]] = {}  # file -> (file, {branch: HEAD})
     for folder in _folders(facts["edits"], homes, deadline, problems):
@@ -265,15 +269,15 @@ def find_sprints(facts: dict, request: str, homes: list[str], deadline: float, p
     found = []
     for path, heads in ledgers.values():
         try:
-            hit = _sprint_of(path, heads, request, facts["commands"], problems)
-            if hit:
+            hits = _sprints_of(path, heads, request, facts["commands"], problems)
+            for hit in hits:
                 sprint_item(path.parent.parent, hit)  # a sprint that cannot be shown is a damaged one too
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             broken.append(f"{path}: {type(exc).__name__}: {exc}"[:200])
             continue
-        if hit:
-            found.append((path.parent.parent, hit, heads.get(str(hit.get("branch"))) or "".join(list(heads.values())[:1])))
-    return found
+        every = "" if "" in heads.values() else ",".join(sorted(set(heads.values())))
+        found += [(path.parent.parent, hit, heads.get(str(hit.get("branch")), every)) for hit in hits]
+    return sorted(found, key=lambda f: (str(f[0]), str(f[1]["id"])))
 
 
 def _is_open(task: dict) -> bool:
@@ -306,8 +310,9 @@ def _limit(message: str, tasks_open: bool) -> int:
     return 1 if said and (not tasks_open or said[-1].upper() == "OPERATOR") else MAX_HOLDS
 
 
-def _hold(conversation: str, signature: str, order: str, limit: int) -> bool:
-    """Count this hold; False when the turn has to be let go. Two Stop events of ONE conversation at the same moment can
+def _hold(conversation: str, signature: str, heads: str, order: str, limit: int) -> bool:
+    """Count this hold; False when the turn has to be let go. heads: the commits, "" when git did not tell them, which is no
+    progress. Two Stop events of ONE conversation at the same moment can
     lose a count; the limits hold all the same."""
     now = time.time()
     path = _state() / ("count-" + hashlib.sha256(conversation.encode("utf-8")).hexdigest()[:24] + ".json")
@@ -318,10 +323,11 @@ def _hold(conversation: str, signature: str, order: str, limit: int) -> bool:
         if not isinstance(exc, FileNotFoundError):
             log({"verdict": "count damaged", "conversation": conversation, "why": type(exc).__name__})
         rec, same, held = {}, 0, []
-    same = same + 1 if rec.get("sig") == signature and rec.get("order") == order else 1
+    heads = heads or str(rec.get("heads") or "")
+    same = same + 1 if (rec.get("sig"), rec.get("order")) == (signature, order) and rec.get("heads") in (heads, "") else 1
     go_on = same <= limit and len(held) < MAX_PER_HOUR
     held += [now] if go_on else []
-    _agentio.atomic_write_text(path, json.dumps({"sig": signature, "same": same, "order": order, "held": held}))
+    _agentio.atomic_write_text(path, json.dumps({"sig": signature, "heads": heads, "same": same, "order": order, "held": held}))
     for old in _state().glob("count-*.json"):
         try:
             if now - old.stat().st_mtime > KEEP_S:
@@ -347,6 +353,8 @@ def _check(payload: dict) -> str | None:
     request = _last_request(payload, facts["inputs"])
     if not request:
         return let_go("the operator's last message was not found", "incomplete")
+    if facts["unread"] and not payload.get("lastUserInput"):  # a later message can stand in the line that was not read
+        return let_go("the operator's last message is not certain", "incomplete")
     if not is_order(request):
         return let_go("the last message is no plain order to go on")
     if facts["waits"] or _child_runs(conversation):
@@ -362,8 +370,9 @@ def _check(payload: dict) -> str | None:
     finally:
         rules_gate._push_deadline.clear()
     items = [(item, head) for root, sprint, head in sprints if (item := sprint_item(root, sprint))]
-    signature = [part for pair in items for part in pair]  # a new commit or a task state is progress
     texts = [item for item, _ in items]
+    signature = list(texts)  # a task state is progress, and so is a new commit
+    heads = "|".join(head for _, head in items) if all(head for _, head in items) else ""
     if claim.CLAIM_RE.search(facts["message"]):
         said = re.sub(r"не\s+осталось", "", claim.CLAIM_RE.sub("", facts["message"]), flags=re.IGNORECASE)
         phrases = claim.open_phrase_lines(said)
@@ -374,7 +383,7 @@ def _check(payload: dict) -> str | None:
                       problems=(broken + problems)[:6])
     order = f"{len(facts['inputs'])}:{hashlib.sha256(request.encode('utf-8')).hexdigest()[:16]}"  # a new message counts anew
     tasks_open = any(_is_open(t) for _, sprint, _ in sprints for t in sprint.get("tasks") or [])
-    if not _hold(conversation, "|".join(signature), order, _limit(facts["message"], tasks_open)):
+    if not _hold(conversation, "|".join(signature), heads, order, _limit(facts["message"], tasks_open)):
         return let_go("held often enough", "released", items=texts, problems=(broken + problems)[:6])
     log({"verdict": "hold", "conversation": conversation, "items": texts, "problems": (broken + problems)[:6]})
     return (OWN_OPENING + " | ".join(texts) + ".\n"
