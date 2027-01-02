@@ -2746,3 +2746,5 @@ HK-STOP, internal review of abc2af2: reliability-reviewer APPROVE (2 MINOR), cod
 - a block whose brace touches the command (`{git commit ...}`) and `$o=python ...` are read;
 - a command is read for one shell again: PowerShell on Windows, bash when PowerShell would refuse it or it holds the bash form of an escaped apostrophe. Reading both had made printed backticks count as work. Commands for other shells inside it are read for that shell;
 - a report counts as the thing asked for only when it is what the verb asks for ("закончи задачу по статусу" is an order); nesting deeper than three levels is recorded as unread; a message counts as already logged only when it is the same or a long copy cut short.
+
+HK-STOP, internal review of 4c6d5d4: reliability-reviewer APPROVE (2 MINOR), code-reviewer and silent-failure-hunter CHANGES with the same MAJOR: "finish this task, do not start the next task" was no stop. Fixed: a ban on the next or another task is a stop; only a ban on the next sprint, after an order for this one, leaves the order standing. Also: `if($?){git ...` without a blank, "status report" and "list" as what a verb asks for.

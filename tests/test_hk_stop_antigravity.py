@@ -935,5 +935,41 @@ def test_last_a_message_that_quotes_the_logged_order_is_a_new_turn():
     released(p, lastUserInput="объясни, что значит продолжай")
 
 
+# ---------- review of 4c6d5d4: "finish this one, not the next one", braces glued to a condition ----------
+def test_4c6d5d4_finish_this_task_and_take_no_other_is_a_pause():
+    g = gate()
+    wrong = [(t, g.orders(t)) for t in ("закончи эту задачу, не начинай следующую задачу",
+                                        "закончи задачу и не продолжай следующую",
+                                        "закончи задачу HK-STOP-1, не продолжай другие задачи",
+                                        "finish this task, then do not continue to the next task",
+                                        "finish this task, don't start another one",
+                                        "finish task 1. Do not continue with the other tasks")
+             if g._let_go([t], True) != "paused"]
+    assert not wrong, ("(message, orders): not a pause", wrong)
+
+
+def test_4c6d5d4_finish_the_sprint_and_take_no_other_stays_a_go_on_order():
+    g = gate()
+    wrong = [(t, g.orders(t), g._let_go([t], True))
+             for t in ("закончи этот спринт, не начинай следующий",
+                       "finish the sprint, don't start the next sprint",
+                       "finish this sprint, do not go on to the next one",
+                       "закончи все задачи спринта, не начинай следующий спринт")
+             if g.orders(t) != ("order", True) or g._let_go([t], True)]
+    assert not wrong, ("(message, orders, let go): not a go-on order", wrong)
+    wrong = [(t, g.orders(t)) for t in ("complete the status report for the sprint, change nothing",
+                                        "заверши список открытых задач") if g.orders(t)[1]]
+    assert not wrong, ("taken as a go-on order", wrong)
+
+
+def test_4c6d5d4_a_brace_glued_to_its_condition():
+    work_of = gate().work_of
+    cases = [('if($?){git commit -m "x" -m "Task: A"}', [("A", "", True)]),
+             ('if ($?){git commit -m "x" -m "Task: T-1"}', [("T-1", "", True)]),
+             ('if ($?){ git commit -m "Task: B" }', [("B", "", True)])]
+    wrong = [(c, got) for c, want in cases if (got := work_of(c)) != want]
+    assert not wrong, wrong
+
+
 if __name__ == "__main__":
     sys.exit(hv2.run_all(globals(), workers=10))

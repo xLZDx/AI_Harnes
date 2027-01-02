@@ -58,9 +58,11 @@ ORDER_RE = re.compile(_FILLER + r"(?:закончи(?:те|ть|м)?|закан�
 # A wish for a report is no order to go on ("сделай сводку по спринту"), and only these verbs stand above "change nothing".
 SPRINT_VERB_RE = re.compile(_FILLER + r"(?:закон|заканч|додел|заверш|закр|возьм|начн|начин|реализ|слей|finish|complete|close|start|take|implement|merge|ship)\w*", re.IGNORECASE)
 REPORT_RE = re.compile(r"сводк|отч[её]т|репорт|итог|обзор|список|статус|summar|report|overview|\blist\b|status", re.IGNORECASE)
-REPORT_OBJECT_RE = re.compile(r"\s+(?:(?:the|a|an|this|sprint|task|short|final|кратк\w+|этот|эту|итогов\w+)\s+){0,3}"
-                              r"(?:сводк|отч[её]т|репорт|обзор|summar|report|overview|list\b)", re.IGNORECASE)
+REPORT_OBJECT_RE = re.compile(r"\s+(?:(?:the|a|an|this|sprint|task|short|final|status|open|открыт\w+|кратк\w+|этот|эту|итогов\w+)\s+){0,3}"
+                              r"(?:сводк|отч[её]т|репорт|обзор|статус|список|итог|summar|report|overview|status\b|list\b)", re.IGNORECASE)
 SPRINT_WORD_RE = re.compile(r"спринт|задач|вс[её]\b|sprint|\btasks?\b|\ball\b", re.IGNORECASE)
+TASK_WORD_RE = re.compile(r"задач|\btasks?\b", re.IGNORECASE)
+SPRINT_NAME_RE = re.compile(r"спринт|sprint", re.IGNORECASE)
 LATER_RE = re.compile(r"(?:\s+[\w-]+){0,3}?\s+(?:завтра|позже|потом|tomorrow|later)\b", re.IGNORECASE)  # right after the verb
 PAUSE_RE = re.compile(_FILLER + r"(?:(?:стоп|стой|пауза|остановись|остановитесь|останавливайся|остановиться|прекрати|подожди|хватит|достаточно|stop|pause|wait)"
                       r"(?:\s+(?:now|here|today|it|immediately|right\s+now|hook|хук|уже|пока|сейчас|немедленно|тут|здесь|на\s+(?:сегодня|этом)))*"
@@ -68,6 +70,7 @@ PAUSE_RE = re.compile(_FILLER + r"(?:(?:стоп|стой|пауза|остан�
                       r"спринт)\b.*)?"
                       r"|останови(?:те)?\s+(?:работу|спринт|вс[её])\b.*|не\s+(?:надо\s+)?(?:продолжай|продолжать)\b.*|(?:do\s+not|don['’]t)\s+(?:continue|go\s+on)\b.*"
                       r"|не\s+работай(?:\s+(?:сейчас|сегодня|больше))?|(?:do\s+not|don['’]t)\s+work(?:\s+(?:now|today|any\s?more))?"
+                      r"|не\s+(?:надо\s+)?(?:начинай|начинать|бери|брать)\b.*\b(?:следующ|друг)\w*\b.*|(?:do\s+not|don['’]t)\s+(?:start|take)\b.*\b(?:next|another|other)\b.*"
                       r"|(?:больше\s+)?ничего\s+(?:больше\s+)?не\s+делай\b.*|(?:do\s+not|don['’]t)\s+do\s+anything\b.*)\s*",
                       re.IGNORECASE | re.DOTALL)
 NOT_NEXT_RE = re.compile(_FILLER + r"(?:не\s+(?:надо\s+)?(?:продолжай|продолжать|начинай|начинать|бери)|(?:do\s+not|don['’]t)\s+(?:continue|go\s+on|start))\b.*\b(?:следующ\w*|друг(?:ой|ую|ие|им)|next|another|other)\b", re.IGNORECASE | re.DOTALL)
@@ -185,10 +188,11 @@ def _work(command: str, here: str, depth: int, shell: str) -> list[tuple[str, st
     for segment in rules_gate.split_segments(text):
         part: list[str] = []
         for raw, word in [*zip(rules_gate.RAW_TOKEN_RE.findall(segment), rules_gate.tokenize(segment)), ("{", "{")]:
-            if raw in ("{", "}") or re.match(r"\{[\w&$]", raw):  # a block: `if ($?) { git commit ... }`, also `{git`
+            brace = re.match(r"(?:[^\"'{]*\))?\{(?=[\w&$]|$)", raw)
+            if raw == "}" or brace:  # a block: `if ($?) { git commit ... }`, also `{git` and `if($?){git`
                 found, here = _runs(rules_gate.clean_tokens(rules_gate.strip_case(part)), here, depth)
                 out += [w for w in found if w not in out]
-                part, word = [], word[1:]
+                part, word = [], word[brace.end() if brace else 1:]
             if raw.endswith("}") and "{" not in raw:
                 word = word.rstrip("}").rstrip("\"'")
             if word:
@@ -201,6 +205,8 @@ def _work(command: str, here: str, depth: int, shell: str) -> list[tuple[str, st
 def work_of(command: str) -> list[tuple[str, str, bool]]:
     """[(task or sprint id or "", folder or "", is a commit)] of what this command runs: ledger commands on a task and git
     commits. It is read as the gate reads it, so a command that is only quoted, printed or commented is no work."""
+    if "ledger.py" not in command and "commit" not in command:
+        return []
     command = rules_gate.own_marks(command)
     bash = os.name != "nt" or "'\\''" in command or not rules_gate.shell_text(command, "ps")  # written for bash
     out = _work(command, "", 0, "bash" if bash else "ps")
@@ -292,15 +298,16 @@ def _sprint_work(clause: str) -> bool:
 def orders(text: str) -> tuple[str, bool]:
     """(the last word of the operator's message: "order" to work, "pause" or "", is it an order to go on with the sprint or
     its tasks): "finish this and then stop" is a pause, "stop the server and continue" an order."""
-    last, onward, ordered = "", False, False
+    last, onward, sprint = "", False, False  # sprint: an order so far names the sprint itself
     for clause in _clauses(text):
-        if ordered and NOT_NEXT_RE.match(clause):
+        names_sprint = bool(SPRINT_NAME_RE.search(clause))
+        if sprint and NOT_NEXT_RE.match(clause) and (names_sprint or not TASK_WORD_RE.search(clause)):
             continue  # "finish this sprint, do not go on to the next one": the order stands
         if PAUSE_RE.fullmatch(clause):
             last, onward = "pause", False
         elif not text.endswith("?") and (found := GO_ON_RE.match(clause) or ORDER_RE.match(clause)):
             if not LATER_RE.match(clause, found.end()):
-                last, ordered = "order", True
+                last, sprint = "order", sprint or names_sprint
                 onward = onward or bool(GO_ON_RE.match(clause) or _sprint_work(clause))
     return last, onward
 
