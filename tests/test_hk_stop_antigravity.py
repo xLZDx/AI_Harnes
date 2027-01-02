@@ -599,5 +599,188 @@ def test_ac5_parallel_conversations_keep_their_own_counts():
     assert not p.errors(), p.errors()
 
 
+# ---------- GPT-PM F01..F04: whose words decide, what is work, failed git calls ----------
+def wrong_ends(messages, want):
+    """The messages for which "the turn may end" is not `want`, in a conversation that did work in this turn."""
+    g = gate()
+    return [m for m in messages if bool(g._let_go([g._request(m)], True)) != want]
+
+
+def test_f01_listed_pauses_and_orders():
+    assert not (w := wrong_ends(["Stop after this commit.", "Please stop for the rest of today.",
+                                 "For now, stop working.", "Остановись после этого коммита", "на сегодня хватит",
+                                 "Стоп, продолжим завтра"], True)), ("not taken as a pause", w)
+    assert not (w := wrong_ends(["do not stop", "не останавливайся", "stop the server and continue the sprint",
+                                 "wait for CI and finish the sprint"], False)), ("taken as a pause", w)
+
+
+def test_f01_other_ordinary_ways_to_say_stop():
+    assert not (w := wrong_ends([
+        "Стой", "Остановись уже.", "Немедленно остановись", "ничего не делай", "Больше ничего не делай",
+        "Не надо продолжать", "Можешь остановиться.", "Stop it.", "Stop right now.", "Stop immediately.",
+        "You can stop now.", "I want you to stop.", "Don't do anything else."], True)), ("not taken as a pause", w)
+
+
+def test_f01_a_stop_that_follows_an_order_in_the_same_message():
+    assert not (w := wrong_ends(["Доделай HK-STOP-2 и остановись", "Исправь это, потом стоп",
+                                 "Finish this task and then stop.", "Fix the test, then stop for today."],
+                                True)), ("the stop is lost behind the order", w)
+
+
+def test_f01_words_that_are_no_pause():
+    assert not (w := wrong_ends(["Остановись на втором варианте", "Don't work on main directly, use a branch"],
+                                False)), ("taken as a pause", w)
+
+
+def test_f02_listed_orders_and_questions():
+    orders = gate().orders
+    for text in ("продолжай", "finish the HK-STOP-2 tasks", "закончи, пожалуйста, текущий спринт"):
+        assert orders(text)[1], text
+    for text in ("Explain the architecture of this repository.", "Summarize the current implementation.",
+                 "Explain how to continue the sprint", "дай репорт"):
+        assert orders(text) == ("", False), text
+    for text, want in (("исправь опечатку в README", ("order", False)),
+                       ("Доделай HK-STOP-2 и остановись", ("pause", False)),
+                       ("stop the server and continue the sprint", ("order", True)),
+                       ("продолжай завтра", ("", False))):
+        assert orders(text) == want, (text, orders(text), want)
+
+
+def test_f02_other_ordinary_orders_to_go_on():
+    orders = gate().orders
+    missed = [t for t in ("Давай продолжим спринт", "Доделывайте спринт", "Заканчивай спринт",
+                          "Сначала доделай задачи", "Carry on with the sprint.", "Let's continue.",
+                          "I want you to finish the sprint.",
+                          "Finish the sprint today so we can release tomorrow.") if not orders(t)[1]]
+    assert not missed, ("not taken as an order to go on", missed)
+
+
+def test_f02_the_current_request_decides_end_to_end():
+    p = P("request")
+    earlier = [user("continue the sprint"), ag.planner(edit(p.wt / "a.py"))]
+    wrong = []
+    for text in ("Explain the architecture of this repository.", "Summarize the current implementation.",
+                 "Explain how to continue the sprint", "дай репорт"):
+        p.chat(*earlier, user(text), say="Tests: NOT_RUN.\n" + CLAIM)
+        if p.end() is not None:
+            wrong.append(("held", text))
+    for text in ("продолжай", "finish the HK-STOP-2 tasks", "закончи, пожалуйста, текущий спринт"):
+        p.chat(*earlier, user(text))
+        reason = p.end()
+        if not reason or "S1" not in reason:
+            wrong.append(("released", text))
+    other = hv2.mk_repo("stop-readme")
+    fix = user("исправь опечатку в README")
+    p.chat(*earlier, fix, ag.planner(edit(other / "README.md")))
+    if p.end() is not None:
+        wrong.append(("held", "an edit in another repository"))
+    p.chat(*earlier, fix, ag.planner(edit(p.wt / "a.py")))
+    if p.end() is None:
+        wrong.append(("released", "an edit on sprint/s1 in this turn"))
+    assert not wrong and not p.errors(), (wrong, p.errors())
+
+
+NO_WORK = ("echo 'python D:/x/.harness-tools/ledger.py start T1'",
+           "Write-Output 'git commit -m \"Task: T1\"'",
+           'echo "git commit -m done"',
+           "git status  # python ledger.py start T1",
+           "cat > notes.md <<'EOF'\npython ledger.py start T1\ngit commit -m \"Task: T1\"\nEOF",
+           'git log --grep="Task: T1"')
+
+
+def test_f03_quoted_printed_and_commented_commands_are_no_work():
+    work_of = gate().work_of
+    wrong = [(c, work_of(c)) for c in NO_WORK if work_of(c)]
+    assert not wrong, wrong
+
+
+def test_f03_real_forms_are_work():
+    work_of = gate().work_of
+    led = "D:/x/.harness-tools/ledger.py"
+    one = [("T1", "D:/x", False)]
+    commit = [("T1", "D:/x", True)]
+    cases = [(f"python {led} start T1", one),
+             (f'& python "{led}" start T1', one),
+             (f"env A=1 python {led} verify T1 --result pass", one),
+             (f"timeout 60 python -X utf8 {led} review T1", one),
+             ("cd D:/x && python .harness-tools/ledger.py start T1", one),
+             ('git -C D:/x commit -m "Work." -m "Task: T1"', commit),
+             ('cd D:/x; git commit -m "Work." -m "Task: T1"', commit),
+             ("cd D:/x && git commit -F - <<'EOF'\nWork.\n\nTask: T1\nEOF", commit),
+             ('cd D:/x && git commit -m "$(cat <<\'EOF\'\nWork.\n\nTask: T1\nEOF\n)"', commit),
+             ('git -C D:/a commit -m "One." -m "Task: A-1" && git -C D:/b commit -m "Two." -m "Task: B-1"',
+              [("A-1", "D:/a", True), ("B-1", "D:/b", True)])]
+    wrong = []
+    for command, want in cases:
+        got = [(i, place.replace("\\", "/"), c) for i, place, c in work_of(command)]
+        if got != want:
+            wrong.append((command, got))
+    assert not wrong, wrong
+
+
+def test_f03_end_to_end():
+    p = P("workof")
+    p.talk(*[run(c) for c in NO_WORK])
+    released(p)
+    for command in (f'& python "{p.repo.as_posix()}/.harness-tools/ledger.py" start T1',
+                    f"cd '{p.repo.as_posix()}' && git commit -F - <<'EOF'\nWork.\n\nTask: T1\nEOF"):
+        p.talk(run(command))
+        held(p, "T1")
+
+
+SHIM = """import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import _agentio, antigravity_adapter
+real = _agentio.run_git
+def fake(args, cwd=None, timeout=None):
+    if list(args)[-2:] == ["rev-parse", "HEAD"]:
+        return subprocess.CompletedProcess(args, 128, "", "fatal: ambiguous argument 'HEAD': unknown revision")
+    return real(args, cwd=cwd, timeout=timeout)
+_agentio.run_git = fake
+sys.exit(antigravity_adapter.main(["Stop"]))
+"""
+
+
+def test_f04_a_failed_head_or_branch_lookup_is_a_problem():
+    def check(kind):
+        p = P("head-" + kind)
+        p.talk(start("T1") if kind == "id" else edit(p.wt / "a.py"))
+        if kind == "fake":
+            shim = p.side / "shim.py"
+            shim.write_text(SHIM, encoding="utf-8")
+            r = subprocess.run([ag.PY, "-I", "-X", "utf8", str(shim), str(ag.HOOKS)], input=json.dumps(p.payload()),
+                               capture_output=True, text=True, encoding="utf-8", env=p.env, timeout=60)
+            assert r.returncode == 0 and json.loads(r.stdout).get("decision") == "continue", (r.stdout, r.stderr)
+        else:
+            (p.repo / ".git" / "refs" / "heads" / "sprint" / "s1").write_text("junk\n", encoding="utf-8")
+            assert bool(p.end()) == (kind == "id"), (kind, p.decisions())
+        last = p.decisions()[-1]
+        assert last["verdict"] == ("incomplete" if kind == "edit" else "hold"), (kind, last)
+        assert any("git rev-parse" in x for x in last.get("problems") or []), (kind, last)
+
+    ag.each(("edit", "id", "fake"), check)
+
+
+def test_f04_a_folder_outside_git_is_no_problem():
+    p = P("outside")
+    p.talk(edit(p.side / "note.txt"))
+    released(p)
+    last = p.decisions()[-1]
+    assert last["verdict"] == "pass" and not last.get("problems"), last
+
+
+def test_f01_long_operator_messages_are_read_in_time():
+    g = gate()
+    slow = []
+    for name, unit in (("blanks", " "), ("please", "please "), ("dash", "-")):
+        for start_of in ("x", "stop "):
+            began = time.perf_counter()
+            g._let_go([g._request(start_of + unit * 20000 + "x")], True)
+            took = time.perf_counter() - began
+            if took >= 4:
+                slow.append((start_of + " + 20000 x " + name, round(took, 1)))
+    assert not slow, ("(input, seconds)", slow)
+
+
 if __name__ == "__main__":
     sys.exit(hv2.run_all(globals(), workers=10))

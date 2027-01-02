@@ -1844,3 +1844,11 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: two neighbouring parts of the pattern could both take a hyphen, and the Stop check was not thought of as a guard.
 - Layer that missed it: author and two review rounds; the third round saw it, a measurement proved it.
 - Rule: before the commit run every compiled pattern of a changed hook over long repeats of single characters and of its own words with one script, not only the patterns that look dangerous.
+
+## 2027-01-02 — HK-STOP: a gate that pushes an agent on needs the present order, not the history (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: three internal rounds tuned phrases; GPT-PM found that an old edit on a sprint branch made the gate answer "explain this" with "take the next task", and that a quoted command counted as work although the same sprint had built a reader for exactly that.
+- Root cause: the check asked "did this conversation ever work on a sprint", not "was the agent told to work on it now".
+- Layer that missed it: author and internal reviewers; they judged the phrases one by one.
+- Rule: a mechanism that makes an agent act without being asked names the order it acts on, and has a test where the last order is something else.
