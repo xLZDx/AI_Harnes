@@ -42,14 +42,15 @@ CHILD_MAX_AGE_S = 30 * 60  # a subagent without a recorded end is taken for runn
 EDIT_TOOLS = ("write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content")
 PATH_ARGS = ("Path", "TargetFile", "AbsolutePath")
 SPRINT_RE = re.compile(r"ledger\.py[\"']?\s+(?:sprint-regression\s+|approve\b[^;&|\n]*?--sprint[ =])[\"']?([\w.-]+)")
-LEDGER_PATH_RE = re.compile(r"([A-Za-z]:[\\/][^\"'\n;|&]*?)[\\/](?:\.harness-tools|tools)[\\/]ledger\.py")
+LEDGER_PATH_RE = re.compile(r"([A-Za-z]:[\\/][^\"'\n;|&]{0,240}?)[\\/](?:\.harness-tools|tools)[\\/]ledger\.py")
 _FOLDER = r"\s+(\"[^\"\n]+\"|'[^'\n]+'|[^\s;&|]+)"
-CD_RE = re.compile(r"(?:^|[;&|\n]\s*)(?:cd(?:\s+/d)?|pushd|Set-Location|sl)" + _FOLDER)
+CD_RE = re.compile(r"(?:^|[;&|\n])[ \t]*(?:cd(?:\s+/d)?|pushd|Set-Location|sl)" + _FOLDER)
 GIT_C_RE = re.compile(r"\bgit(?:\.exe)?\s+-C" + _FOLDER)
 PAUSE_RE = re.compile(r"(?:(?:пожалуйста|please|ну)\W+)?(?:стоп|пауза|остановись|останови\s+работу|прекрати|подожди|не\s+продолжай|stop|pause|wait)"
                       r"(?:\s+(?:working|work|now|here|for\s+now|for\s+today|пока|сейчас|на\s+сегодня|работу|хук|hook|please|пожалуйста))*\s*(?:[.,!:;…—-]|$)", re.IGNORECASE)
-GO_ON_RE = re.compile(r"продолж|довед|\bcontinue|\bgo\s+on|\b(?:закончи(?:ть)?|доделай|доделать|заверши(?:ть)?|закрой|закрыть|finish|complete|close)\W+(?:[\w-]+\W+){0,3}?"
-                      r"(?:спринт|задач|вс[её]\b|sprint|tasks?\b)", re.IGNORECASE)  # stands above "change nothing in X"
+GO_ON_RE = re.compile(r"продолж|довед|\bcontinue|\bgo\s+on|\b(?:закончи(?:те|ть|м)?|доделай(?:те)?|доделать|заверш(?:и(?:те|ть)?|ай(?:те)?)|закрой(?:те)?|"
+                      r"закрыть|finish|complete|close(?=\s+(?:the|this|all|our|every)\b))[ \t,:]+(?:\w+[ \t,:-]+){0,3}?(?:спринт|задач|вс[её]\b|sprint|tasks?\b)",
+                      re.IGNORECASE)  # stands above "change nothing in X"
 ORDER_RE = re.compile(GO_ON_RE.pattern + r"|\b(?:сделай|делай|доделывай|работай|давай\s+дальше|исправь|возьми|начни|начинай|запусти|добавь|реализуй|го|go|do|start|take|"
                       r"implement|fix|add|resume)\b", re.IGNORECASE)  # ends a pause
 NEGATED_RE = re.compile(r"\b(?:не|don['’]t|do\s+not|never|not)\s+(?:(?:надо|нужно|стоит|want\s+to|need\s+to)\s+)?\w+", re.IGNORECASE)
@@ -151,7 +152,7 @@ def read_log(path: str) -> dict:
                         out["worked"] = True
                         places = CD_RE.findall(command)
                         if commits:  # the folder of the commit itself, not of another git call beside it
-                            places += GIT_C_RE.findall([m.group() for m in COMMIT_RE.finditer(command)][-1])
+                            places += [d for m in COMMIT_RE.finditer(command) for d in GIT_C_RE.findall(m.group())]
                         else:
                             places = LEDGER_PATH_RE.findall(command) or places
                         places = [close._msys_path(d) for d in places]

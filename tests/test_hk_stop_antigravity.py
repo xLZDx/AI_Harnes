@@ -370,9 +370,49 @@ def test_ac4_which_operator_messages_let_the_turn_end():
              (["не останавливайся"], False), (["wait for CI and finish the sprint"], False),
              # a negated order after a pause is not an order
              (["стоп", "пока не продолжай"], True), (["стоп", "ничего не делай"], True),
-             (["stop", "don't continue yet"], True), (["stop", "do not start anything"], True)]
+             (["stop", "don't continue yet"], True), (["stop", "do not start anything"], True),
+             (["стоп", "завершай спринт"], False), (["стоп", "закончите задачи"], False),
+             (["стоп", "закончим спринт"], False),
+             (["Review only, do not edit any files. How close are we to finishing the tasks"], True),
+             (["ничего не меняй, перечисли законченные задачи"], True)]
     wrong = [(inputs, want) for inputs, want in cases if bool(let_go(inputs, True)) != want]
     assert not wrong, ("(messages, should the turn end)", wrong)
+
+
+def test_ac5_long_texts_are_read_in_time():
+    g = gate()
+    p = P("long")
+    slow = []
+
+    def timed(name, fn):
+        began = time.perf_counter()
+        fn()
+        took = time.perf_counter() - began
+        if took >= 2:
+            slow.append((name, round(took, 1)))
+
+    for start_of in ("close the ", "закончи "):
+        timed(start_of + "-*20000", lambda: g._let_go([start_of + "-" * 20000], True))
+    for name, text in (("newlines", "\n" * 20000), ("D:/", "D:/" * 20000)):
+        # the tail makes the command one of the ledger, so that the folder patterns read the long text too
+        for tail in ("", " python ledger.py start T1", " git commit -m x"):
+            p.talk(run(text + tail))
+            timed(name + tail, lambda: g.read_log(str(p.log_path(CONV))))
+    assert not slow, ("(input, seconds)", slow)
+
+
+def test_ac4_the_folder_a_commit_belongs_to():
+    read_log = gate().read_log
+    p = P("commit-folder")
+    wt, other = "D:/x/wt", "D:/x/other"
+    wrong = []
+    for line in (f'git -C {wt} commit -m "Refuse git commit without a trailer" -m "Task: X-1"',
+                 f'git -C {other} status; cd {wt}; git commit -m "Task: X-1"'):
+        p.talk(run(line))
+        facts = read_log(str(p.log_path(CONV)))
+        if facts["commits"] != [wt] or set(facts["ids"]) != {("X-1", wt)}:
+            wrong.append((line, facts["commits"], facts["ids"]))
+    assert not wrong, ("(command, commit folders, ids)", wrong)
 
 
 def test_ac4_three_subagents_in_one_call_and_an_old_spawn():
