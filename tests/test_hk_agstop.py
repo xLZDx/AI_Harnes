@@ -139,7 +139,8 @@ def test_ac1_each_example_order_holds_and_lists_every_open_task():
 def test_ac1_all_tasks_done_and_the_sprint_not_closed():
     p = P("alldone", DONE)
     p.talk()
-    held(p, "S1", "sprint-close")
+    held(p, "S1", "sprint-close", "Того, что оператор запретил или что требует его отдельного приказа, не делай",
+         "Do not do what the operator forbade or has to order first")
     p.ledger(sprint("S1", DONE, state="closed"))
     released(p)
 
@@ -255,6 +256,9 @@ def test_ac3_claim_beside_an_open_item_without_any_sprint():
     plain = hv2.mk_repo("agstop-plain")  # no harness at all; another conversation, so its own count
     p.talk(say="Tests: NOT_RUN.\n" + CLAIM, conv=ag.OTHER)
     held(p, "NOT_RUN", conv=ag.OTHER, cwd=str(plain), workspacePaths=[str(plain)])
+    p.talk(conv=ag.OTHER)
+    assert p.end(ag.OTHER, cwd=str(plain), workspacePaths=[str(plain)]) is None
+    assert p.verdicts()[-1] == "incomplete", p.decisions()
 
 
 def test_ac3_no_open_item_no_claim_or_no_order_releases():
@@ -307,6 +311,8 @@ def test_ac4_a_running_subagent():
 
 def test_ac4_all_open_tasks_blocked_or_sprint_closed():
     p = P("blocked", (("T1", "todo", BLOCKED), ("T2", "implemented", BLOCKED)))
+    p.talk(edit(p.repo / "a.py"), say="Tests: NOT_RUN.\n" + CLAIM)
+    released(p)
     p.talk(edit(p.repo / "a.py"))
     released(p)
     p.ledger(sprint("S1", (("T1", "done"), ("T2", "todo", BLOCKED))))
@@ -599,12 +605,14 @@ def test_a_closing_claim_of_the_turn_before_does_not_count():
     assert p.verdicts() == ["pass"], p.decisions()
 
 
-def test_an_unread_line_and_no_message_in_the_payload_lets_go():
+def test_an_unread_line_lets_go_with_and_without_a_message_in_the_payload():
     p = P("unread-last")
     p.talk()
+    held(p, "T1")  # the control: the log without a damaged line
     rows = [json.dumps(r, ensure_ascii=False) for r in (user(GO), ag.FINAL)]
     p.log_path(CONV).write_text(f"{rows[0]}\n{{damaged\n{rows[1]}\n", encoding="utf-8")
-    held(p, "T1")  # the control: the payload says what the last message is
+    released(p)  # the payload can be behind the log
+    assert p.verdicts()[-1] == "incomplete", p.decisions()
     payload = p.payload()
     del payload["lastUserInput"]
     assert p.hook("Stop", payload) == {}
@@ -788,6 +796,82 @@ def test_f05_a_count_that_stays_locked_ends_the_turn_with_an_error():
         assert got
         only_error(p)
     held(p, "T1")  # released again
+
+
+# ---------- words of the operator that are no message ----------
+def answered(text):
+    """The operator's answer to ask_question as the client writes it."""
+    stamp = "Created At: 2026-12-05T23:21:34+02:00\nCompleted At: 2026-12-05T23:27:45+02:00\n"
+    return [ag.planner(call("ask_question", Question="?")), {**ag.generic(stamp + "A1: " + text), "source": "MODEL"}]
+
+
+def test_an_answered_question_after_the_order_lets_go():
+    p = P("asked")
+    for n, text in enumerate(("Остановиться здесь", "User Skipped", "Продолжай"), 1):
+        p.chat(*[user(GO)] * n, *answered(text))
+        released(p)
+    p.chat(user(GO), *answered("Остановиться здесь"), user(GO))
+    held(p, "T1")  # a new order after the answer
+
+
+def test_a_cancelled_action_after_the_order_lets_go_and_before_it_does_not():
+    p = P("cancelled")
+    cancelled = {**ag.generic("Step was canceled", status="CANCELED"), "source": "MODEL"}
+    p.chat(user(GO), cancelled)
+    released(p)
+    p.chat(user("do the task"), cancelled, user(GO))
+    held(p, "T1")  # cancelled before the order
+    words = 'permission check failed for unsandboxed "adb uninstall x": user denied permission to run command'
+    denied = {**ag.generic("", status="ERROR"), "source": "MODEL", "error": words}
+    p.chat(*[user(GO)] * 2, denied)
+    released(p)
+    p.chat(*[user(GO)] * 3, {**ag.generic(words), "source": "MODEL"})
+    held(p, "T1")  # the words in the output of a command are no answer of the operator
+    p.chat(user(GO), denied, user(GO))
+    held(p, "T1")  # a new order after the refusal
+
+
+ROTATE_SHIM = """import os, random, sys, time
+sys.path.insert(0, sys.argv[1])
+import antigravity_adapter
+real = os.replace
+def slow(src, dst, **kwargs):
+    if str(dst).endswith(".old.jsonl"):
+        time.sleep(random.uniform(0.05, 0.6))  # without a lock a second rotation takes the new log over the old one
+    return real(src, dst, **kwargs)
+os.replace = slow
+sys.exit(antigravity_adapter.main(["Stop"]))
+"""
+
+
+def test_a_full_log_is_rotated_once_and_old_counts_leave_the_lock_files():
+    p = P("rotate")
+    p.talk(order="стоп")
+    state = p.side / "state" / "antigravity_stop"
+    state.mkdir(parents=True)
+    old = [json.dumps({"verdict": "old", "n": n, "pad": "x" * 1000}) for n in range(1100)]
+    (state / "decisions.jsonl").write_text("\n".join(old) + "\n", encoding="utf-8")
+    shim = p.side / "rotate.py"
+    shim.write_text(ROTATE_SHIM, encoding="utf-8")
+    data = json.dumps(p.payload()).encode("utf-8")
+    procs = [subprocess.Popen([ag.PY, "-I", "-X", "utf8", str(shim), str(ag.HOOKS)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=p.env) for _ in range(5)]
+    for proc in procs:
+        proc.stdin.write(data)
+        proc.stdin.close()
+    for proc in procs:
+        out, err = proc.stdout.read(), proc.stderr.read()
+        assert proc.wait(60) == 0 and json.loads(out) == {}, (out, err)
+    kept = (state / "decisions.old.jsonl").read_text(encoding="utf-8").splitlines()
+    assert kept[:len(old)] == old, ("lines of the full log were lost", len(kept))
+    assert len(kept) - len(old) + len(p.decisions()) == 5, (len(kept), p.decisions())
+    stale = [state / "count-dead.json", state / "count-dead.json.lock.os"]
+    for f in stale:
+        f.write_text("{}", encoding="utf-8")
+        os.utime(f, (time.time() - 8 * 86400,) * 2)
+    p.talk()
+    held(p, "T1")  # a hold removes old count files
+    assert [f.exists() for f in stale] == [False, True], [f.name for f in state.iterdir()]
 
 
 # ---------- AC7: the built copy ----------

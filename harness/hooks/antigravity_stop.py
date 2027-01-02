@@ -12,7 +12,7 @@ After such an order a turn is held when (1) the sprint of this conversation has 
 or all its tasks are done and it is not closed, or (2) the message says that nothing is left beside an open item of its own.
 The sprint: in each project of the workspace or of an edited file, the open one whose branch is checked out there, else the
 one named last in a ledger or commit command of the conversation, else the only open one.
-Never held: a subagent, a failed or cancelled turn, background work (`fullyIdle` false), a subagent that still runs.
+Never held: a turn in which the operator answered a question, cancelled an action or refused a permission, a subagent, a failed or cancelled turn, background work (`fullyIdle` false), a subagent that still runs.
 At most MAX_HOLDS holds without progress since the operator's message (one, when the message names a blocker that the
 ledger cannot hold) and MAX_PER_HOUR in any hour. An error lets the turn end and is logged; a check that could not be
 completed is logged as "incomplete", never as "pass".
@@ -80,7 +80,9 @@ def log(rec: dict) -> None:
     try:
         path = _state() / "decisions.jsonl"
         if path.is_file() and path.stat().st_size > LOG_MAX:
-            os.replace(path, path.with_suffix(".old.jsonl"))
+            with _agentio.file_lock(path) as got:
+                if got and path.stat().st_size > LOG_MAX:  # not yet done by another process
+                    os.replace(path, path.with_suffix(".old.jsonl"))
     except OSError:
         pass  # another process has it open; the next call tries again
     try:
@@ -129,9 +131,10 @@ def _when(stamp) -> float:
 def read_log(path: str) -> dict:
     """Of the conversation's log: edited files and ledger or commit commands (oldest first), the last answer, the
     operator's messages, whether it waits for subagents (the last thing it did was to start one, or not all subagents that
-    one call started together have reported; the agent registry cannot follow those), and the number of lines that could
+    one call started together have reported; the agent registry cannot follow those), whether the operator spoke in another
+    way since the last message (answered a question, cancelled an action, refused a permission), and the number of lines that could
     not be read, without the last one, which may be the row being written (-1: no line was readable)."""
-    out: dict = {"edits": [], "commands": [], "message": "", "inputs": [], "waits": False, "unread": 0}
+    out: dict = {"edits": [], "commands": [], "message": "", "inputs": [], "waits": False, "asked": False, "unread": 0}
     bad, rows = False, 0
     batch, batch_at, reported = 0, 0.0, set()  # the last call that started several subagents
     with open(path, encoding="utf-8", errors="replace") as fh:
@@ -151,8 +154,11 @@ def read_log(path: str) -> dict:
                 text = _request(row.get("content"))
                 if not text.startswith(OWN_OPENING):  # should the client write a hold down as a message of the user
                     out["inputs"].append(text)
+                    out["asked"] = False
             if kind == "SYSTEM_MESSAGE":
                 reported.update(CHILD_MESSAGE_RE.findall(str(row.get("content") or "")[:600]))
+            out["asked"] = (out["asked"] or row.get("status") == "CANCELED"
+                            or "user denied permission" in str(row.get("error") or ""))
             if row.get("status") == "ERROR" and out["waits"]:
                 batch = 0
             if kind in ("USER_INPUT", "SYSTEM_MESSAGE") or row.get("status") == "ERROR":  # a report, or the start failed
@@ -167,6 +173,7 @@ def read_log(path: str) -> dict:
                     continue
                 args = call.get("args") if isinstance(call.get("args"), dict) else {}
                 out["waits"] = call.get("name") == "invoke_subagent"
+                out["asked"] = out["asked"] or call.get("name") == "ask_question"
                 if out["waits"] and _started(args) > 1:
                     batch, batch_at, reported = _started(args), _when(row.get("created_at")), set()
                 if call.get("name") in EDIT_TOOLS:
@@ -285,6 +292,8 @@ def find_sprints(facts: dict, homes: list[str], deadline: float, problems: list[
             continue
         branches = ledgers.setdefault(os.path.normcase(str(path)), (Path(path), folder, []))[2]
         branches.append(_git(folder, ["rev-parse", "--abbrev-ref", "HEAD"], problems))
+    if not ledgers:
+        problems.append("no project with a ledger was found")
     read = []
     for path, folder, branches in ledgers.values():
         try:
@@ -351,7 +360,7 @@ def _hold(conversation: str, signature: str, heads: str, order: str, limit: int)
         go_on = same <= limit and len(held) < MAX_PER_HOUR
         held += [now] if go_on else []
         _agentio.atomic_write_text(path, json.dumps({"sig": signature, "heads": heads, "same": same, "order": order, "held": held}))
-    for old in _state().glob("count-*"):
+    for old in _state().glob("count-*.json"):
         try:
             if now - old.stat().st_mtime > KEEP_S:
                 old.unlink()
@@ -376,15 +385,16 @@ def _check(payload: dict) -> str | None:
     request = _last_request(payload, facts["inputs"])
     if not request:
         return let_go("the operator's last message was not found", "incomplete")
-    if facts["unread"] and not payload.get("lastUserInput"):  # a later message can stand in the line that was not read
+    if facts["unread"]:  # a later message can stand in the line that was not read, and the payload can be behind the log
         return let_go("the operator's last message is not certain", "incomplete")
     if not is_order(request):
         return let_go("the last message is no plain order to go on")
+    if facts["asked"]:  # the answer can be a stop or a limit; it is not interpreted either
+        return let_go("the operator answered a question, cancelled an action or refused a permission after the order")
     if facts["waits"] or _child_runs(conversation):
         return let_go("a subagent runs")
     homes = [str(p) for p in [payload.get("cwd"), *(payload.get("workspacePaths") or [])] if p]
-    problems = ["the conversation log has no readable line" if facts["unread"] < 0
-                else f"{facts['unread']} lines of the conversation log were not read"] if facts["unread"] else []
+    problems: list[str] = []
     broken: list[str] = []
     deadline = time.monotonic() + BUDGET_S
     rules_gate._push_deadline[:] = [deadline]  # bounds every git call below
@@ -396,7 +406,7 @@ def _check(payload: dict) -> str | None:
     texts = [item for item, _ in items]
     signature = list(texts)  # a task state is progress, and so is a new commit
     heads = "|".join(head for _, head in items) if all(head for _, head in items) else ""
-    if claim.CLAIM_RE.search(facts["message"]):
+    if claim.CLAIM_RE.search(facts["message"]) and (texts or not sprints):  # a sprint that can only wait is let go
         said = re.sub(r"не\s+осталось", "", claim.CLAIM_RE.sub("", facts["message"]), flags=re.IGNORECASE)
         phrases = claim.open_phrase_lines(said)
         texts += [f"in your own message: «{line}»" for line in phrases[:10]]
@@ -415,9 +425,10 @@ def _check(payload: dict) -> str | None:
             "продолжай сейчас. То, что правда нельзя сделать, отметь "
             "`ledger.py block <ID> --class OPERATOR|EXTERNAL|PROHIBITED --cause \"<проверенная причина>\"`; остальные пункты "
             "сделай или запиши в backlog проекта. Если все задачи готовы, а слияние ждёт внешний сервис или оператора, закончи "
-            "строкой «Блокеры: EXTERNAL - <проверенная ошибка>» (или OPERATOR). Не пиши «Выполнимых задач не осталось», пока это не так.\n"
+            "строкой «Блокеры: EXTERNAL - <проверенная ошибка>» (или OPERATOR). Не пиши «Выполнимых задач не осталось», пока это не так. "
+            "Того, что оператор запретил или что требует его отдельного приказа, не делай: только назови.\n"
             "The turn is not over: do the open items above, block what really cannot be done with a verified cause, and end "
-            "only after the sprint is merged and closed.")
+            "only after the sprint is merged and closed. Do not do what the operator forbade or has to order first: name it.")
 
 
 def hold_reason(payload: dict) -> str | None:
