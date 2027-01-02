@@ -1804,3 +1804,67 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the sprint started without asking whether the gate can know the folder at all once other commands follow the cd. It cannot: a script or a function may move the shell, and no reading of the text shows that.
 - Layer that missed it: author (planning). The second internal review already pointed at the class; the work went on form by form.
 - Rule: before lifting a refusal of a guard, write down what the guard would have to know and whether its input holds it. If not, keep the refusal and name the working alternative in the message.
+
+## 2027-01-02 — HK-FOLDERS: a stale build folder and a moved main cost one more round of tests (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: main moved while the regression ran, so all runs were repeated on the merged head. There test_hooks_dual.py was red, because the ignored folder out/ still held the build from before the merge; ten files had to run again.
+- Root cause: the live main was compared only before the send, not before the long regression, and no step after a merge rebuilds out/.
+- Layer that missed it: author; the tests caught the stale build, the comparison before the send caught the moved main.
+- Rule: before a long regression compare the live main with the base, and after every merge or change of harness/ run tools/build.py before the tests.
+
+## 2027-01-02 — HK-STOP: a gate that one client never had (FAILURE)
+
+- Kind: FAILURE
+- Facts: the closing-line check existed for Claude and Codex; Antigravity went on ending turns over unfinished work, and the audit called its hooks complete.
+- Root cause: the adapter mapped the events that were needed for its first task; nobody listed the Stop gates of the other clients as missing there. The audit compares installed files with the build, not one client with another.
+- Layer that missed it: author and audit; the operator found it in daily use.
+- Rule: when a gate is added or an adapter is changed, write for every client whether the gate runs there, and if not, why.
+
+## 2027-01-02 — HK-STOP: "could not look" was written down as "nothing there" (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: the first version of the Stop check logged `pass` when git had failed, reset its limit by a client field nobody had observed, and took a search in the history for work on a sprint. Five reviewers and testers found 25 points in 300 new lines.
+- Root cause: helpers that answer an empty list for a failure were reused without asking what empty means, and the limit rested on documentation only.
+- Layer that missed it: author; internal review and the test author caught it before any delivery.
+- Rule: in a new check, give every helper a third answer, "could not look", and log it; let a loop limit depend only on values the program itself can count.
+
+## 2027-01-02 — HK-STOP: a patch that stopped half-way looked applied (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: a patch script failed on one text, wrote none of its later files, and the command went on to build and test; only the last 20 lines of the output were read, so the error was not seen. A test written for the missing change found it.
+- Root cause: the command had no stop on error, and the output was read from its end.
+- Layer that missed it: author; the test author's case caught it.
+- Rule: a command that patches files starts with `set -e`, checks every replacement before it writes any file, and afterwards a search proves that the new text is there.
+
+## 2027-01-02 — HK-STOP: an untimed pattern in a hook (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: a pattern for the operator's words grew with the sixth power of a row of hyphens. The lesson "time every new pattern of a guard before the commit" was shown at each commit of the sprint and was followed only for the gate, not for the Stop check.
+- Root cause: two neighbouring parts of the pattern could both take a hyphen, and the Stop check was not thought of as a guard.
+- Layer that missed it: author and two review rounds; the third round saw it, a measurement proved it.
+- Rule: before the commit run every compiled pattern of a changed hook over long repeats of single characters and of its own words with one script, not only the patterns that look dangerous.
+
+## 2027-01-02 — HK-STOP: a gate that pushes an agent on needs the present order, not the history (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: three internal rounds tuned phrases; GPT-PM found that an old edit on a sprint branch made the gate answer "explain this" with "take the next task", and that a quoted command counted as work although the same sprint had built a reader for exactly that.
+- Root cause: the check asked "did this conversation ever work on a sprint", not "was the agent told to work on it now".
+- Layer that missed it: author and internal reviewers; they judged the phrases one by one.
+- Rule: a mechanism that makes an agent act without being asked names the order it acts on, and has a test where the last order is something else.
+
+## 2027-01-02 — HK-STOP: words of the operator were fixed one phrase at a time (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: five review rounds each found one more sentence that was read the wrong way, twice caused by the fix before; a table of all combinations took minutes and ended it. A product file was also edited while a recorded test run was open, which cost that run.
+- Root cause: the rule behind the phrases was never written down, so every fix was judged by its own example.
+- Layer that missed it: author.
+- Rule: when a second example of the same kind comes back, stop, write the rule as a table and test every combination. Do not touch a product file while a recorded run is open.
+
+## 2027-01-02 — HK-STOP: a gate that had to understand sentences was not delivered (FAILURE)
+
+- Kind: FAILURE
+- Facts: seven commits, seven review rounds, 560 lines and 69 tests for a check that was taken out; the finished part of the sprint waited hours for it.
+- Root cause: the design needed to know what the operator means in free text. The safe design, hold only on a plain order and let go on any doubt, was there from the start and was not taken.
+- Layer that missed it: author (design); every review confirmed the single fix and not the approach.
+- Rule: a gate that depends on free text acts only on a short list of exact forms and gives way on everything else. When the third round finds another sentence, change the design or split the sprint, so that finished work is not held up.

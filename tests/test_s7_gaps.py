@@ -198,8 +198,9 @@ def test_t8_report_never_overwrites_a_hand_made_file():
     mine = "<html><body>hand made, no marker</body></html>"
     f.write_text(mine, encoding="utf-8", newline="\n")
     res = hv2.tool(r, "report.py")
-    assert res.rc == 1 and "refusing to overwrite" in res.err, res.all
-    assert f.read_text(encoding="utf-8") == mine
+    assert res.rc == 1, res.all
+    assert f"отказ перезаписывать файл без маркера Harness: {f.resolve()}" in res.err, res.all
+    assert f.read_bytes() == mine.encode("utf-8")
     # a file that carries the marker is ours and is refreshed
     f.write_text("<!doctype html>\n<!-- harness-report v1 -->\n<p>old</p>", encoding="utf-8", newline="\n")
     assert hv2.tool(r, "report.py").rc == 0

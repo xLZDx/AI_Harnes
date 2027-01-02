@@ -13,11 +13,21 @@ import hv2  # noqa: E402
 import metrics  # noqa: E402
 import test_ledger_stop_gate as lsg  # noqa: E402  (importing it must keep the sink env too)
 
-SINK = Path(r"D:\tmp\harness_v2_tests\sink")
+# Where the sink must be, written here and not read from hv2: <test root>/<folder of this run>/sink.
+TEST_ROOT = (HERE.parent.parent / "_tmp" if os.environ.get("TESTSTAND") == "1" else Path(r"D:\tmp")) / "harness_v2_tests"
+REAL = Path.home() / ".harness-hooks"
+SINK = hv2.SINK
+
+
+def assert_is_sink(sink):
+    sink = Path(sink)
+    assert sink.name == "sink" and sink.parent.parent == TEST_ROOT, f"not a sink of a test run: {sink}"
+    assert not sink.resolve().is_relative_to(REAL.resolve()), f"the sink is in the real folder: {sink}"
 
 
 # ---------- T1: isolation ----------
 def test_base_env_contains_sink_paths_and_extra_overrides_them():
+    assert_is_sink(SINK)
     e = hv2.base_env()
     assert Path(e["HARNESS_METRICS_DIR"]) == SINK / "metrics", e["HARNESS_METRICS_DIR"]
     assert Path(e["HARNESS_HOOK_STATE"]) == SINK / "state", e["HARNESS_HOOK_STATE"]
@@ -26,6 +36,7 @@ def test_base_env_contains_sink_paths_and_extra_overrides_them():
 
 
 def test_base_env_replaces_inherited_harness_vars(monkeypatch=None):
+    assert_is_sink(SINK)
     old = os.environ.get("HARNESS_METRICS_DIR")
     os.environ["HARNESS_METRICS_DIR"] = "Z:\\elsewhere"
     try:
@@ -37,9 +48,11 @@ def test_base_env_replaces_inherited_harness_vars(monkeypatch=None):
 def test_importing_hv2_sets_process_metrics_dir_to_sink():
     r = subprocess.run([sys.executable, "-I", "-c",
                         "import sys,os; sys.path.insert(0, r'%s'); import hv2; print(os.environ['HARNESS_METRICS_DIR'])" % HERE],
-                       capture_output=True, text=True, env={k: v for k, v in os.environ.items() if not k.startswith("HARNESS_")})
+                       capture_output=True, text=True, env={k: v for k, v in os.environ.items() if not k.startswith("HARNESS_") and k != "HV2_TMP"})
     assert r.returncode == 0, r.stderr
-    assert Path(r.stdout.strip()) == SINK / "metrics", r.stdout
+    metrics_dir = Path(r.stdout.strip())  # the child makes a run folder of its own
+    assert metrics_dir.name == "metrics", r.stdout
+    assert_is_sink(metrics_dir.parent)
 
 
 FIXTURE_SESSIONS = {"s1", "A", "sess1"}
@@ -167,7 +180,8 @@ def test_stop_with_progress_before_release_writes_no_row():
 
 def test_release_never_writes_to_the_real_metrics_folder():
     # the gate subprocess in Ctx.call gets no HARNESS_METRICS_DIR unless given; hv2 import must not leave the real one active
-    assert os.environ["HARNESS_METRICS_DIR"].startswith(str(SINK))
+    assert_is_sink(SINK)
+    assert Path(os.environ["HARNESS_METRICS_DIR"]) == SINK / "metrics", os.environ["HARNESS_METRICS_DIR"]
 
 
 # ---------- GPT-PM S8 round 1: F1 idempotent release row (rid), fault injection ----------
