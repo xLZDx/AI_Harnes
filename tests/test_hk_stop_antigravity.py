@@ -971,5 +971,50 @@ def test_4c6d5d4_a_brace_glued_to_its_condition():
     assert not wrong, wrong
 
 
+# ---------- the rule for "do this, and a ban or a stop after it", as a matrix ----------
+# A ban on a sprint leaves the order standing; a ban on a task is a stop; a ban with a bare "next one" is about what the
+# order is about: after an order for a sprint it leaves the order, else it is a stop. A stop after an order is a pause.
+ORDERS = {"ru": {"": ("продолжай", "доделай всё"),
+                 "task": ("закончи эту задачу", "доделай задачу HK-STOP-1"),
+                 "sprint": ("закончи этот спринт", "доведи спринт до конца", "закончи все задачи спринта")},
+          "en": {"": ("continue", "finish all"),
+                 "task": ("finish this task", "complete the task"),
+                 "sprint": ("finish the sprint", "finish all tasks of the sprint")}}
+JOINERS = {"ru": (", ", ". ", " и "), "en": (", ", ". ", " and ", ", then ")}
+BANS = {"ru": ("не начинай", "не бери", "не продолжай", "не надо начинать", "не переходи на"),
+        "en": ("do not start", "don't take", "do not continue to", "don't go on to")}
+OBJECTS = {"ru": {"sprint": ("следующий спринт", "другой спринт"), "task": ("следующую задачу", "другие задачи"),
+                  "bare": ("следующую", "следующий")},
+           "en": {"sprint": ("the next sprint", "another sprint"), "task": ("the next task", "other tasks"),
+                  "bare": ("the next one", "another one")}}
+STOPS = {"ru": (" и остановись", ", потом стоп", ". На сегодня хватит"), "en": (", then stop", " and stop here")}
+
+
+def matrix():
+    """(message, expected orders()) of every combination; the parts of one message are of one language."""
+    for lang, groups in ORDERS.items():
+        for about, orders in groups.items():
+            for order in orders:
+                yield order, ("order", True)
+                for stop in STOPS[lang]:
+                    yield order + stop, ("pause", False)
+                for joiner in JOINERS[lang]:
+                    for ban in BANS[lang]:
+                        for kind, objects in OBJECTS[lang].items():
+                            stands = kind == "sprint" or (kind == "bare" and about == "sprint")
+                            for obj in objects:
+                                yield f"{order}{joiner}{ban} {obj}", ("order", True) if stands else ("pause", False)
+
+
+def test_matrix_of_orders_bans_and_stops():
+    g = gate()
+    cases = list(matrix())
+    wrong = [(text, got, want) for text, want in cases if (got := g.orders(g._request(text))) != want]
+    if os.environ.get("HK_STOP_MATRIX"):
+        Path(os.environ["HK_STOP_MATRIX"]).write_text(
+            json.dumps({"total": len(cases), "wrong": wrong}, ensure_ascii=False), encoding="utf-8")
+    assert not wrong, (f"{len(wrong)} of {len(cases)} combinations", wrong[:20])
+
+
 if __name__ == "__main__":
     sys.exit(hv2.run_all(globals(), workers=10))

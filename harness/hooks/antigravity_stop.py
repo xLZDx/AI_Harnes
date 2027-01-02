@@ -70,10 +70,10 @@ PAUSE_RE = re.compile(_FILLER + r"(?:(?:стоп|стой|пауза|остан�
                       r"спринт)\b.*)?"
                       r"|останови(?:те)?\s+(?:работу|спринт|вс[её])\b.*|не\s+(?:надо\s+)?(?:продолжай|продолжать)\b.*|(?:do\s+not|don['’]t)\s+(?:continue|go\s+on)\b.*"
                       r"|не\s+работай(?:\s+(?:сейчас|сегодня|больше))?|(?:do\s+not|don['’]t)\s+work(?:\s+(?:now|today|any\s?more))?"
-                      r"|не\s+(?:надо\s+)?(?:начинай|начинать|бери|брать)\b.*\b(?:следующ|друг)\w*\b.*|(?:do\s+not|don['’]t)\s+(?:start|take)\b.*\b(?:next|another|other)\b.*"
+                      r"|не\s+(?:надо\s+)?(?:начинай|начинать|бери|брать|переходи|переходить)\b.*\b(?:следующ|друг)\w*\b.*|(?:do\s+not|don['’]t)\s+(?:start|take|move\s+on)\b.*\b(?:next|another|other)\b.*"
                       r"|(?:больше\s+)?ничего\s+(?:больше\s+)?не\s+делай\b.*|(?:do\s+not|don['’]t)\s+do\s+anything\b.*)\s*",
                       re.IGNORECASE | re.DOTALL)
-NOT_NEXT_RE = re.compile(_FILLER + r"(?:не\s+(?:надо\s+)?(?:продолжай|продолжать|начинай|начинать|бери)|(?:do\s+not|don['’]t)\s+(?:continue|go\s+on|start))\b.*\b(?:следующ\w*|друг(?:ой|ую|ие|им)|next|another|other)\b", re.IGNORECASE | re.DOTALL)
+NOT_NEXT_RE = re.compile(_FILLER + r"(?:не\s+(?:надо\s+)?(?:продолжай|продолжать|начинай|начинать|бери|брать|переходи|переходить)|(?:do\s+not|don['’]t)\s+(?:continue|go\s+on|start|take|move\s+on))\b.*\b(?:следующ\w*|друг\w*|next|another|other)\b", re.IGNORECASE | re.DOTALL)
 TASK_COMMANDS = ("start", "verify", "review", "run-tests", "link-commit", "tokens", "block", "sprint-regression")
 TRAILER_RE = re.compile(r"\bTasks?:[ \t]*([\w.-]+(?:,[ \t]*[\w.-]+)*)")
 CHILD_MESSAGE_RE = re.compile(r"\[Message\] timestamp=\S+ sender=([0-9a-fA-F-]{8,64}) ")
@@ -301,7 +301,8 @@ def orders(text: str) -> tuple[str, bool]:
     last, onward, sprint = "", False, False  # sprint: an order so far names the sprint itself
     for clause in _clauses(text):
         names_sprint = bool(SPRINT_NAME_RE.search(clause))
-        if sprint and NOT_NEXT_RE.match(clause) and (names_sprint or not TASK_WORD_RE.search(clause)):
+        # a ban on the next sprint says nothing about this one; a bare "the next one" means a sprint only after an order for one
+        if NOT_NEXT_RE.match(clause) and (names_sprint or (last == "order" and sprint and not TASK_WORD_RE.search(clause))):
             continue  # "finish this sprint, do not go on to the next one": the order stands
         if PAUSE_RE.fullmatch(clause):
             last, onward = "pause", False

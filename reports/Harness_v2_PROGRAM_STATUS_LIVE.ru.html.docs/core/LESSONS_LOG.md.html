@@ -1854,4 +1854,12 @@ HK-REPORT | SHORTCOMING | The session stood in the ERP folder while test and rev
 - Root cause: the check asked &quot;did this conversation ever work on a sprint&quot;, not &quot;was the agent told to work on it now&quot;.
 - Layer that missed it: author and internal reviewers; they judged the phrases one by one.
 - Rule: a mechanism that makes an agent act without being asked names the order it acts on, and has a test where the last order is something else.
+
+## 2027-01-02 — HK-STOP: words of the operator were fixed one phrase at a time (SHORTCOMING)
+
+- Kind: SHORTCOMING
+- Facts: five review rounds each found one more sentence that was read the wrong way, twice caused by the fix before; a table of all combinations took minutes and ended it. A product file was also edited while a recorded test run was open, which cost that run.
+- Root cause: the rule behind the phrases was never written down, so every fix was judged by its own example.
+- Layer that missed it: author.
+- Rule: when a second example of the same kind comes back, stop, write the rule as a table and test every combination. Do not touch a product file while a recorded run is open.
 </pre></main></body></html>
