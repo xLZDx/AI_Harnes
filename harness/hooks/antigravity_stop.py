@@ -47,10 +47,10 @@ _FOLDER = r"\s+(\"[^\"\n]+\"|'[^'\n]+'|[^\s;&|]+)"
 CD_RE = re.compile(r"(?:^|[;&|\n]\s*)(?:cd(?:\s+/d)?|pushd|Set-Location|sl)" + _FOLDER)
 GIT_C_RE = re.compile(r"\bgit(?:\.exe)?\s+-C" + _FOLDER)
 PAUSE_RE = re.compile(r"(?:(?:пожалуйста|please|ну)\W+)?(?:стоп|пауза|остановись|останови\s+работу|прекрати|подожди|не\s+продолжай|stop|pause|wait)"
-                      r"(?:\s+(?:working|work|now|here|пока|сейчас|работу|хук|hook|please|пожалуйста))*\s*(?:[.,!:;…—-]|$)", re.IGNORECASE)
-GO_ON_RE = re.compile(r"продолж|довед|\bcontinue|\bgo\s+on|(?:законч|доделай|заверш|\bfinish|\bcomplete)\w*\W+(?:[\w-]+\W+){0,3}?"
+                      r"(?:\s+(?:working|work|now|here|for\s+now|for\s+today|пока|сейчас|на\s+сегодня|работу|хук|hook|please|пожалуйста))*\s*(?:[.,!:;…—-]|$)", re.IGNORECASE)
+GO_ON_RE = re.compile(r"продолж|довед|\bcontinue|\bgo\s+on|\b(?:закончи(?:ть)?|доделай|доделать|заверши(?:ть)?|закрой|закрыть|finish|complete|close)\W+(?:[\w-]+\W+){0,3}?"
                       r"(?:спринт|задач|вс[её]\b|sprint|tasks?\b)", re.IGNORECASE)  # stands above "change nothing in X"
-ORDER_RE = re.compile(GO_ON_RE.pattern + r"|\b(?:сделай|делай|исправь|возьми|начни|начинай|запусти|добавь|реализуй|го|go|do|start|take|"
+ORDER_RE = re.compile(GO_ON_RE.pattern + r"|\b(?:сделай|делай|доделывай|работай|давай\s+дальше|исправь|возьми|начни|начинай|запусти|добавь|реализуй|го|go|do|start|take|"
                       r"implement|fix|add|resume)\b", re.IGNORECASE)  # ends a pause
 NEGATED_RE = re.compile(r"\b(?:не|don['’]t|do\s+not|never|not)\s+(?:(?:надо|нужно|стоит|want\s+to|need\s+to)\s+)?\w+", re.IGNORECASE)
 OWN_OPENING = "Ход не закончен, работа осталась: "
@@ -149,8 +149,12 @@ def read_log(path: str) -> dict:
                         ids += [i for found in TRAILER_RE.findall(command) for i in re.split(r",[ \t]*", found)]
                     if ids or commits:
                         out["worked"] = True
-                        places = [close._msys_path(d) for d in CD_RE.findall(command) + (GIT_C_RE.findall(command) if commits else [])]
-                        places = ([] if commits else LEDGER_PATH_RE.findall(command)) or places
+                        places = CD_RE.findall(command)
+                        if commits:  # the folder of the commit itself, not of another git call beside it
+                            places += GIT_C_RE.findall([m.group() for m in COMMIT_RE.finditer(command)][-1])
+                        else:
+                            places = LEDGER_PATH_RE.findall(command) or places
+                        places = [close._msys_path(d) for d in places]
                         place = next((d for d in reversed(places) if Path(d).is_absolute()), "")
                         out["ids"] += [(i, place) for i in ids or [""]]
                         out["commits"] += [place] if commits and place else []

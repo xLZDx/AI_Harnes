@@ -2708,3 +2708,5 @@ HK-STOP, second review of daaf3dc: silent-failure-hunter APPROVE (4 MINOR), reli
 Added: an exception inside the third reading keeps the findings of the first two or refuses the command, because main() lets a command pass after an exception. Runs of plain text are copied in one piece; on 100000 random commands the text is the same with and without that, and a long commit message takes half the time.
 Not done: a refused start of a subagent counts as waiting for up to 30 minutes, and an unreadable Stop payload is only written to stderr. Both let the turn end and hold nobody.
 Real logs: 356 recorded invoke_subagent calls, each for one subagent; the list form is documented only.
+
+HK-STOP, last review at 7e66323: code-reviewer and reliability-reviewer APPROVE, only MINOR. Fixed after it: a commit belongs to the folder its own `-C` names; "finished tasks" in a request to list them is no order; more words for a pause and its end. Left: a report of a subagent started before the operator's last message counts for a later one (its recorded run still covers the wait).
