@@ -8,10 +8,11 @@ The operator's words are not interpreted. The last message is an order only when
 ("продолжай", "Продолжай дальше по плану"); one unknown word, a number, an id or a question mark lets the turn end. So a ban,
 a stop or a limit can never be missed; the price is that an order in other words is not enforced.
 
-After such an order a turn is held when (1) the sprint of this conversation has an open task that is not validly blocked,
-or all its tasks are done and it is not closed, or (2) the message says that nothing is left beside an open item of its own.
+After such an order a turn is held when the sprint of this conversation has an open task that is not validly blocked, or all
+its tasks are done and it is not closed. Nothing else holds a turn; when the message says that nothing is left beside open
+items of its own, the reason names them too.
 The sprint: in each project of the workspace or of an edited file, the open one whose branch is checked out there, else the
-one named last in a ledger or commit command of the conversation, else the only open one.
+one named last in a ledger or commit command of the conversation, else the only open one, if the conversation used a ledger.
 Never held: a turn in which the operator answered a question, cancelled an action or refused a permission, a subagent, a failed or cancelled turn, background work (`fullyIdle` false), a subagent that still runs.
 At most MAX_HOLDS holds without progress since the operator's message (one, when the message names a blocker that the
 ledger cannot hold) and MAX_PER_HOUR in any hour. An error lets the turn end and is logged; a check that could not be
@@ -133,7 +134,7 @@ def read_log(path: str) -> dict:
     operator's messages, whether it waits for subagents (the last thing it did was to start one, or not all subagents that
     one call started together have reported; the agent registry cannot follow those), whether the operator spoke in another
     way since the last message (answered a question, cancelled an action, refused a permission), and the number of lines that could
-    not be read, without the last one, which may be the row being written (-1: no line was readable)."""
+    not be read (-1: no line was readable; "cut": the last one, which may be the row being written)."""
     out: dict = {"edits": [], "commands": [], "message": "", "inputs": [], "waits": False, "asked": False, "unread": 0}
     bad, rows = False, 0
     batch, batch_at, reported = 0, 0.0, set()  # the last call that started several subagents
@@ -183,6 +184,7 @@ def read_log(path: str) -> dict:
                     if "ledger.py" in command or "commit" in command:
                         out["commands"].append(command)
     out["waits"] = out["waits"] or (batch > len(reported) and time.time() - batch_at < CHILD_MAX_AGE_S)
+    out["cut"] = bad
     if not rows:
         out["unread"] = -1
     return out
@@ -192,7 +194,8 @@ def _last_request(payload: dict, inputs: list[str]) -> str:
     """The operator's last message. The log and the payload can each be behind the other, and nothing tells which one is:
     when they differ, the one that is no order counts, so neither can override a stop."""
     sent = _request(payload.get("lastUserInput"))
-    both = [text for text in ("" if sent.startswith(OWN_OPENING) else sent, "".join(inputs[-1:])) if text]
+    known = bool(payload.get("lastUserInput")) and not sent.startswith(OWN_OPENING)
+    both = [sent] * known + inputs[-1:]  # a picture without words is "", which is no order
     return next((text for text in both if not is_order(text)), both[0] if both else "")
 
 
@@ -254,8 +257,11 @@ def _sprint_here(name: str, unclosed: list[dict], branches: list[str], commands:
     """The one open sprint of a ledger that the conversation works on; see the module text."""
     owner = {str(i): s for s in unclosed for i in [s["id"], *(t["id"] for t in s.get("tasks") or [])]}
     words = (word.rstrip(".") for c in reversed(commands) for word in reversed(re.findall(r"[\w.-]+", c)))
-    hit = (next((s for b in branches for s in unclosed if s.get("branch") == b), None)
-           or next((owner[w] for w in words if w in owner), None) or (unclosed[0] if len(unclosed) == 1 else None))
+    hit = (next((s for b in branches if b for s in unclosed if s.get("branch") == b), None)
+           or next((owner[w] for w in words if w in owner), None)
+           or next((s for s in unclosed if len(unclosed) == 1 and any("ledger.py" in c for c in commands)), None))
+    if "" in branches and len(unclosed) > 1:
+        hit = None  # git did not answer for a folder: another sprint is not taken instead
     if unclosed and not hit:
         problems.append(f"{name}: {len(unclosed)} open sprints, none is known to be of this conversation")
     return hit
@@ -280,13 +286,15 @@ def find_sprints(facts: dict, homes: list[str], deadline: float, problems: list[
     """[(project, a sprint of this conversation, HEAD of its branch)], sorted, so that the order of the edits does not look
     like progress. broken: the ledgers that are damaged; one of them does not keep the others from being checked."""
     ledgers: dict[str, tuple[Path, str, list[str]]] = {}  # file -> (file, a folder of the repository, checked-out branches)
+    lost = False  # git did not answer for a folder, so its project is not known
     for folder in _folders(facts["edits"], homes, deadline, problems):
         try:
             path, why = rules_gate.find_ledger(folder)
         except OSError as exc:  # its harness folders cannot be inspected
-            path, why = None, ""
+            path, why, lost = None, "", True
             problems.append(f"{folder}: {type(exc).__name__}")
         if path is None:
+            lost = lost or why == rules_gate.GIT_FAILED
             if why in (rules_gate.GIT_FAILED, rules_gate.MISSING_LEDGER):
                 problems.append(f"{folder}: {why}")
             continue
@@ -306,7 +314,7 @@ def find_sprints(facts: dict, homes: list[str], deadline: float, problems: list[
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             broken.append(f"{path}: {type(exc).__name__}: {exc}"[:200])
     found = [(root, hit, _head(folder, hit, problems)) for root, folder, branches, unclosed in read
-             if (hit := _sprint_here(root.name, unclosed, [b for b in branches if b], facts["commands"], problems))]
+             if (hit := _sprint_here(root.name, unclosed, branches + [""] * lost, facts["commands"], problems))]
     return sorted(found, key=lambda f: (str(f[0]), str(f[1]["id"])))
 
 
@@ -382,10 +390,15 @@ def _check(payload: dict) -> str | None:
         return let_go("no finished turn of a main conversation",
                       **{k: str(payload.get(k))[:80] for k in ("terminationReason", "fullyIdle", "error")})
     facts = read_log(str(payload.get("transcriptPath") or ""))
+    for _ in range(3):
+        if not facts["cut"]:
+            break
+        time.sleep(0.1)
+        facts = read_log(str(payload.get("transcriptPath") or ""))
     request = _last_request(payload, facts["inputs"])
     if not request:
         return let_go("the operator's last message was not found", "incomplete")
-    if facts["unread"]:  # a later message can stand in the line that was not read, and the payload can be behind the log
+    if facts["unread"] or facts["cut"]:  # a later message can stand there, and the payload can be behind the log
         return let_go("the operator's last message is not certain", "incomplete")
     if not is_order(request):
         return let_go("the last message is no plain order to go on")
@@ -406,11 +419,9 @@ def _check(payload: dict) -> str | None:
     texts = [item for item, _ in items]
     signature = list(texts)  # a task state is progress, and so is a new commit
     heads = "|".join(head for _, head in items) if all(head for _, head in items) else ""
-    if claim.CLAIM_RE.search(facts["message"]) and (texts or not sprints):  # a sprint that can only wait is let go
+    if texts and claim.CLAIM_RE.search(facts["message"]):  # the agent's own list adds to an open sprint, it never holds alone
         said = re.sub(r"не\s+осталось", "", claim.CLAIM_RE.sub("", facts["message"]), flags=re.IGNORECASE)
-        phrases = claim.open_phrase_lines(said)
-        texts += [f"in your own message: «{line}»" for line in phrases[:10]]
-        signature = signature or ["phrases"]  # other words of the agent are no progress
+        texts += [f"in your own message: «{line}»" for line in claim.open_phrase_lines(said)[:10]]
     if not texts:
         return let_go("nothing open was found", "error" if broken else "incomplete" if problems else "pass",
                       problems=(broken + problems)[:6])

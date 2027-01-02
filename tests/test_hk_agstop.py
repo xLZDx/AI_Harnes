@@ -41,6 +41,11 @@ def start(task):
     return run(f'python "D:/x/.harness-tools/ledger.py" start {task}')
 
 
+def ledger_used():
+    """A ledger command that names no sprint and no task."""
+    return run('python "D:/x/.harness-tools/ledger.py" status')
+
+
 def user(text):
     return {"type": "USER_INPUT", "status": "DONE", "content": text}
 
@@ -181,7 +186,10 @@ def test_ac1_sprint_named_last_in_a_ledger_or_commit_command():
 
 def test_ac1_the_only_open_sprint_beside_a_closed_one():
     p = P("only", branch="main", sprints=[sprint("S0", (("Z1", "done"),), state="closed"), sprint("S1", TWO)])
-    p.talk()
+    p.talk(run("git status"))
+    released(p)  # the only open sprint, but nothing says that this conversation works with it
+    assert p.verdicts() == ["incomplete"], p.decisions()
+    p.talk(ledger_used())
     held(p, "S1", "T1", "T2", absent=("S0", "Z1"))
 
 
@@ -246,26 +254,38 @@ def test_ac2_an_order_with_an_id_or_an_end_is_no_order():
 
 
 # ---------- AC3: the closing line beside an open item ----------
-def test_ac3_claim_beside_an_open_item_without_any_sprint():
-    p = P("claim", sprints=[sprint("S1", DONE, state="closed")])
-    for item in ("Tests: NOT_RUN.", "Отчёт ещё не готов."):
+def test_ac3_the_agents_own_open_items_never_hold_alone():
+    said = "Tests: NOT_RUN.\n" + CLAIM
+    closed = sprint("S1", DONE, state="closed")
+    unknown = two_sprints("claim-unknown", "main")
+    p = P("claim", sprints=[closed])
+    for item in ("Tests: NOT_RUN.", "Отчёт ещё не готов.\nNo doable tasks left"):
         p.talk(say=f"{item}\n{CLAIM}")
-        held(p, item.rstrip("."))
-    p.talk(say="Tests: NOT_RUN.\nNo doable tasks left")
-    held(p, "NOT_RUN")
-    plain = hv2.mk_repo("agstop-plain")  # no harness at all; another conversation, so its own count
-    p.talk(say="Tests: NOT_RUN.\n" + CLAIM, conv=ag.OTHER)
-    held(p, "NOT_RUN", conv=ag.OTHER, cwd=str(plain), workspacePaths=[str(plain)])
-    p.talk(conv=ag.OTHER)
-    assert p.end(ag.OTHER, cwd=str(plain), workspacePaths=[str(plain)]) is None
+        released(p)
+        assert p.verdicts()[-1] == "pass", p.decisions()
+    unknown.talk(say=said)
+    released(unknown)
+    assert unknown.verdicts() == ["incomplete"], unknown.decisions()
+    plain = hv2.mk_repo("agstop-plain")  # no harness at all
+    p.talk(say=said)
+    released(p, cwd=str(plain), workspacePaths=[str(plain)])
     assert p.verdicts()[-1] == "incomplete", p.decisions()
+    (p.repo / ".harness" / "ledger.json").write_text("{not json", encoding="utf-8")
+    assert p.end() is None, p.decisions()
+    assert p.verdicts()[-1] == "error", p.decisions()
+    (p.repo / ".harness" / "ledger.json").unlink()
+    assert p.end() is None and p.verdicts()[-1] == "incomplete", p.decisions()
+    p.ledger(sprint("S1", TWO))  # the control: beside an open sprint the items are named
+    for item, say in (("NOT_RUN", said), ("ещё не готов", "Отчёт ещё не готов.\nNo doable tasks left")):
+        p.talk(say=say)
+        held(p, "T1", item)
 
 
-def test_ac3_no_open_item_no_claim_or_no_order_releases():
-    p = P("noitem", sprints=[sprint("S1", DONE, state="closed")])
+def test_ac3_no_open_item_no_claim_or_no_order_adds_nothing():
+    p = P("noitem")
     for say in ("Замечаний не осталось, ничего не осталось.\n" + CLAIM, "Всё слито.\n" + CLAIM, "Tests: NOT_RUN."):
         p.talk(say=say)
-        released(p)
+        held(p, "T1", absent=("in your own message",))
     p.talk(order="дай репорт", say="Tests: NOT_RUN.\n" + CLAIM)
     released(p)
 
@@ -337,6 +357,46 @@ def test_ac4_a_subagent_start_that_failed_is_not_a_running_subagent():
     released(p)  # the control: with a normal result the subagent is taken for running
     p.chat(*work, ag.generic("the subagent could not be started", status="ERROR"))
     held(p, "T1", "T2")
+
+
+LOST_SHIM = """import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import _agentio, rules_gate, antigravity_adapter
+real, find, mode = _agentio.run_git, rules_gate.find_ledger, sys.argv[2]
+def git(args, cwd=None, timeout=None):
+    if mode == "git" and "elsewhere" in str(cwd):
+        return subprocess.CompletedProcess(args, 127, "", "git gave no answer")
+    return real(args, cwd=cwd, timeout=timeout)
+def ledger(cwd):
+    if mode == "os" and "elsewhere" in str(cwd):
+        raise PermissionError(cwd)
+    return find(cwd)
+_agentio.run_git, rules_gate.find_ledger = git, ledger
+sys.exit(antigravity_adapter.main(["Stop"]))
+"""
+
+
+def test_several_open_sprints_and_git_that_does_not_answer_take_none():
+    p = two_sprints("no-branch", "sprint/s2")
+    folder = p.side / "elsewhere"
+    folder.mkdir()
+    p.talk(start("T1"), edit(folder / "x.txt"))
+    held(p, "U1", absent=("T1",))  # the control
+    for mode in ("git", "os"):  # the project of one folder is not looked up
+        assert not through(p, LOST_SHIM, mode), (mode, p.decisions())
+        assert p.verdicts()[-1] == "incomplete", (mode, p.decisions())
+    (p.repo / ".git" / "refs" / "heads" / "sprint" / "s2").write_text("junk\n", encoding="utf-8")
+    released(p)  # the branch is not told: the command does not choose another sprint
+    assert p.verdicts()[-1] == "incomplete", p.decisions()
+
+
+def test_a_last_message_without_words_is_no_order():
+    p = P("no-words")
+    p.talk()
+    held(p, "T1")  # the control
+    for empty in ("<USER_REQUEST>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>", ""):
+        p.chat(user(GO), user(empty))
+        released(p, lastUserInput=GO)
 
 
 # ---------- AC5: limits ----------
@@ -457,7 +517,8 @@ def test_ac6_a_log_that_was_not_wholly_read_is_incomplete_never_pass():
     row = json.dumps(user(GO)).encode("utf-8")
     cases = {"empty": (b"", "incomplete"), "no-row": (b"\x00\xff not a row\n{cut", "incomplete"),
              "bad-line-inside": (row + b"\n{damaged\n" + row + b"\n", "incomplete"),
-             "last-line-being-written": (row + b"\n{cut", "pass")}  # the control
+             "last-line-stays-cut": (row + b"\n{cut", "incomplete"),
+             "whole": (row + b"\n", "pass")}  # the control
 
     def check(kind):
         data, want = cases[kind]
@@ -468,6 +529,45 @@ def test_ac6_a_log_that_was_not_wholly_read_is_incomplete_never_pass():
         assert p.verdicts() == [want], (kind, p.decisions())
 
     ag.each(cases, check)
+
+
+LATE_SHIM = """import sys, threading
+sys.path.insert(0, sys.argv[1])
+import antigravity_adapter, antigravity_stop
+real, reads = antigravity_stop.read_log, []
+def read(path):
+    facts = real(path)
+    if not reads:  # the rest of the row arrives a moment after the first read
+        def finish():
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(sys.argv[2])
+        threading.Timer(0.15, finish).start()
+    reads.append(facts)
+    return facts
+antigravity_stop.read_log = read
+sys.exit(antigravity_adapter.main(["Stop"]))
+"""
+
+
+def through(p, shim_text, *args):
+    """The Stop event through a wrapper of the adapter; True when the turn was held."""
+    shim = p.side / "shim.py"
+    shim.write_text(shim_text, encoding="utf-8")
+    r = subprocess.run([ag.PY, "-I", "-X", "utf8", str(shim), str(ag.HOOKS), *args], input=json.dumps(p.payload()),
+                       capture_output=True, text=True, encoding="utf-8", env=p.env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout).get("decision") == "continue"
+
+
+def test_ac6_a_last_row_that_is_completed_a_moment_later_is_read():
+    p = P("late-row")
+    p.talk()
+    rest = json.dumps(ag.FINAL)[10:] + "\n"
+    whole_log = p.log_path(CONV).read_text(encoding="utf-8")
+    p.log_path(CONV).write_text(whole_log + json.dumps(ag.FINAL)[:10], encoding="utf-8", newline="\n")
+    released(p)  # it stays cut off
+    assert p.verdicts() == ["incomplete"], p.decisions()
+    assert through(p, LATE_SHIM, rest), p.decisions()
 
 
 def test_ac6_more_edited_folders_than_are_checked_is_incomplete():
@@ -564,7 +664,7 @@ def test_the_latest_edit_moving_between_two_projects_is_no_progress():
 
 def test_a_head_that_git_cannot_tell_for_one_stop_is_no_progress():
     p = P("head-gone")
-    p.talk()
+    p.talk(ledger_used())
     ref = p.repo / ".git" / "refs" / "heads" / "sprint" / "s1"
     sha = ref.read_bytes()
     got = [bool(p.end())]
@@ -599,10 +699,9 @@ def test_a_blocker_of_the_turn_before_does_not_count():
 
 
 def test_a_closing_claim_of_the_turn_before_does_not_count():
-    p = nothing_open("old-claim")
+    p = P("old-claim")
     unanswered(p, "Tests: NOT_RUN.\n" + CLAIM)
-    released(p)
-    assert p.verdicts() == ["pass"], p.decisions()
+    held(p, "T1", absent=("NOT_RUN",))
 
 
 def test_an_unread_line_lets_go_with_and_without_a_message_in_the_payload():
@@ -620,7 +719,7 @@ def test_an_unread_line_lets_go_with_and_without_a_message_in_the_payload():
 
 
 def test_a_lone_surrogate_in_an_open_item_holds_and_the_log_stays_readable():
-    p = nothing_open("surrogate")
+    p = P("surrogate")
     p.talk(say="Tests: NOT_RUN \ud83d\n" + CLAIM)
     assert "NOT_RUN" in (p.end() or ""), p.decisions()
     assert p.verdicts() == ["hold"], p.decisions()
@@ -676,13 +775,13 @@ def test_other_words_of_the_agent_are_no_progress():
 def test_work_outside_the_sprints_branch_is_no_progress():
     p = P("elsewhere", branch="main")
     git(p.repo, "branch", "sprint/s1")
-    p.talk()
+    p.talk(ledger_used())
     held(p, "T1")
     hv2.commit(p.repo, "b.py", "z = 1\n", "on main")
     held(p, "T1")
     wt = p.side / "wt"
     git(p.repo, "worktree", "add", "-q", "-b", "other", str(wt))
-    p.talk(edit(wt / "a.py"))
+    p.talk(ledger_used(), edit(wt / "a.py"))
     held(p, "T1")
     hv2.commit(wt, "c.py", "z = 1\n", "on another branch")
     released(p)
@@ -691,7 +790,7 @@ def test_work_outside_the_sprints_branch_is_no_progress():
 def test_a_commit_on_the_sprints_branch_that_is_checked_out_nowhere_is_progress():
     p = P("unvisited", branch="main")
     git(p.repo, "branch", "sprint/s1")
-    p.talk()
+    p.talk(ledger_used())
     assert stops(p, 4) == [True, True, True, False]
     sha = git(p.repo, "commit-tree", "HEAD^{tree}", "-p", "sprint/s1", "-m", "work").strip()
     git(p.repo, "update-ref", "refs/heads/sprint/s1", sha)
